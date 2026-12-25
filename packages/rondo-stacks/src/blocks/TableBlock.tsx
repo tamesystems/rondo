@@ -62,6 +62,7 @@ import {
   type TableSortState,
 } from '../table-utils.ts'
 import {
+  actionColumn,
   actionRow,
   bulkBtns,
   bulkCountText,
@@ -97,12 +98,16 @@ import {
   qbeRowStyle,
   removeRowBtn,
   rowActionGroup,
+  searchBoxFill,
   searchBoxWrap,
+  searchToolsGroup,
   stackGap,
   tableLeftControls,
   tableRightControls,
+  tableRightControlsPhone,
   tableStyle,
   tableTopBar,
+  tableTopBarPhone,
   tableTopBarSelected,
   tableViewChip,
   tableViewChipActive,
@@ -799,13 +804,45 @@ function renderTableToolsToggle(
   )
 }
 
+/** The search box. On a phone it shares one line with the `Tools` button and takes the width that button leaves. */
+function renderTableSearchTools(
+  rc: TableRenderContext,
+  fold: ReturnType<typeof resolveToolsFold>,
+): RemixNode {
+  const { block, view, sel, callbacks } = rc
+  const searchBox = view.searchable ? (
+    <div mix={[searchBoxWrap, sel.isHandheld ? searchBoxFill : undefined]}>
+      <TextInput
+        type="search"
+        size="sm"
+        leadingIcon="search"
+        dataTableSearch
+        ariaLabel={`Search ${block.title}`}
+        placeholder={sel.isHandheld ? 'Search…' : 'Search rows…'}
+        value={view.searchQuery}
+        onChange={(nextVal) => callbacks.onSetState(view.searchKey, nextVal)}
+      />
+    </div>
+  ) : null
+  const toolsToggle = renderTableToolsToggle(rc, fold)
+  if (!sel.isHandheld || (searchBox === null && toolsToggle === null)) {
+    return searchBox
+  }
+  return (
+    <div mix={searchToolsGroup}>
+      {searchBox}
+      {toolsToggle}
+    </div>
+  )
+}
+
 function renderTableRightTools(rc: TableRenderContext): RemixNode {
   const { block, isEditor, vp, view, sel, handlers, fillOpen, fillOpenKey, callbacks } = rc
   const { visibleColumns, viewOpen, viewOpenKey, hasCustomView } = vp
-  const { rows: visibleRows, searchQuery, searchKey, qbeOpen, qbeKey, activeQbeCount } = view
+  const { rows: visibleRows, qbeOpen, qbeKey, activeQbeCount } = view
   const { onToggleQbe } = handlers
   const editor = callbacks.editor
-  const { showSearch, showAddRow, hasStaticTools } = resolveRightToolsState(rc)
+  const { showAddRow, hasStaticTools } = resolveRightToolsState(rc)
   const selectedCount = sel.selectedRows.length
   const fillBtn = renderTableFillToggleButton({
     block,
@@ -834,21 +871,8 @@ function renderTableRightTools(rc: TableRenderContext): RemixNode {
   }
   const fold = resolveToolsFold(rc, viewBtn)
   return (
-    <div mix={tableRightControls}>
-      {showSearch ? (
-        <div mix={searchBoxWrap}>
-          <TextInput
-            type="search"
-            size="sm"
-            leadingIcon="search"
-            dataTableSearch
-            ariaLabel={`Search ${block.title}`}
-            placeholder="Search rows…"
-            value={searchQuery}
-            onChange={(nextVal) => callbacks.onSetState(searchKey, nextVal)}
-          />
-        </div>
-      ) : null}
+    <div mix={[tableRightControls, sel.isHandheld ? tableRightControlsPhone : undefined]}>
+      {renderTableSearchTools(rc, fold)}
       {showAddRow ? (
         <Button
           size="sm"
@@ -861,7 +885,6 @@ function renderTableRightTools(rc: TableRenderContext): RemixNode {
       ) : null}
       {fillBtn}
       {revertBtn}
-      {renderTableToolsToggle(rc, fold)}
       {fold.shown
         ? renderTableQbeToggleButton({
             block,
@@ -1014,7 +1037,7 @@ function renderTableControls(rc: TableRenderContext): RemixNode {
     return null
   }
   return (
-    <div mix={tableTopBar}>
+    <div mix={[tableTopBar, sel.isHandheld ? tableTopBarPhone : undefined]}>
       {left !== null ? <div mix={tableLeftControls}>{left}</div> : null}
       {right}
     </div>
@@ -1541,7 +1564,7 @@ function renderTableRow(options: {
       ))}
       {showBulkStatus ? renderRowBulkStatusCell(bulkOutcome, cellDensity) : null}
       {hasAction ? (
-        <td mix={[tdStyle, cellDensity]}>
+        <td mix={[tdStyle, cellDensity, actionColumn]}>
           {renderTableRowActions({ block, row, rowId, ctx, disabled, callbacks })}
         </td>
       ) : null}
@@ -2022,7 +2045,7 @@ function renderTableHead(rc: TableRenderContext, grid: TableGridState): RemixNod
           </th>
         ) : null}
         {hasAction ? (
-          <th scope="col" mix={thStyle}>
+          <th scope="col" mix={[thStyle, actionColumn]}>
             Action
           </th>
         ) : null}

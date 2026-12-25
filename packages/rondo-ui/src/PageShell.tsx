@@ -257,12 +257,7 @@ export function PageShell(handle: Handle<PageShellProps>) {
         data-theme={theme}
         data-a11y={accessibilityMode ? 'true' : undefined}
         data-full-height={fullHeight ? 'true' : undefined}
-        mix={[
-          page,
-          fullHeight ? pageFullHeight : undefined,
-          theme === 'dark' ? darkThemeScope : undefined,
-          theme === 'high-contrast' ? highContrastThemeScope : undefined,
-        ]}
+        mix={[page, fullHeight ? pageFullHeight : undefined, ...THEME_SCOPES[theme]]}
       >
         {header}
         <main
@@ -279,6 +274,14 @@ export function PageShell(handle: Handle<PageShellProps>) {
     )
   }
 }
+
+/** While a dark shell is on screen the page root is dark too, so the viewport scrollbar matches it. Print stays light. */
+const darkRootScheme = css({ '@media screen': { ':root:has(&)': { colorScheme: 'dark' } } })
+const THEME_SCOPES = {
+  light: [],
+  dark: [darkThemeScope, darkRootScheme],
+  'high-contrast': [highContrastThemeScope],
+} satisfies Record<ThemeMode, readonly unknown[]>
 
 const headerShell = css({
   background: color.headerBg,

@@ -11,6 +11,8 @@ export interface BannerProps {
   note?: string | undefined
   /** One or more buttons, shown at the right of the banner or wrapped below the message as a group. */
   action?: RemixNode | undefined
+  /** Keeps one short action, such as Dismiss, on the headline's row with the guidance under both, so a touch banner needs no button row. */
+  inlineAction?: boolean | undefined
 }
 
 const TONE_ICONS: Record<Tone, IconName> = {
@@ -24,12 +26,12 @@ const TONE_ICONS: Record<Tone, IconName> = {
 /** A tinted message at the top of a section. */
 export function Banner(handle: Handle<BannerProps>) {
   return () => {
-    const { tone, headline, guidance, note, action } = handle.props
+    const { tone, headline, guidance, note, action, inlineAction = false } = handle.props
     const colors = tones[tone]
     return (
       <div
         role={tone === 'danger' ? 'alert' : 'status'}
-        mix={banner}
+        mix={[banner, inlineAction ? bannerInline : undefined]}
         style={{
           background: colors.bg,
           color: colors.fg,
@@ -39,7 +41,7 @@ export function Banner(handle: Handle<BannerProps>) {
         <span mix={iconWrap} aria-hidden="true">
           <Icon name={TONE_ICONS[tone]} size={16} color={colors.icon} />
         </span>
-        <div mix={bannerBody}>
+        <div mix={inlineAction ? bannerBodyInline : bannerBody}>
           <div mix={bannerHeadline}>
             <span
               mix={css({ fontWeight: 600 })}
@@ -50,10 +52,14 @@ export function Banner(handle: Handle<BannerProps>) {
             {note ? <span mix={bannerNote}>{note}</span> : null}
           </div>
           {guidance ? (
-            <div mix={css({ color: color.text, overflowWrap: 'anywhere' })}>{guidance}</div>
+            <div mix={[bannerGuidance, inlineAction ? bannerGuidanceInline : undefined]}>
+              {guidance}
+            </div>
           ) : null}
         </div>
-        {action ? <div mix={bannerActions}>{action}</div> : null}
+        {action ? (
+          <div mix={inlineAction ? bannerActionInline : bannerActions}>{action}</div>
+        ) : null}
       </div>
     )
   }
@@ -68,6 +74,8 @@ const banner = css({
   borderRadius: '6px',
   fontSize: density.bodyFontSize,
   lineHeight: 1.45,
+  // A phone banner gives its padding to the message, which wraps less.
+  '@media (max-width: 599px)': { padding: '8px 12px' },
 })
 
 const iconWrap = css({
@@ -85,6 +93,20 @@ const bannerBody = css({
   flex: '999999 1 min(360px, calc(100% - 26px))',
   minWidth: 0,
 })
+
+const bannerGuidance = css({ color: color.text, overflowWrap: 'anywhere' })
+
+// Inline action: icon, headline and action share the first row, and the guidance spans the headline and action columns.
+const bannerInline = css({
+  display: 'grid',
+  gridTemplateColumns: 'auto minmax(0, 1fr) auto',
+  alignItems: 'center',
+  gap: '2px 10px',
+  padding: '8px 12px',
+})
+const bannerBodyInline = css({ display: 'contents' })
+const bannerGuidanceInline = css({ gridColumn: '2 / -1', gridRow: 2 })
+const bannerActionInline = css({ gridColumn: 3, gridRow: 1 })
 
 const bannerHeadline = css({
   display: 'flex',

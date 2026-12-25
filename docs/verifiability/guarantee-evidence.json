@@ -461,6 +461,10 @@
           {
             "file": "packages/rondo-stacks/src/wave-r6-1-craft.test.tsx",
             "name": "leaves a script that writes nothing to JD Edwards green while the device is offline"
+          },
+          {
+            "file": "packages/rondo-stacks/src/wave-r7-4-craft.browser.test.tsx",
+            "name": "shows Post transfer above the 640px fold at rest and a queued banner of 115px or less at %ix%i"
           }
         ],
         "steps": [

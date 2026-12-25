@@ -34,9 +34,9 @@ export const writeCueNote = css({
   fontSize: typeScale.xs,
   [`${TOUCH_VIEWPORT} &`]: { flex: '1 1 100%', fontSize: density.bodyFontSize },
 })
-/** A required field carries an asterisk after its label on a touch viewport. */
+/** A required field carries an asterisk after its label on every viewport. */
 export const requiredField = css({
-  [`${TOUCH_VIEWPORT} & label[for]::after`]: { content: '" *"', color: color.dangerText },
+  '& label[for]::after': { content: '" *"', color: color.dangerText },
 })
 /**
  * A read-only filter form: its one row of fields and its buttons share a line, and the buttons
@@ -61,6 +61,8 @@ export const tableTopBar = css({
   justifyContent: 'space-between',
   boxSizing: 'border-box',
 })
+/** On a phone the search and tools join the filter's row when they fit, and wrapped tools start at the left edge. */
+export const tableTopBarPhone = css({ justifyContent: 'flex-start' })
 export const tableTopBarSelected = css({
   height: '36px',
   padding: '0 10px',
@@ -310,11 +312,23 @@ export const tableRightControls = css({
   gap: '8px',
   marginLeft: 'auto',
 })
+/** On a phone the tools sit straight in the top bar: search and `Tools` can join the filter's row, and opened tools wrap under it. */
+export const tableRightControlsPhone = css({ display: 'contents' })
+/** Search and `Tools` stay on one line at the row's end: on the filter's row when it has their width, else on a row they fill. The search box asks for 104px and takes what `Tools` leaves. */
+export const searchToolsGroup = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  gap: '8px',
+  flex: '1 1 auto',
+  minWidth: 0,
+})
 export const searchBoxWrap = css({
   position: 'relative',
   display: 'inline-flex',
   alignItems: 'center',
 })
+export const searchBoxFill = css({ flex: '1 1 auto', width: '104px', minWidth: 0 })
 export const searchIconSlot = css({
   position: 'absolute',
   left: '9px',
@@ -367,6 +381,8 @@ export const tdStyle = css({
   color: color.text,
   whiteSpace: 'nowrap',
 })
+/** The Action column is as wide as its buttons, kept on one line; the data columns take the spare width. */
+export const actionColumn = css({ width: '1%', whiteSpace: 'nowrap' })
 export const thNumeric = css({ textAlign: 'right' })
 export const thCompact = css({ width: '96px', maxWidth: '112px' })
 export const thWide = css({ minWidth: '220px' })
@@ -641,7 +657,6 @@ export const bulkFillInput = css({
 })
 export const rowActionGroup = css({
   display: 'inline-flex',
-  flexWrap: 'wrap',
   alignItems: 'center',
   gap: '6px',
 })

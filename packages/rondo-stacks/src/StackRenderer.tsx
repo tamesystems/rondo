@@ -1386,8 +1386,12 @@ const reconcileTechnical = css({
     overflowWrap: 'anywhere',
   },
 })
-/** In the touch density scope each reconcile button takes a row of its own. */
-const reconcileActions = css({ '& > *': { flexBasis: density.actionBasis } })
+/** In the touch density scope each reconcile button takes a row of its own, and Copy details for support starts at the left like Technical details. */
+const reconcileActions = css({
+  '& > *': { flexBasis: density.actionBasis },
+  [`${TOUCH_VIEWPORT} & > button:has(+ details)`]: { justifyContent: 'flex-start !important' },
+  [`${TOUCH_VIEWPORT} & summary`]: { paddingInline: '8px' },
+})
 const retryWrap = css({
   display: 'inline-flex',
   maxWidth: '100%',
@@ -1543,6 +1547,40 @@ function visibleRuntimeNotice(
   return notice
 }
 
+function renderNoticeBanner(options: {
+  readonly face: ReturnType<typeof noticeFace>
+  readonly notice: ExecutionNotice
+  readonly handheld: boolean
+  readonly onConnectAis: (() => void) | undefined
+  readonly onCopySupportBundle: (() => void) | undefined
+  readonly onDismiss: () => void
+}): RemixNode {
+  const { notice, onConnectAis, onCopySupportBundle } = options
+  return (
+    <div mix={noticeStack}>
+      <Banner
+        {...options.face}
+        guidance={notice.guidance}
+        // On a handheld a notice whose only button is Dismiss keeps it beside the headline.
+        inlineAction={options.handheld && !onConnectAis && !onCopySupportBundle}
+        action={
+          <div mix={supportRow}>
+            {onConnectAis ? (
+              <Button size="sm" variant="secondary" onPress={onConnectAis}>
+                Connect AIS
+              </Button>
+            ) : null}
+            {onCopySupportBundle ? renderCopySupportBundle(onCopySupportBundle) : null}
+            <Button size="sm" variant="ghost" onPress={options.onDismiss}>
+              Dismiss
+            </Button>
+          </div>
+        }
+      />
+    </div>
+  )
+}
+
 function renderRuntimeBanners(options: {
   readonly spec: StackSpec
   readonly session: StackSession
@@ -1550,6 +1588,7 @@ function renderRuntimeBanners(options: {
   readonly render: () => void
   readonly onCopySupportBundle: () => void
   readonly onConnectAis?: (() => void) | undefined
+  readonly viewport: StackRendererProps['viewport']
 }): RemixNode {
   const { spec, session, safety, render, onCopySupportBundle, onConnectAis } = options
   const snap = session.snapshot
@@ -1660,29 +1699,17 @@ function renderRuntimeBanners(options: {
           guidance="Waiting for JD Edwards EnterpriseOne to respond."
         />
       ) : null}
-      {notice ? (
-        <div mix={noticeStack}>
-          <Banner
-            {...noticeFace(safety, notice)}
-            guidance={notice.guidance}
-            action={
-              <div mix={supportRow}>
-                {notice.actionHint === 'connect-ais' && onConnectAis ? (
-                  <Button size="sm" variant="secondary" onPress={onConnectAis}>
-                    Connect AIS
-                  </Button>
-                ) : null}
-                {notice.status !== 'success' && !pending
-                  ? renderCopySupportBundle(onCopySupportBundle)
-                  : null}
-                <Button size="sm" variant="ghost" onPress={() => session.dismissNotice()}>
-                  Dismiss
-                </Button>
-              </div>
-            }
-          />
-        </div>
-      ) : null}
+      {notice
+        ? renderNoticeBanner({
+            face: noticeFace(safety, notice),
+            notice,
+            handheld: options.viewport === 'handheld',
+            onConnectAis: notice.actionHint === 'connect-ais' ? onConnectAis : undefined,
+            onCopySupportBundle:
+              notice.status !== 'success' && !pending ? onCopySupportBundle : undefined,
+            onDismiss: () => session.dismissNotice(),
+          })
+        : null}
       {renderBulkSummaryPanel(
         snap.bulkSummary,
         snap.busy,
@@ -2007,7 +2034,15 @@ function renderRuntimeChrome(
         </div>
       ) : null}
       {renderCardSubtitleRow(hasTabs, cardDescText, utilities)}
-      {renderRuntimeBanners({ spec, session, safety, render, onCopySupportBundle, onConnectAis })}
+      {renderRuntimeBanners({
+        spec,
+        session,
+        safety,
+        render,
+        onCopySupportBundle,
+        onConnectAis,
+        viewport,
+      })}
     </>
   )
 }
