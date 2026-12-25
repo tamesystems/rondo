@@ -5,6 +5,7 @@ import {
   connectHost,
   createHttpOrchestrationClient,
   findHost,
+  wrapOrchestrationClient,
   type EnterpriseOne,
   type StackTrustManifest,
 } from '@tamesystems/rondo-host'
@@ -101,6 +102,7 @@ import { renderIgnitionSimBar } from './IgnitionSimBar.tsx'
 import { buildLotQaDispositionStack } from './lighthouse-wave3-templates.ts'
 import {
   defaultSimulatorConfig,
+  resolveSimulatedMode,
   RunSimulatorBar,
   wrapSimulatedEnterpriseOne,
   type SimulatedNetworkMode,
@@ -354,6 +356,7 @@ function renderHandheldSimBar(options: {
   readonly scanDraft: string
   readonly radioDrop: boolean
   readonly offlineQueue: boolean
+  readonly queuedWrites: number
   readonly targetEnabled: boolean
   readonly hasScanField: boolean
   readonly clippedPx: number
@@ -363,6 +366,7 @@ function renderHandheldSimBar(options: {
   readonly onSimulateScan: (value: string) => void
   readonly onToggleRadioDrop: () => void
   readonly onToggleOfflineQueue: () => void
+  readonly onFlushQueued: () => void
   readonly onExit: () => void
 }): RemixNode {
   const presets = ['LOC-A01', 'LOT-2601', 'ITEM-4012', '3034257BF4000001', 'ST,GS,+00142.50 LB']
@@ -448,6 +452,11 @@ function renderHandheldSimBar(options: {
           >
             {options.offlineQueue ? 'Offline Queue Active' : 'Simulate Offline Queue'}
           </Button>
+          {options.queuedWrites > 0 ? (
+            <Button size="sm" variant="secondary" onPress={options.onFlushQueued}>
+              {`Flush queued (${options.queuedWrites})`}
+            </Button>
+          ) : null}
           <Button
             size="sm"
             variant={options.radioDrop ? 'danger' : 'secondary'}
@@ -505,6 +514,7 @@ interface ActiveViewOptions {
   readonly ignitionPerspectiveDark: boolean
   readonly ignitionReauthOpen: boolean
   readonly handheldOfflineQueue: boolean
+  readonly handheldQueuedWrites: number
   readonly handheldClippedPx: number
   readonly simScanDraft: string
   readonly simulatedScan?: { readonly seq: number; readonly value: string } | undefined
@@ -522,6 +532,8 @@ interface ActiveViewOptions {
   readonly onToggleIgnitionDark: () => void
   readonly onToggleIgnitionReauth: () => void
   readonly onToggleHandheldOfflineQueue: () => void
+  readonly onQueueHandheldWrite: () => void
+  readonly onFlushHandheldQueue: () => void
   readonly onHandheldClippedPx: (px: number) => void
   readonly onAddHandheldScanField: () => void
   readonly onResetIgnitionTags: () => void
@@ -671,6 +683,7 @@ function renderStagePreviewBars(
       scanDraft: options.simScanDraft,
       radioDrop: options.simulator.network === 'unknown',
       offlineQueue: options.handheldOfflineQueue,
+      queuedWrites: options.handheldQueuedWrites,
       targetEnabled: declaredTargets.has('android') || declaredTargets.has('ios'),
       hasScanField: stackHasScanField(activeStack),
       clippedPx: options.handheldClippedPx,
@@ -684,6 +697,7 @@ function renderStagePreviewBars(
           network: options.simulator.network === 'unknown' ? 'normal' : 'unknown',
         }),
       onToggleOfflineQueue: options.onToggleHandheldOfflineQueue,
+      onFlushQueued: options.onFlushHandheldQueue,
       onExit: () => options.onSetPreviewMode('desktop'),
     })
   }
@@ -714,6 +728,18 @@ function resolveDeviceScaleViewportMix(previewMode: StagePreviewMode) {
   return previewMode === 'ignition' ? ignitionScaleViewport : undefined
 }
 
+function renderDeviceOfflineStatement(view: ActiveViewOptions): RemixNode {
+  if (view.previewMode !== 'handheld' || !view.handheldOfflineQueue) {
+    return null
+  }
+  return (
+    <p mix={deviceOfflineStatement}>
+      <Icon name="alert" size={12} />
+      Device offline — writes queue locally until reconnected
+    </p>
+  )
+}
+
 function renderDeviceStageBezel(options: {
   readonly view: ActiveViewOptions
   readonly activeStack: StackSpec
@@ -734,7 +760,11 @@ function renderDeviceStageBezel(options: {
           {activeStack.meta.title}
           {previewMode === 'handheld' && view.handheldOfflineQueue ? (
             <span role="status" mix={offlineQueueNotice} data-handheld-offline-sim="true">
-              <StatusBadge tone="warning" icon="alert" label="Offline · 0 queued" />
+              <StatusBadge
+                tone="warning"
+                icon="alert"
+                label={`Offline · ${view.handheldQueuedWrites} queued`}
+              />
             </span>
           ) : null}
         </div>
@@ -762,6 +792,7 @@ function renderDeviceStageBezel(options: {
   return (
     <div mix={resolveDeviceBezelMix(previewMode)}>
       {renderDeviceStatusStrip(previewMode, view.simulator.environment)}
+      {renderDeviceOfflineStatement(view)}
       <div mix={scaleWrap}>{innerScreen}</div>
     </div>
   )
@@ -778,14 +809,36 @@ export function resolveRunConnectionLabel(
   return directAisConnected ? 'Live AIS' : 'E1 session · sample data'
 }
 
+/** Holds the simulated handheld's writes on the device while it is offline: each is counted and answered here, never sent to JD Edwards. */
+function queueOfflineHandheldWrites(
+  base: EnterpriseOne,
+  mutationNames: ReadonlySet<string>,
+  onQueued: () => void,
+): EnterpriseOne {
+  const client = wrapOrchestrationClient(base.client, async (call, next) => {
+    if (resolveSimulatedMode(call, mutationNames) === 'read') {
+      return next()
+    }
+    onQueued()
+    return {
+      jde__status: 'SUCCESS',
+      jde__simpleMessage: 'Queued on this simulated device. Nothing was sent to JD Edwards.',
+    }
+  })
+  return { ...base, client }
+}
+
 function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec): RemixNode {
   const mutationNames = new Set(
     Object.values(activeStack.orchestrations)
       .filter((binding) => binding.mode === 'mutation')
       .map((binding) => binding.name),
   )
+  const deviceOffline = options.previewMode === 'handheld' && options.handheldOfflineQueue
   const runE1 = wrapSimulatedEnterpriseOne(
-    options.e1,
+    deviceOffline
+      ? queueOfflineHandheldWrites(options.e1, mutationNames, options.onQueueHandheldWrite)
+      : options.e1,
     options.simulator,
     mutationNames,
     options.onRecordTrace,
@@ -929,7 +982,7 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
               <h2 mix={stageTitle}>Create a new app</h2>
               <p mix={stageDesc}>
                 {
-                  'Pick a ready-made template, connect a JD Edwards orchestration, or import a saved app file (.stack.json).'
+                  'Pick a ready-made template, connect a JD Edwards orchestration, or import a saved app file.'
                 }
               </p>
             </div>
@@ -1459,6 +1512,7 @@ interface WorkbenchState {
   ignitionGatewayConnected: boolean
   ignitionPerspectiveDark: boolean
   handheldOfflineQueue: boolean
+  handheldQueuedWrites: number
   handheldClippedPx: number
   ignitionTagBridge: MemoryTagBridge
   simScanDraft: string
@@ -1674,6 +1728,7 @@ function createWorkbenchState(options: {
     ignitionGatewayConnected: true,
     ignitionPerspectiveDark: false,
     handheldOfflineQueue: false,
+    handheldQueuedWrites: 0,
     handheldClippedPx: 0,
     ignitionTagBridge: createMemoryTagBridge(),
     simScanDraft: 'LOC-A01',
@@ -2388,6 +2443,21 @@ function buildHandheldReadoutOptions(
       }
     },
     onAddHandheldScanField: () => addScanFieldToWorkbench(st, activeStack, onRender),
+    handheldOfflineQueue: st.handheldOfflineQueue,
+    handheldQueuedWrites: st.handheldQueuedWrites,
+    onToggleHandheldOfflineQueue: () => {
+      st.handheldOfflineQueue = !st.handheldOfflineQueue
+      st.handheldQueuedWrites = 0
+      onRender()
+    },
+    onQueueHandheldWrite: () => {
+      st.handheldQueuedWrites += 1
+      onRender()
+    },
+    onFlushHandheldQueue: () => {
+      st.handheldQueuedWrites = 0
+      onRender()
+    },
   }
 }
 
@@ -2534,7 +2604,6 @@ function buildActiveViewOptions(
     ignitionGatewayConnected: st.ignitionGatewayConnected,
     ignitionPerspectiveDark: st.ignitionPerspectiveDark,
     ignitionReauthOpen: isWorkbenchOverlay(st.activeOverlay, 'ignitionReauth'),
-    handheldOfflineQueue: st.handheldOfflineQueue,
     ...buildHandheldReadoutOptions(st, activeStack, onRender),
     simScanDraft: st.simScanDraft,
     simulatedScan: st.simulatedScan,
@@ -2571,10 +2640,6 @@ function buildActiveViewOptions(
     },
     onToggleIgnitionReauth: () => {
       st.activeOverlay = toggleWorkbenchOverlay(st.activeOverlay, 'ignitionReauth')
-      onRender()
-    },
-    onToggleHandheldOfflineQueue: () => {
-      st.handheldOfflineQueue = !st.handheldOfflineQueue
       onRender()
     },
     onResetIgnitionTags: () => {
@@ -3276,9 +3341,8 @@ const pickerWrap = css({
   minWidth: 0,
   maxWidth: '380px',
   '@media (max-width: 1180px)': {
-    flex: '1 1 200px',
+    flex: '1 1 260px',
     minWidth: '180px',
-    maxWidth: '250px',
   },
 })
 const pickerLabel = css({
@@ -3320,6 +3384,8 @@ const tabStrip = css({
   overflowX: 'auto',
   scrollbarWidth: 'none',
   '&::-webkit-scrollbar': { display: 'none' },
+  // Text-only tabs on a narrow bar leave the app picker room for a long app name.
+  '@media (max-width: 1180px)': { '& svg': { display: 'none' } },
 })
 const tabButtonInactive = css({
   appearance: 'none',
@@ -3507,6 +3573,8 @@ const handheldDeviceScreen = css({
   background: color.page,
   padding: '10px',
   boxSizing: 'border-box',
+  // Dialogs open in the top layer, outside the bezel: hold them to the device's width.
+  '& dialog': { maxWidth: '340px' },
 })
 const ignitionDeviceBezel = css({
   width: '894px',
@@ -3543,6 +3611,18 @@ const offlineQueueNotice = css({
   display: 'inline-flex',
   flexShrink: 0,
   margin: '-2px 0',
+})
+const deviceOfflineStatement = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  margin: 0,
+  padding: '3px 8px',
+  borderRadius: '6px',
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  background: color.warningTint,
+  color: color.text,
 })
 const simReauthForm = css({
   display: 'grid',

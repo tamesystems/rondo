@@ -177,7 +177,7 @@ function isMutatingAisService(service: string): boolean {
   )
 }
 
-function resolveSimulatedMode(
+export function resolveSimulatedMode(
   call: { readonly kind: 'orchestration' | 'service'; readonly target: string },
   mutationNames?: ReadonlySet<string>,
 ): 'read' | 'write' {

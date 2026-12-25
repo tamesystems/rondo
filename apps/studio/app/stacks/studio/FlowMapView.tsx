@@ -466,7 +466,7 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
             markerHeight="6"
             orient="auto-start-reverse"
           >
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" />
+            <path d="M 0 1 L 10 5 L 0 9 z" fill={color.brand} />
           </marker>
         </defs>
         {transitions.map((tr, idx) => {

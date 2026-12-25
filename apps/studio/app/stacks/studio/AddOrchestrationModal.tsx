@@ -1,4 +1,4 @@
-import { css, on, type Handle, type RemixNode } from 'remix/component'
+import { css, type Handle, type RemixNode } from 'remix/component'
 
 import type {
   DiscoveredOrchestration,
@@ -38,6 +38,7 @@ import {
   SwitchField,
   TextAreaField,
   TextField,
+  ToggleButton,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
@@ -190,12 +191,18 @@ const SAMPLE_ORCHESTRATIONS: readonly DiscoveredOrchestration[] = [
 function renderOrchestrationChoices(
   label: string,
   items: readonly DiscoveredOrchestration[],
+  pickedName: string,
   onPick: (item: DiscoveredOrchestration) => void,
 ) {
   return (
     <div role="group" aria-label={label} mix={discoverList}>
       {items.map((item) => (
-        <button key={item.name} type="button" mix={[discoverItem, on('click', () => onPick(item))]}>
+        <ToggleButton
+          key={item.name}
+          variant="card"
+          pressed={item.name === pickedName}
+          onToggle={() => onPick(item)}
+        >
           <div mix={discoverItemTop}>
             <strong mix={discoverName}>{item.name}</strong>
             {item.inputs.length > 0 ? (
@@ -205,7 +212,7 @@ function renderOrchestrationChoices(
             ) : null}
           </div>
           {item.description ? <span mix={[muted, hintText]}>{item.description}</span> : null}
-        </button>
+        </ToggleButton>
       ))}
     </div>
   )
@@ -217,6 +224,7 @@ function renderDiscoverySection(options: {
   readonly error: string | undefined
   readonly discovered: readonly DiscoveredOrchestration[]
   readonly filterQuery: string
+  readonly pickedName: string
   readonly onFilterChange: (value: string) => void
   readonly onDiscover: () => void
   readonly onPick: (item: DiscoveredOrchestration) => void
@@ -227,7 +235,12 @@ function renderDiscoverySection(options: {
         <p mix={[muted, hintText]}>
           {"This session can't list orchestrations. Pick a sample, or type a name below."}
         </p>
-        {renderOrchestrationChoices('Sample orchestrations', SAMPLE_ORCHESTRATIONS, options.onPick)}
+        {renderOrchestrationChoices(
+          'Sample orchestrations',
+          SAMPLE_ORCHESTRATIONS,
+          options.pickedName,
+          options.onPick,
+        )}
       </div>
     )
   }
@@ -258,7 +271,12 @@ function renderDiscoverySection(options: {
             onChange={options.onFilterChange}
           />
           {filtered.length > 0 ? (
-            renderOrchestrationChoices('EnterpriseOne orchestrations', filtered, options.onPick)
+            renderOrchestrationChoices(
+              'EnterpriseOne orchestrations',
+              filtered,
+              options.pickedName,
+              options.onPick,
+            )
           ) : (
             <p mix={[muted, hintText]}>
               {`No orchestrations match "${options.filterQuery.trim()}".`}
@@ -862,6 +880,7 @@ function renderOrchestrationManualFields(
         error: st.discoverError,
         discovered: st.discovered,
         filterQuery: st.filterQuery,
+        pickedName: st.orchName,
         onFilterChange: (value) => {
           st.filterQuery = value
           onRender()
@@ -1280,21 +1299,6 @@ const discoverList = css({
   gap: '4px',
   maxHeight: '168px',
   overflowY: 'auto',
-})
-const discoverItem = css({
-  appearance: 'none',
-  margin: 0,
-  textAlign: 'left',
-  fontFamily: 'inherit',
-  display: 'grid',
-  gap: '2px',
-  padding: '6px 8px',
-  borderRadius: '4px',
-  border: `1px solid ${color.border}`,
-  background: color.surface,
-  cursor: 'pointer',
-  '&:hover': { borderColor: color.brand, background: color.brandTint },
-  '&:focus-visible': { outline: `2px solid ${color.focus}` },
 })
 const discoverItemTop = css({
   display: 'flex',

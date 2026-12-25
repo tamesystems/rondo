@@ -10,6 +10,7 @@ import {
 import {
   Banner,
   Button,
+  color,
   Icon,
   ModalDialog,
   muted,
@@ -136,7 +137,8 @@ interface DirectAisFormState {
   environment: string
   role: string
   busy: boolean
-  error: string | undefined
+  /** Plain guidance for the banner, and the raw error when the guidance replaces it. */
+  error: { readonly guidance: string; readonly detail?: string | undefined } | undefined
   originCopy: 'idle' | 'copied' | 'failed'
 }
 
@@ -335,9 +337,14 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
     } catch (caught: unknown) {
       const rawMsg =
         caught instanceof Error ? caught.message : 'Unable to connect to JD Edwards AIS.'
+      const cause = caught instanceof Error ? caught.cause : undefined
       st.error = /could not reach|failed to fetch|network/i.test(rawMsg)
-        ? `${rawMsg} Check that AIS allows browser CORS from this origin and that any self-signed HTTPS certificate is trusted (or use the Vite dev proxy in .env.local).`
-        : rawMsg
+        ? {
+            guidance:
+              'Studio could not reach the AIS server. Ask your CNC or IT team to add this Studio origin to the AIS CORS allowlist and to confirm the AIS server presents a TLS certificate this browser trusts.',
+            detail: `${rawMsg}${cause instanceof Error ? ` (${cause.name}: ${cause.message})` : ''}`,
+          }
+        : { guidance: rawMsg }
       st.busy = false
       rerender()
     }
@@ -384,7 +391,19 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
           </p>
           {renderConnectionStatusBanner(props)}
           {st.error ? (
-            <Banner tone="danger" headline="Connection failed" guidance={st.error} />
+            <Banner
+              tone="danger"
+              headline="Connection failed"
+              guidance={st.error.guidance}
+              action={
+                st.error.detail ? (
+                  <details mix={errorDetails}>
+                    <summary>Technical details</summary>
+                    <code>{st.error.detail}</code>
+                  </details>
+                ) : undefined
+              }
+            />
           ) : null}
           {renderDirectAisFormFields(st, rerender)}
         </div>
@@ -415,3 +434,11 @@ const footerRow = css({
   gap: '8px',
 })
 const footerHint = css({ fontSize: typeScale.xs })
+// Spans the banner on a row of its own, under the guidance.
+const errorDetails = css({
+  flex: '1 1 100%',
+  minWidth: 0,
+  fontSize: typeScale.xs,
+  '& > summary': { cursor: 'pointer', fontWeight: 600 },
+  '& > code': { display: 'block', marginTop: '4px', color: color.text, overflowWrap: 'anywhere' },
+})

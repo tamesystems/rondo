@@ -152,7 +152,13 @@ describe('Wave R2-4a AT1: Studio shell says app, not Stack', () => {
     click(host, 'button', '+ New')
     root.flush()
     expect(withExactText(host, 'h2', 'Create a new app')).toHaveLength(1)
-    expect(host.textContent).toContain('import a saved app file (.stack.json).')
+    expect(
+      withExactText(
+        host,
+        'p',
+        'Pick a ready-made template, connect a JD Edwards orchestration, or import a saved app file.',
+      ),
+    ).toHaveLength(1)
     expect(withExactText(host, 'button', '← Back to app')).toHaveLength(1)
     expect(host.querySelector('[role="tablist"][aria-label="Create app source"]')).not.toBeNull()
     for (const old of ['Create a new Stack', 'Stack file', 'Back to Stack', 'Blank Stack']) {
