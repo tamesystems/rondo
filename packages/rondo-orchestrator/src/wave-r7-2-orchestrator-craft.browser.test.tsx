@@ -14,6 +14,7 @@ import {
 import { parseOrchestrationMetadata } from './graph-ir.ts'
 import { buildImpactMap } from './impact-map.ts'
 import { renderImpactMap } from './ImpactMapView.tsx'
+import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
 import { OrchestratorStudio } from './OrchestratorStudio.tsx'
 import type { StepKey } from './step-index.ts'
 import { openTestOrchestration, testTicket } from './testing.ts'
@@ -508,5 +509,149 @@ describe('AT5 Impact legend keys and the 1000px Reserve toolbar notice in Chromi
     expect(strip.bottom - Math.max(...words.map((word) => word.bottom))).toBeGreaterThanOrEqual(1)
     expect(notice.scrollWidth).toBeLessThanOrEqual(notice.clientWidth)
     expect(notice.getBoundingClientRect().height).toBeLessThanOrEqual(40)
+  })
+
+  it('links P31114, F4801, and Connector cards in ImpactMap while keeping Trail stops here inert', async () => {
+    const ui = await mountStudio(1440, 900, false)
+    await ui.showCatalog()
+    const woBtn = () =>
+      ui
+        .all<HTMLButtonElement>('#orch-catalog-sidebar button')
+        .find((b) => b.textContent?.includes('ORCH_WorkOrderCompletion'))
+    await waitUntil(() => woBtn() !== undefined)
+    await userEvent.click(woBtn()!)
+    await waitUntil(
+      () => ui.container.textContent?.includes('Complete Work Order (P31114)') === true,
+    )
+
+    const impactTab = ui
+      .all<HTMLButtonElement>('button[role="tab"]')
+      .find((b) => b.textContent?.trim().startsWith('Impact'))
+    expect(impactTab).toBeDefined()
+    await userEvent.click(impactTab!)
+    await waitUntil(
+      () => ui.container.querySelector('ul[aria-label="JD Edwards objects"]') !== null,
+    )
+
+    const objectsList = ui.container.querySelector<HTMLElement>(
+      'ul[aria-label="JD Edwards objects"]',
+    )!
+    const p31114Btn = objectsList.querySelector<HTMLButtonElement>('button[aria-label*="P31114"]')!
+    const f4801Btn = objectsList.querySelector<HTMLButtonElement>('button[aria-label*="F4801"]')!
+    const connectorBtn = objectsList.querySelector<HTMLButtonElement>(
+      'button[aria-label*="SREQ_PlantLabelConnector"]',
+    )!
+    expect(p31114Btn).not.toBeNull()
+    expect(f4801Btn).not.toBeNull()
+    expect(connectorBtn).not.toBeNull()
+
+    // Dashed "Trail stops here" cards stay non-interactive.
+    const trailStops = [...objectsList.querySelectorAll<HTMLElement>(':scope > li')].filter((li) =>
+      li.textContent?.includes('Trail stops here'),
+    )
+    expect(trailStops.length).toBeGreaterThanOrEqual(2)
+    for (const stop of trailStops) {
+      expect(stop.querySelector('button')).toBeNull()
+    }
+
+    // Clicking P31114 opens the live JDE schema peek right beneath the Impact Map.
+    await userEvent.click(p31114Btn)
+    await waitUntil(
+      () =>
+        ui.container
+          .querySelector('[aria-label="JD Edwards schema for P31114"]')
+          ?.textContent?.includes('P31114_W31114A') === true,
+    )
+    expect(
+      objectsList
+        .querySelector<HTMLButtonElement>('button[aria-label*="P31114"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true')
+
+    // Clicking F4801 switches the schema peek to table F4801 columns.
+    await userEvent.click(f4801Btn)
+    await waitUntil(
+      () =>
+        ui.container
+          .querySelector('[aria-label="JD Edwards schema for F4801"]')
+          ?.textContent?.includes('DOCO') === true,
+    )
+
+    // Clicking SREQ_PlantLabelConnector drills into the Connector editor.
+    await userEvent.click(connectorBtn)
+    await waitUntil(
+      () =>
+        ui.container.textContent?.includes('SREQ_PlantLabelConnector') === true &&
+        ui.container.querySelector('ul[aria-label="JD Edwards objects"]') === null,
+    )
+  })
+
+  it('wraps the read-only KeptAsSaved disclosure header cleanly inside a 300px inspector', async () => {
+    await page.viewport(1280, 800)
+    const host = mountNode(
+      <KeptAsSavedSection
+        entries={[
+          {
+            key: 'customFlag',
+            path: 'customFlag',
+            value: true,
+            reason: 'unverified-wire-spelling',
+          },
+          {
+            key: 'retryDelayMs',
+            path: 'retryDelayMs',
+            value: 5000,
+            reason: 'unverified-wire-spelling',
+          },
+        ]}
+        variant="inspector"
+      />,
+      300,
+    )
+    await nextFrames(3)
+    const button = host.querySelector<HTMLButtonElement>('button[aria-expanded]')!
+    expect(button).not.toBeNull()
+    expect(button.textContent).toContain("Can't be changed in Rondo. Saved to JD Edwards as it is.")
+    expect(button.textContent).toContain('2 settings')
+    expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth + 1)
+    const hostRect = host.getBoundingClientRect()
+    expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(hostRect.right + 1)
+    for (const child of button.children) {
+      expect(child.getBoundingClientRect().right).toBeLessThanOrEqual(hostRect.right + 1)
+    }
+  })
+
+  it('lays out End inspector Missing sources rows cleanly at 300px width without clipping', async () => {
+    const ui = await mountStudio(1440, 900, false)
+    await ui.showCatalog()
+    const woBtn = () =>
+      ui
+        .all<HTMLButtonElement>('#orch-catalog-sidebar button')
+        .find((b) => b.textContent?.includes('ORCH_WorkOrderCompletion'))
+    await waitUntil(() => woBtn() !== undefined)
+    await userEvent.click(woBtn()!)
+    await waitUntil(() => ui.container.querySelector('[data-flow-node="end"]') !== null)
+    const hideCatalog = ui.button('Hide Catalog')
+    if (hideCatalog) {
+      await userEvent.click(hideCatalog)
+      await nextFrames(3)
+    }
+    await userEvent.click(ui.container.querySelector<HTMLElement>('[data-flow-node="end"]')!)
+    if (ui.inspector() === null && ui.button('Show Inspector')) {
+      await userEvent.click(ui.button('Show Inspector')!)
+    }
+    await waitUntil(() => ui.inspector()?.textContent?.includes('Missing sources') === true)
+
+    const inspector = ui.inspector()!
+    const inspectorRect = inspector.getBoundingClientRect()
+    const removeBtn = [...inspector.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent?.trim() === 'Remove from outputs',
+    )!
+    expect(removeBtn).toBeDefined()
+    expect(removeBtn.getBoundingClientRect().right).toBeLessThanOrEqual(inspectorRect.right + 1)
+    const row = removeBtn.parentElement!
+    expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth + 1)
+    expect(Number.parseFloat(getComputedStyle(row).paddingTop)).toBeGreaterThanOrEqual(6)
+    expect(Number.parseFloat(getComputedStyle(row).paddingBottom)).toBeGreaterThanOrEqual(6)
   })
 })

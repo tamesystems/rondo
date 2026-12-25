@@ -126,7 +126,10 @@ afterEach(async () => {
   await page.viewport(1280, 800)
 })
 
-function mountStudio(initialSpec: StackSpec = makeMovesSpec()) {
+function mountStudio(
+  initialSpec: StackSpec = makeMovesSpec(),
+  options?: { readonly focusMode?: boolean },
+) {
   document.body.style.margin = '0'
   const { client } = createFakeOrchestrationClient(() => ({}))
   const enterpriseOne: EnterpriseOne = {
@@ -152,7 +155,7 @@ function mountStudio(initialSpec: StackSpec = makeMovesSpec()) {
       <VisualStudio
         spec={spec}
         enterpriseOne={enterpriseOne}
-        initialFocusMode={true}
+        initialFocusMode={options?.focusMode ?? true}
         onChange={(updated) => {
           onChange(updated)
           render(updated)
@@ -506,5 +509,81 @@ describe('VisualStudio pointer drag, Escape cancel, keyboard moves & focus in re
       '[role="status"][aria-live="polite"]',
     )
     expect(status?.textContent ?? '').toContain('Moved to')
+  })
+
+  it('selects a draggable form field on real pointer single-click and opens the right-side Inspector', async () => {
+    await page.viewport(1280, 900)
+    const parsed = parseStackSpec({
+      version: 1,
+      meta: { id: 'address-book-click', title: 'Address Book' },
+      initialCard: 'details',
+      initialState: { an8: '4242', alph: 'Acme Manufacturing' },
+      orchestrations: {},
+      cards: [
+        {
+          id: 'details',
+          title: 'Address Book details',
+          blocks: [
+            {
+              kind: 'form',
+              id: 'ab-form',
+              columns: 2,
+              fields: [
+                { id: 'an8', label: 'Address Number', kind: 'text', stateKey: 'an8' },
+                { id: 'alph', label: 'Alpha Name', kind: 'text', stateKey: 'alph' },
+              ],
+              actions: [{ id: 'clear', label: 'Clear form', actions: [] }],
+            },
+          ],
+        },
+      ],
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) {
+      throw new Error(parsed.errors.join('; '))
+    }
+
+    const studio = mountStudio(parsed.spec, { focusMode: false })
+    await nextFrames(4)
+
+    // 1. Single-click a draggable field with real browser pointer events (pointerdown -> pointerup -> click).
+    const an8Field = studio.container.querySelector<HTMLElement>(
+      '[data-drag-id="field:details:an8"]',
+    )!
+    expect(an8Field).not.toBeNull()
+    await userEvent.click(an8Field)
+    await nextFrames(3)
+
+    expect(
+      studio.container
+        .querySelector('[data-drag-id="field:details:an8"]')
+        ?.getAttribute('data-edit-selected'),
+    ).toBe('true')
+    const inspector = studio.container.querySelector<HTMLElement>('aside[aria-label="Inspector"]')!
+    expect(inspector).not.toBeNull()
+    expect(inspector.textContent).toContain('Address Number')
+
+    // 2. Close the Inspector, then single-click Alpha Name -> selects it AND re-opens the right-side Inspector.
+    const inspectorToggle = studio.container.querySelector<HTMLButtonElement>(
+      'button[data-studio-inspector-toggle="true"]',
+    )!
+    await userEvent.click(inspectorToggle)
+    await nextFrames(3)
+    expect(studio.container.querySelector('aside[aria-label="Inspector"]')).toBeNull()
+
+    const alphField = studio.container.querySelector<HTMLElement>(
+      '[data-drag-id="field:details:alph"]',
+    )!
+    await userEvent.click(alphField)
+    await nextFrames(3)
+
+    expect(
+      studio.container
+        .querySelector('[data-drag-id="field:details:alph"]')
+        ?.getAttribute('data-edit-selected'),
+    ).toBe('true')
+    const reopened = studio.container.querySelector<HTMLElement>('aside[aria-label="Inspector"]')!
+    expect(reopened).not.toBeNull()
+    expect(reopened.textContent).toContain('Alpha Name')
   })
 })

@@ -1,4 +1,4 @@
-import { css, type Handle, type RemixNode } from 'remix/component'
+import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import {
   button,
@@ -31,6 +31,10 @@ const STEP_QUESTION = 'What breaks if I change this?'
 export interface ImpactMapViewProps {
   readonly map: ImpactMap
   readonly onSelectStep: (key: StepKey) => void
+  readonly activeObjectId?: string | undefined
+  readonly onInspectObject?: ((object: ImpactObjectNode) => void) | undefined
+  readonly onOpenCaller?: ((caller: ImpactCaller) => void) | undefined
+  readonly canOpenCaller?: ((caller: ImpactCaller) => boolean) | undefined
 }
 
 const NODE_HEIGHT = 64
@@ -58,6 +62,7 @@ interface PlacedObject {
   readonly state: ImpactObjectNode['state'] | 'unknown'
   readonly access?: ImpactObjectNode['access']
   readonly stepKeys: readonly StepKey[]
+  readonly object?: ImpactObjectNode | undefined
   readonly y: number
 }
 
@@ -114,6 +119,7 @@ function layoutMap(map: ImpactMap): MapLayout {
           state: object.state,
           access: object.access,
           stepKeys: object.stepKeys,
+          object,
         })),
       ...map.trailStops
         .filter((stop) => stop.stepKey === key)
@@ -318,8 +324,60 @@ const boxStyle = (column: keyof typeof COLUMN, y: number, left: number = COLUMN[
   width: `${COLUMN[column].left + COLUMN[column].width - left}%`,
 })
 
-function renderCallerNode(caller: ImpactCaller, state: ImpactState): RemixNode {
-  return renderNodeBody(caller.kind, caller.name, state)
+function renderCallerNode(
+  caller: ImpactCaller,
+  state: ImpactState,
+  onOpenCaller: ImpactMapViewProps['onOpenCaller'],
+  canOpenCaller: ImpactMapViewProps['canOpenCaller'],
+): { readonly interactive: boolean; readonly body: RemixNode } {
+  const content = renderNodeBody(caller.kind, caller.name, state)
+  if (!onOpenCaller || (canOpenCaller !== undefined && !canOpenCaller(caller))) {
+    return { interactive: false, body: content }
+  }
+  const label = `Open ${caller.name} (${caller.kind})`
+  return {
+    interactive: true,
+    body: (
+      <button
+        type="button"
+        aria-label={label}
+        title={label}
+        mix={[cardAction, on('click', () => onOpenCaller(caller))]}
+      >
+        {content}
+      </button>
+    ),
+  }
+}
+
+function renderObjectNode(
+  object: ImpactObjectNode,
+  activeObjectId: string | undefined,
+  onInspectObject: ImpactMapViewProps['onInspectObject'],
+): { readonly interactive: boolean; readonly active: boolean; readonly body: RemixNode } {
+  const kind = objectKind(object)
+  const content = renderNodeBody(kind, object.objectId, object.state, object.access)
+  if (!onInspectObject) {
+    return { interactive: false, active: false, body: content }
+  }
+  const active = activeObjectId === object.objectId
+  const verb = object.kind === 'connector' ? 'Open' : 'Inspect'
+  const label = `${verb} ${object.objectId} (${kind})`
+  return {
+    interactive: true,
+    active,
+    body: (
+      <ToggleButton
+        variant="bare"
+        pressed={active}
+        ariaLabel={label}
+        title={label}
+        onToggle={() => onInspectObject(object)}
+      >
+        {content}
+      </ToggleButton>
+    ),
+  }
 }
 
 function renderOutsideCallers(): RemixNode {
@@ -327,7 +385,7 @@ function renderOutsideCallers(): RemixNode {
 }
 
 function renderWideMap(props: ImpactMapViewProps): RemixNode {
-  const { map, onSelectStep } = props
+  const { map, onSelectStep, activeObjectId, onInspectObject, onOpenCaller, canOpenCaller } = props
   const layout = layoutMap(map)
   const groupHeight = (layout.steps.at(-1)?.y ?? 0) + NODE_HEIGHT - STAGE_PAD + 24
   return (
@@ -343,15 +401,24 @@ function renderWideMap(props: ImpactMapViewProps): RemixNode {
       />
       {renderEdges(map, layout)}
       <ul aria-label="Used by" mix={plainList}>
-        {map.callers.map((caller, index) => (
-          <li
-            key={caller.id}
-            mix={[nodeBox, mapNode, stateStyle(callerState(map))]}
-            style={boxStyle('callers', STAGE_PAD + index * OBJECT_PITCH)}
-          >
-            {renderCallerNode(caller, callerState(map))}
-          </li>
-        ))}
+        {map.callers.map((caller, index) => {
+          const rendered = renderCallerNode(caller, callerState(map), onOpenCaller, canOpenCaller)
+          return (
+            <li
+              key={caller.id}
+              data-interactive={rendered.interactive ? 'true' : undefined}
+              mix={[
+                nodeBox,
+                mapNode,
+                stateStyle(callerState(map)),
+                rendered.interactive ? nodeInteractive : undefined,
+              ]}
+              style={boxStyle('callers', STAGE_PAD + index * OBJECT_PITCH)}
+            >
+              {rendered.body}
+            </li>
+          )
+        })}
         <li
           mix={[nodeBox, mapNode, nodeUnknown]}
           style={boxStyle('callers', STAGE_PAD + map.callers.length * OBJECT_PITCH)}
@@ -372,22 +439,39 @@ function renderWideMap(props: ImpactMapViewProps): RemixNode {
         ))}
       </ul>
       <ul aria-label="JD Edwards objects" mix={plainList}>
-        {layout.objects.map((object) => (
-          <li
-            key={object.id}
-            data-access={object.access}
-            mix={[nodeBox, mapNode, stateStyle(object.state)]}
-            style={boxStyle('objects', object.y)}
-          >
-            {renderNodeBody(object.kind, object.name, object.state, object.access)}
-          </li>
-        ))}
+        {layout.objects.map((placed) => {
+          const rendered = placed.object
+            ? renderObjectNode(placed.object, activeObjectId, onInspectObject)
+            : {
+                interactive: false,
+                active: false,
+                body: renderNodeBody(placed.kind, placed.name, placed.state, placed.access),
+              }
+          return (
+            <li
+              key={placed.id}
+              data-access={placed.access}
+              data-interactive={rendered.interactive ? 'true' : undefined}
+              mix={[
+                nodeBox,
+                mapNode,
+                stateStyle(placed.state),
+                rendered.interactive ? nodeInteractive : undefined,
+                rendered.active ? nodeActive : undefined,
+              ]}
+              style={boxStyle('objects', placed.y)}
+            >
+              {rendered.body}
+            </li>
+          )
+        })}
       </ul>
     </div>
   )
 }
 
-function renderNarrowMap({ map, onSelectStep }: ImpactMapViewProps): RemixNode {
+function renderNarrowMap(props: ImpactMapViewProps): RemixNode {
+  const { map, onSelectStep, activeObjectId, onInspectObject, onOpenCaller, canOpenCaller } = props
   const whole = map.focus === null
   const reached = map.objects.filter((object) => whole || object.state !== 'calm')
   const stops = map.trailStops.filter((stop) =>
@@ -407,20 +491,42 @@ function renderNarrowMap({ map, onSelectStep }: ImpactMapViewProps): RemixNode {
         ))}
       </ul>
       <ul aria-label={whole ? 'Touched objects and callers' : 'Also affected'} mix={narrowList}>
-        {map.callers.map((caller) => (
-          <li key={caller.id} mix={[nodeBox, narrowNode, stateStyle(callerState(map))]}>
-            {renderCallerNode(caller, callerState(map))}
-          </li>
-        ))}
-        {reached.map((object) => (
-          <li
-            key={`${object.kind}:${object.objectId}`}
-            data-access={object.access}
-            mix={[nodeBox, narrowNode, stateStyle(object.state)]}
-          >
-            {renderNodeBody(objectKind(object), object.objectId, object.state, object.access)}
-          </li>
-        ))}
+        {map.callers.map((caller) => {
+          const rendered = renderCallerNode(caller, callerState(map), onOpenCaller, canOpenCaller)
+          return (
+            <li
+              key={caller.id}
+              data-interactive={rendered.interactive ? 'true' : undefined}
+              mix={[
+                nodeBox,
+                narrowNode,
+                stateStyle(callerState(map)),
+                rendered.interactive ? nodeInteractive : undefined,
+              ]}
+            >
+              {rendered.body}
+            </li>
+          )
+        })}
+        {reached.map((object) => {
+          const rendered = renderObjectNode(object, activeObjectId, onInspectObject)
+          return (
+            <li
+              key={`${object.kind}:${object.objectId}`}
+              data-access={object.access}
+              data-interactive={rendered.interactive ? 'true' : undefined}
+              mix={[
+                nodeBox,
+                narrowNode,
+                stateStyle(object.state),
+                rendered.interactive ? nodeInteractive : undefined,
+                rendered.active ? nodeActive : undefined,
+              ]}
+            >
+              {rendered.body}
+            </li>
+          )
+        })}
         {stops.map((stop) => (
           <li key={stop.stepKey} mix={[nodeBox, narrowNode, nodeUnknown]}>
             {renderNodeBody('Trail stops here', stop.label, 'unknown')}
@@ -690,6 +796,48 @@ const nodeChanged = css({
 })
 
 const nodeUnknown = css({ borderStyle: 'dashed', background: color.page })
+
+const nodeInteractive = css({
+  transition: 'border-color 120ms ease, box-shadow 120ms ease',
+  '&:hover': {
+    borderColor: color.action,
+    boxShadow: elevation.sm,
+  },
+  '&:hover strong': {
+    color: color.action,
+  },
+  '& strong::after': {
+    content: '" ↗"',
+    fontSize: typeScale.xs,
+    fontWeight: 500,
+    color: color.textSecondary,
+  },
+  '&:hover strong::after': {
+    color: color.action,
+  },
+})
+
+const nodeActive = css({
+  borderColor: color.action,
+  outline: `2px solid ${color.action}`,
+  boxShadow: elevation.md,
+})
+
+const cardAction = css({
+  appearance: 'none',
+  display: 'block',
+  width: '100%',
+  height: '100%',
+  border: 'none',
+  borderRadius: 'inherit',
+  background: 'transparent',
+  padding: 0,
+  color: 'inherit',
+  fontFamily: 'inherit',
+  textAlign: 'start',
+  cursor: 'pointer',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
+})
 
 const nodeBody = css({
   boxSizing: 'border-box',

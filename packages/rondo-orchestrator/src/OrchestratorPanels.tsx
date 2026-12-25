@@ -329,6 +329,7 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
         />
       ) : null}
 
+      {renderSchemaPeekCard(schemaPeek, onCloseSchemaPeek)}
       {renderJdeFootprintCard(
         footprint,
         fullStackReports,
@@ -336,7 +337,6 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
         schemaPeek?.objectId,
         onInspectTouchpoint,
       )}
-      {renderSchemaPeekCard(schemaPeek, onCloseSchemaPeek)}
 
       <div mix={cardBox}>
         <div mix={rowBetween}>

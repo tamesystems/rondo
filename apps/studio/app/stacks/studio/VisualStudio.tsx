@@ -3982,7 +3982,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
       if ('cardId' in next) {
         st.activeCardId = next.cardId
       }
-      st.inspectorOpen = st.inspectorOpen || next.kind === 'stack'
+      st.inspectorOpen ||= next.kind === 'stack' || (!st.focusMode && next.kind !== 'card')
       st.selection = next
       onRender()
     }

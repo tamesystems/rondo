@@ -190,7 +190,10 @@ it('shows the linked LEX table insert in both the Flow header and Impact footpri
     /Writes\s*F4108/,
   )
   await ui.tab('Impact')
-  expect(ui.button('F4108')?.textContent).toMatch(/F4108\s*Writes/)
+  expect(ui.button('F4108', 'ul[aria-label="JD Edwards objects"] button')?.textContent).toMatch(
+    /Table · writes\s*F4108/,
+  )
+  expect(ui.button('F4108', 'div > button')?.textContent).toMatch(/F4108\s*Writes/)
 })
 
 it('keeps a linked read unverified during hydration and at preflight after lookup failure', async () => {

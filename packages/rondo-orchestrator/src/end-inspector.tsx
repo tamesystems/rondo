@@ -144,8 +144,14 @@ function renderLeaf(c: Ctx, r: M.EndOutputRow, d: number) {
   if (r.missingSource) {
     const rm = ro ? null : gb('Remove from outputs', () => patch(M.patchRemoveOutput(doc, r)))
     return (
-      <div key={key} mix={[hdrCss, css({ justifyContent: 'space-between' })]} style={pad(d)}>
-        {name}
+      <div key={key} mix={[hdrCss, missingRowCss]} style={pad(d)}>
+        <div mix={missingMainCss}>
+          <div mix={barCss}>
+            <span mix={nameCss}>{hl(r.outputName)}</span>
+            {missB()}
+          </div>
+          {idEl}
+        </div>
         {rm}
       </div>
     )
@@ -339,6 +345,19 @@ const rB = {
   paddingBlock: '0',
 }
 const hdrCss = css({ display: 'flex', ...rB, borderBottom: bd })
+const missingRowCss = css({
+  flexWrap: 'wrap',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  gap: '6px 12px',
+  paddingBlock: '8px',
+})
+const missingMainCss = css({
+  display: 'grid',
+  gap: '2px',
+  minWidth: 0,
+  flex: '1 1 160px',
+})
 const leafCss = [
   hdrCss,
   css({

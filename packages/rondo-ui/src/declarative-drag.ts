@@ -439,15 +439,6 @@ class DragRuntime<S, M> {
   }
 
   start(): () => void {
-    const { event } = this.config
-    if (typeof this.captureTarget.setPointerCapture === 'function') {
-      try {
-        this.captureTarget.setPointerCapture(event.pointerId)
-        this.pointerCaptured = true
-      } catch {
-        // Pointer capture is best effort in environments without an active pointer.
-      }
-    }
     const signal = this.controller.signal
     window.addEventListener('pointermove', this.onMove, { signal })
     window.addEventListener('pointerup', this.onUp, { signal })
@@ -554,6 +545,18 @@ class DragRuntime<S, M> {
         callback(timestamp)
       }
     })
+  }
+
+  private capturePointer(): void {
+    if (this.pointerCaptured || typeof this.captureTarget.setPointerCapture !== 'function') {
+      return
+    }
+    try {
+      this.captureTarget.setPointerCapture(this.activePointerId)
+      this.pointerCaptured = true
+    } catch {
+      // Pointer capture is best effort in environments without an active pointer.
+    }
   }
 
   private releasePointerCapture(): void {
@@ -854,6 +857,7 @@ class DragRuntime<S, M> {
       const inside = this.insideStage(point)
       this.send({ type: 'BEGIN', inside })
       this.started = true
+      this.capturePointer()
       this.currentPointer = point
       const scroll = this.getScroll()
       const hostRect = this.config.hostEl.getBoundingClientRect()

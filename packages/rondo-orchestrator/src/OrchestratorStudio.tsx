@@ -2884,6 +2884,41 @@ function renderImpactStudioTab(options: {
         .filter((stack) => usedStackIds.has(stack.meta.id))
         .map((stack) => analyzeFullStackGraph(stack, [orchDraft]))
     : []
+  const openDependency = (dep: (typeof effectiveDeps)[number]) => {
+    const desc = matchComponentByUdo(dep.udoType, dep.udoSubtype)
+    if (!desc) {
+      return false
+    }
+    drillIntoUdoItem(
+      st,
+      client,
+      {
+        componentId: desc.id,
+        udoType: desc.udoType,
+        udoSubtype: desc.udoSubtype,
+        omwObjectName: dep.omwObjectName,
+        name: dep.name,
+        description: dep.description ?? '',
+        productCode: id.productCode,
+        group: 'Shared',
+        lifecycle: dep.lifecycle ?? 'shared',
+      },
+      onRender,
+    )
+    return true
+  }
+  const callerDep = (callerId: string) => {
+    if (!callerId.startsWith('udo:')) {
+      return undefined
+    }
+    const omwName = callerId.slice('udo:'.length)
+    return effectiveDeps.find(
+      (dep) =>
+        dep.direction === 'usedBy' &&
+        dep.omwObjectName === omwName &&
+        matchComponentByUdo(dep.udoType, dep.udoSubtype) !== undefined,
+    )
+  }
   const map = studioImpactMap(st, doc, effectiveDeps, usages)
   const details = renderDependenciesAndImpactTab({
     dependencies: effectiveDeps,
@@ -2902,26 +2937,7 @@ function renderImpactStudioTab(options: {
       onRender()
     },
     onSelectDependency: (dep) => {
-      const desc = matchComponentByUdo(dep.udoType, dep.udoSubtype)
-      if (!desc) {
-        return
-      }
-      drillIntoUdoItem(
-        st,
-        client,
-        {
-          componentId: desc.id,
-          udoType: desc.udoType,
-          udoSubtype: desc.udoSubtype,
-          omwObjectName: dep.omwObjectName,
-          name: dep.name,
-          description: dep.description ?? '',
-          productCode: id.productCode,
-          group: 'Shared',
-          lifecycle: dep.lifecycle ?? 'shared',
-        },
-        onRender,
-      )
+      openDependency(dep)
     },
   })
   return (
@@ -2929,9 +2945,39 @@ function renderImpactStudioTab(options: {
       {map
         ? renderImpactMap({
             map,
+            activeObjectId: st.schemaPeek?.objectId,
             onSelectStep: (key) => {
               dispatchCanvasAction(st, { kind: 'select', to: selectCanvasStep(key) })
               onRender()
+            },
+            onInspectObject: (object) => {
+              if (object.kind === 'connector') {
+                const dep = effectiveDeps.find(
+                  (candidate) =>
+                    candidate.omwObjectName === object.objectId ||
+                    candidate.name === object.objectId,
+                )
+                if (dep && openDependency(dep)) {
+                  return
+                }
+              }
+              void inspectJdeTouchpoint(st, client, object, onRender)
+            },
+            canOpenCaller: (caller) => {
+              if (caller.id.startsWith('stack:')) {
+                return props.onOpenStack !== undefined
+              }
+              return callerDep(caller.id) !== undefined
+            },
+            onOpenCaller: (caller) => {
+              if (caller.id.startsWith('stack:')) {
+                props.onOpenStack?.(caller.id.slice('stack:'.length))
+                return
+              }
+              const dep = callerDep(caller.id)
+              if (dep) {
+                openDependency(dep)
+              }
             },
           })
         : null}

@@ -317,14 +317,22 @@ const secondaryText = css({
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
 })
-const sectionHeader = css({ width: '100%', padding: '0 12px' })
+const sectionHeader = css({
+  width: '100%',
+  padding: '6px 12px',
+  '& > svg': { flex: '0 0 auto' },
+})
 const sectionTitle = css({
-  flex: '0 0 auto',
-  whiteSpace: 'nowrap',
+  flex: '1 1 auto',
+  minWidth: 0,
+  whiteSpace: 'normal',
+  lineHeight: 1.3,
   fontSize: typeScale.sm,
   fontWeight: 600,
 })
 const sectionSummary = css({
+  flex: '0 0 auto',
+  maxWidth: '45%',
   marginInlineStart: 'auto',
   minWidth: 0,
   overflow: 'hidden',
