@@ -402,7 +402,7 @@ export function renderDesktopPicture(): RemixNode {
       mix={tile}
     >
       <div mix={[windowFrame, desktopWindow]}>
-        <div mix={windowBar} style={{ justifyContent: 'start' }}>
+        <div mix={[windowBar, queueBar]}>
           <strong mix={nodeName}>Lots that need a decision</strong>
           <span mix={chip}>Excel (5)</span>
         </div>
@@ -414,11 +414,11 @@ export function renderDesktopPicture(): RemixNode {
         </div>
         {QUEUE.map((row) => (
           <div key={row.lot} mix={queueRow}>
-            <strong mix={nodeName}>{row.lot}</strong>
+            <strong mix={[nodeName, queueLot]}>{row.lot}</strong>
             <span>
               <StatusBadge tone="warning" icon={row.icon} label={row.reason} />
             </span>
-            <span mix={chip}>Review lot</span>
+            <span mix={[chip, queueAction]}>Review lot</span>
             <span mix={queueQuantity}>{row.quantity}</span>
           </div>
         ))}
@@ -865,6 +865,8 @@ const tile = css({
   borderRadius: density.radiusCard,
   background: color.neutralTint,
   [PHONE]: { height: '340px' },
+  // A narrow phone runs each device picture across the page's 16px gutters, edge to edge.
+  [NARROW]: { margin: '0 -16px', borderRadius: 0 },
 })
 
 const desktopWindow = css({
@@ -872,36 +874,49 @@ const desktopWindow = css({
   left: '40px',
   top: '48px',
   width: 'max(100%, 480px)',
+  // One grid sizes each column to its widest cell, so the headings line up with every row.
+  display: 'grid',
+  gridTemplateColumns: 'auto auto auto 1fr',
+  columnGap: '12px',
+  '& > *': { gridColumn: '1 / -1' },
   [PHONE]: { left: '16px', right: '16px', top: '32px', width: 'auto' },
-  // A narrow phone draws the whole desktop table smaller instead of cropping its last column.
-  [NARROW]: { top: '24px', zoom: 0.86 },
-  '@media (max-width: 380px)': { top: '32px', zoom: 0.8 },
+  // On a narrow phone the table keeps all four columns at full size by giving up spacing, not scale.
+  [NARROW]: { left: '12px', right: '12px', columnGap: '8px' },
 })
+
+// The title starts on the same left edge as the rows under it.
+const queueBar = css({ justifyContent: 'start', [NARROW]: { padding: '8px' } })
 
 const queueRow = css({
   display: 'grid',
-  gridTemplateColumns: '72px 124px 92px 1fr',
+  gridTemplateColumns: 'subgrid',
   alignItems: 'center',
-  gap: '12px',
   minHeight: '72px',
   padding: '0 16px',
   borderBottom: `1px solid ${color.border}`,
-  [NARROW]: { gridTemplateColumns: '64px 124px 92px 1fr', gap: '10px', padding: '0 12px' },
+  [NARROW]: { padding: '0 8px' },
 })
 
 const queueHead = css({ minHeight: '36px', fontSize: typeScale.xs, color: color.textSecondary })
+
+// A narrow phone steps the lot, its action and its quantity down one type size.
+const queueLot = css({ [NARROW]: { fontSize: typeScale.sm } })
+
+const queueAction = css({ [NARROW]: { padding: '5px 6px', fontSize: typeScale.xs } })
 
 const queueQuantity = css({
   fontSize: typeScale.md,
   color: color.text,
   fontVariantNumeric: 'tabular-nums',
+  [NARROW]: { fontSize: typeScale.sm },
 })
 
 const scannerBody = css({
   position: 'absolute',
   left: '50%',
   top: '40px',
-  width: '232px',
+  // Wide enough for the offline note to stay on one line, with room for a wider system font.
+  width: '256px',
   boxSizing: 'border-box',
   transform: 'translateX(-50%)',
   padding: '28px 12px 120px',

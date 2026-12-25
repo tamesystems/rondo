@@ -2,7 +2,7 @@ import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { cdp, page } from 'vite-plus/test/browser'
 
-import { color } from '@tamesystems/rondo-ui'
+import { color, typeScale } from '@tamesystems/rondo-ui'
 
 import { RondoWebApp } from './App.tsx'
 import { DocsPage } from './DocsPage.tsx'
@@ -143,6 +143,40 @@ function contentBox(el: Element): DOMRect {
   const range = document.createRange()
   range.selectNodeContents(el)
   return range.getBoundingClientRect()
+}
+
+/** WCAG contrast between two computed `rgb()` colours. */
+function contrast(a: string, b: string): number {
+  const luminance = (value: string): number => {
+    const [red = 0, green = 0, blue = 0] = (value.match(/[\d.]+/g) ?? []).map((channel) => {
+      const unit = Number(channel) / 255
+      return unit <= 0.04045 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+  }
+  const [light = 0, dark = 0] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+  return (light + 0.05) / (dark + 0.05)
+}
+
+/** The share of a loaded picture drawn in Bright Teal: pixels far bluer and greener than red. */
+function tealShare(image: HTMLImageElement): number {
+  const canvas = document.createElement('canvas')
+  canvas.width = 240
+  canvas.height = Math.round((240 * image.naturalHeight) / image.naturalWidth)
+  const context = canvas.getContext('2d')
+  if (context === null) {
+    throw new Error('the browser must offer a 2D canvas')
+  }
+  context.drawImage(image, 0, 0, canvas.width, canvas.height)
+  const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+  let teal = 0
+  for (let index = 0; index < data.length; index += 4) {
+    const red = data[index] ?? 0
+    if ((data[index + 2] ?? 0) > red + 60 && (data[index + 1] ?? 0) > red + 40) {
+      teal += 1
+    }
+  }
+  return teal / (data.length / 4)
 }
 
 describe('public site layout', () => {
@@ -409,7 +443,7 @@ describe('public site layout', () => {
     // The border is a real edge: it differs from the header it sits on.
     expect(muted).not.toBe(getComputedStyle(header).backgroundColor)
 
-    // In dark mode the teal button already stands out, so it keeps its own edge.
+    // In dark mode the edge turns Bright Teal instead of the muted header grey.
     must<HTMLButtonElement>(header, 'button[aria-pressed]').click()
     root.flush()
     expect(must(host, '[data-theme]').getAttribute('data-theme')).toBe('dark')
@@ -821,6 +855,205 @@ describe('public site layout', () => {
     expect(cornerBrightness(dark)).toBeLessThan(240)
     expect(host.querySelectorAll('article img')).toHaveLength(1)
     expect(dark.alt).toContain('What breaks if I change this?')
+    root.dispose()
+  })
+
+  it('outlines the dark header call to action, leaving the hero button the only filled one above the fold', async () => {
+    await page.viewport(1440, 900)
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const header = must<HTMLElement>(host, 'header')
+    must<HTMLButtonElement>(header, 'button[aria-pressed]').click()
+    root.flush()
+    expect(must(host, '[data-theme]').getAttribute('data-theme')).toBe('dark')
+    const samples = [...host.querySelectorAll<HTMLButtonElement>('button')].filter(
+      (el) =>
+        el.textContent.trim() === 'Open the sample Orchestration' &&
+        isShown(el) &&
+        el.getBoundingClientRect().bottom <= 900,
+    )
+    const headerCta = samples.find((el) => header.contains(el))
+    const heroCta = samples.find((el) => !header.contains(el))
+    if (headerCta === undefined || heroCta === undefined) {
+      throw new Error('the header and the hero must both offer the sample above the fold')
+    }
+    expect(samples).toHaveLength(2)
+    const teal = resolved(header, color.action)
+    const headerBg = getComputedStyle(header).backgroundColor
+    await vi.waitFor(() =>
+      expect(getComputedStyle(headerCta).backgroundColor).toBe('rgba(0, 0, 0, 0)'),
+    )
+    const outlined = getComputedStyle(headerCta)
+    // A crisp Bright Teal edge on the header's own dark surface, with the header's text colour.
+    expect(outlined.borderTopWidth).toBe('1px')
+    expect(outlined.borderTopStyle).toBe('solid')
+    for (const edge of ['Top', 'Right', 'Bottom', 'Left'] as const) {
+      expect(outlined[`border${edge}Color`], edge).toBe(teal)
+    }
+    expect(contrast(teal, headerBg)).toBeGreaterThanOrEqual(3)
+    expect(outlined.color).toBe(resolved(header, color.headerText))
+    expect(contrast(outlined.color, headerBg)).toBeGreaterThanOrEqual(4.5)
+    // The hero keeps the one filled teal button a first screen shows.
+    expect(getComputedStyle(heroCta).backgroundColor).toBe(teal)
+    expect(samples.filter((el) => getComputedStyle(el).backgroundColor === teal)).toEqual([heroCta])
+    // Both themes draw the header button the same size.
+    const dark = headerCta.getBoundingClientRect()
+    must<HTMLButtonElement>(header, 'button[aria-pressed]').click()
+    root.flush()
+    expect(must(host, '[data-theme]').getAttribute('data-theme')).toBe('light')
+    expect(headerCta.getBoundingClientRect().width).toBe(dark.width)
+    expect(headerCta.getBoundingClientRect().height).toBe(dark.height)
+    root.dispose()
+  })
+
+  it('draws the EnterpriseOne table at full size, with no zoom, on 390px and 375px phones', async () => {
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const tile = must<HTMLElement>(host, '[role="img"][aria-label^="Lot transfers waiting"]')
+    const table = must<HTMLElement>(tile, ':scope > div')
+    const heading = withText(tile, 'span', 'Quantity')
+    await page.viewport(1440, 900)
+    const desktopHeading = contentBox(heading).width
+    const scale = [typeScale.xs, typeScale.sm, typeScale.md].map((token) => {
+      const probe = document.createElement('span')
+      probe.style.fontSize = token
+      table.append(probe)
+      const size = getComputedStyle(probe).fontSize
+      probe.remove()
+      return size
+    })
+    for (const [width, height] of [
+      [390, 844],
+      [375, 812],
+    ] as const) {
+      await page.viewport(width, height)
+      for (const el of [tile, ...tile.querySelectorAll<HTMLElement>('*')]) {
+        expect(getComputedStyle(el).zoom, `${width}px ${el.tagName}`).toBe('1')
+        expect(getComputedStyle(el).transform, `${width}px ${el.tagName}`).toBe('none')
+      }
+      // Nothing is scaled: a heading that keeps its type size is as wide as it is on a desktop.
+      expect(Math.abs(contentBox(heading).width - desktopHeading), `${width}px`).toBeLessThan(0.1)
+      // Every word keeps a size from the type scale that a phone reader can make out.
+      const words = [...table.querySelectorAll<HTMLElement>('strong, span')].filter(
+        (el) => el.children.length === 0 && el.textContent !== '',
+      )
+      expect(words.length, `${width}px`).toBeGreaterThanOrEqual(26)
+      for (const word of words) {
+        const size = getComputedStyle(word).fontSize
+        expect(scale, `${width}px ${word.textContent}`).toContain(size)
+        expect(parseFloat(size), `${width}px ${word.textContent}`).toBeGreaterThanOrEqual(12)
+      }
+      // The table fits by layout alone: no box holds more than it shows from side to side.
+      for (const box of [tile, table, ...table.querySelectorAll<HTMLElement>(':scope > div')]) {
+        expect(box.scrollWidth, `${width}px`).toBeLessThanOrEqual(box.clientWidth)
+      }
+      // The window's title, its headings and its lots share one left edge.
+      const edges = ['Lots that need a decision', 'Lot', '0048213'].map(
+        (text) => contentBox(withText(table, 'strong, span', text)).left,
+      )
+      expect(Math.max(...edges) - Math.min(...edges), `${width}px`).toBeLessThanOrEqual(1)
+      expect(tile.getBoundingClientRect().left, `${width}px`).toBeGreaterThanOrEqual(0)
+      expect(tile.getBoundingClientRect().right, `${width}px`).toBeLessThanOrEqual(width)
+      expect(document.documentElement.scrollWidth, `${width}px`).toBeLessThanOrEqual(width)
+    }
+    root.dispose()
+  })
+
+  it('keeps the scanner offline note on one line from a 1440px desktop to a 390px phone', async () => {
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const tile = must<HTMLElement>(host, '[role="img"][aria-label^="Lot transfer on a rugged"]')
+    const note = withText(tile, 'span', 'Offline · 3 scans saved on device')
+    const screen = note.parentElement
+    const scanner = screen?.parentElement
+    if (screen === null || scanner === null || scanner === undefined) {
+      throw new Error('the offline note must sit on the scanner screen')
+    }
+    for (const [width, height] of [
+      [1440, 900],
+      [1000, 760],
+      [390, 844],
+    ] as const) {
+      await page.viewport(width, height)
+      // "device" never drops to a line of its own.
+      expect(renderedLines(note), `${width}px`).toEqual(['Offline · 3 scans saved on device'])
+      const words = contentBox(note)
+      const box = screen.getBoundingClientRect()
+      const inset = parseFloat(getComputedStyle(screen).paddingLeft)
+      expect(words.left, `${width}px`).toBeGreaterThanOrEqual(box.left + inset - 0.5)
+      expect(words.right, `${width}px`).toBeLessThanOrEqual(box.right - inset + 0.5)
+      expect(screen.scrollWidth, `${width}px`).toBeLessThanOrEqual(screen.clientWidth)
+      // The handheld still stands whole inside its tile.
+      expect(scanner.getBoundingClientRect().left, `${width}px`).toBeGreaterThanOrEqual(
+        tile.getBoundingClientRect().left + 16,
+      )
+      expect(scanner.getBoundingClientRect().right, `${width}px`).toBeLessThanOrEqual(
+        tile.getBoundingClientRect().right - 16,
+      )
+      expect(document.documentElement.scrollWidth, `${width}px`).toBeLessThanOrEqual(width)
+    }
+    root.dispose()
+  })
+
+  it('starts the footer Docs label on the brand and legal left margin of a 390px phone', async () => {
+    await page.viewport(390, 844)
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const footer = must<HTMLElement>(host, 'footer')
+    const links = [...footer.querySelectorAll<HTMLElement>('a')]
+    const docs = withText(footer, 'a', 'Docs')
+    const brand = must<SVGElement>(footer, 'svg').getBoundingClientRect().left
+    const legal = contentBox(must(footer, 'p')).left
+    expect(Math.abs(brand - legal)).toBeLessThanOrEqual(1)
+    expect(Math.abs(contentBox(docs).left - brand)).toBeLessThanOrEqual(2)
+    expect(Math.abs(contentBox(docs).left - legal)).toBeLessThanOrEqual(2)
+    // The touch target reaches into the gutter without leaving the screen or covering its neighbour.
+    expect(docs.getBoundingClientRect().left).toBeGreaterThanOrEqual(0)
+    for (const [index, link] of links.entries()) {
+      const next = links[index + 1]
+      if (next !== undefined) {
+        expect(next.getBoundingClientRect().left, link.textContent).toBeGreaterThanOrEqual(
+          link.getBoundingClientRect().right,
+        )
+      }
+    }
+    expect(footer.scrollWidth).toBeLessThanOrEqual(footer.clientWidth)
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390)
+    root.dispose()
+  })
+
+  it('ships both docs maps as sharp 2x pictures of the hero map, teal where dark mode selects', async () => {
+    await page.viewport(1440, 900)
+    const { host, root } = mount(<RondoWebApp initialHref="/docs" />)
+    const loaded = async (name: RegExp): Promise<HTMLImageElement> => {
+      await vi.waitFor(
+        () => {
+          const image = host.querySelector<HTMLImageElement>('article img')
+          expect(image?.currentSrc).toMatch(name)
+          expect(image?.complete).toBe(true)
+          expect(image?.naturalWidth).toBeGreaterThan(0)
+        },
+        { timeout: 5_000 },
+      )
+      return must<HTMLImageElement>(host, 'article img')
+    }
+    const light = await loaded(/impact-map(?!-dark)/)
+    const lightSize = [light.naturalWidth, light.naturalHeight]
+    expect(light.naturalWidth).toBeGreaterThanOrEqual(1200)
+    // At 2x every CSS pixel is two device pixels, so both sides are even.
+    expect(light.naturalWidth % 2).toBe(0)
+    expect(light.naturalHeight % 2).toBe(0)
+    // The page draws it at half its pixel width or less, so it stays sharp on a 2x screen.
+    expect(light.getBoundingClientRect().width).toBeLessThanOrEqual(light.naturalWidth / 2)
+    // Light mode selects in the dark action colour: no teal fill anywhere.
+    expect(tealShare(light)).toBeLessThan(0.002)
+
+    must<HTMLButtonElement>(host, 'header button[aria-pressed]').click()
+    root.flush()
+    const dark = await loaded(/impact-map-dark/)
+    expect([dark.naturalWidth, dark.naturalHeight]).toEqual(lightSize)
+    // The question and the selection ring are Bright Teal, as the live dark map draws them.
+    expect(tealShare(dark)).toBeGreaterThan(0.01)
     root.dispose()
   })
 

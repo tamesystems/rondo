@@ -122,7 +122,7 @@ export function SiteHeader(handle: Handle<SiteHeaderProps>) {
               <Icon name={isDark ? 'sun' : 'moon'} size={14} />
             </button>
             {!inStudio ? (
-              <span mix={[ctaWrap, isDark ? undefined : ctaOutlined]}>
+              <span mix={[ctaWrap, isDark ? ctaOutlinedDark : ctaOutlined]}>
                 <Button size="sm" variant="primary" onPress={() => onNavigate(STUDIO_IMPACT_HREF)}>
                   <Icon name="play" size={13} />
                   Open the sample Orchestration
@@ -303,6 +303,17 @@ const ctaWrap = css({
 // Light mode's action colour matches the header, so the button needs an edge to read as one.
 // Each css() class has its own cascade layer, so only `!important` overrides what the button sets.
 const ctaOutlined = css({ '& > button': { borderColor: `${color.headerMuted} !important` } })
+
+// Dark mode's action colour is Bright Teal, so here it draws only the edge and the hover wash.
+// That leaves the hero's button as the one filled call to action on a first screen.
+const ctaOutlinedDark = css({
+  '& > button': {
+    background: 'transparent !important',
+    borderColor: `${color.action} !important`,
+    color: `${color.headerText} !important`,
+    '&:hover': { background: `${darkTokens['core.bg.hover']} !important` },
+  },
+})
 
 const hideOnNarrow = css({
   '@media (max-width: 520px)': { display: 'none' },

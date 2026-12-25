@@ -522,7 +522,16 @@ const footerBrand = css({ display: 'inline-flex', alignItems: 'center', gap: '8p
 
 const footerMuted = css({ fontSize: typeScale.sm, color: color.textSecondary })
 
-const footerLinks = css({ display: 'flex', flexWrap: 'wrap', gap: '4px 24px' })
+// On a phone each link is padded out to a touch target. The group hangs that padding into the
+// gutter, so "Docs" starts on the same left edge as the brand above it and the notice below.
+const FOOTER_TOUCH_PAD = '10px'
+
+const footerLinks = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '4px 24px',
+  [PHONE]: { gap: '4px', margin: `0 -${FOOTER_TOUCH_PAD}` },
+})
 
 const footerLegal = css({
   margin: 0,
@@ -542,7 +551,12 @@ const textLink = css({
   color: color.brand,
   textDecoration: 'none',
   borderRadius: '3px',
-  [PHONE]: { minHeight: '44px', minWidth: '44px', justifyContent: 'center' },
+  [PHONE]: {
+    minHeight: '44px',
+    minWidth: '44px',
+    padding: `0 ${FOOTER_TOUCH_PAD}`,
+    justifyContent: 'center',
+  },
   '&:hover': { textDecoration: 'underline', color: color.brandHover },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })

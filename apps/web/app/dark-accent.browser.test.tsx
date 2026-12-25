@@ -40,7 +40,7 @@ describe('dark teal accent', () => {
     localStorage.clear()
   })
 
-  it('paints dark-mode actions and links teal, clear of the amber warning, at AA contrast', () => {
+  it('paints dark-mode actions and links teal, clear of the amber warning, at AA contrast', async () => {
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
@@ -48,9 +48,10 @@ describe('dark teal accent', () => {
     root.flush()
     const themed = host.firstElementChild
     const shell = host.querySelector('main')
-    const button = (label: string): HTMLButtonElement | undefined =>
-      [...host.querySelectorAll('button')].find((el) => el.textContent.trim() === label)
-    const cta = button('Open the sample Orchestration')
+    // The hero's button is the filled call to action. The header's is an outline in dark mode.
+    const cta = [...(shell?.querySelectorAll('button') ?? [])].find(
+      (el) => el.textContent.trim() === 'Open the sample Orchestration',
+    )
     const headerCta = [...host.querySelectorAll('header button')].find(
       (el) => el.textContent.trim() === 'Open the sample Orchestration',
     )
@@ -72,7 +73,9 @@ describe('dark teal accent', () => {
     const warning = resolved(shell, 'var(--e1-warning)')
     expect(action).toEqual(resolved(shell, darkColor.action))
     expect(resolved(shell, getComputedStyle(cta).backgroundColor)).toEqual(action)
-    expect(resolved(shell, getComputedStyle(headerCta).backgroundColor)).toEqual(action)
+    await vi.waitFor(() =>
+      expect(resolved(shell, getComputedStyle(headerCta).borderTopColor)).toEqual(action),
+    )
     expect(warning).toEqual(resolved(shell, darkColor.warning))
 
     // Stock dark action is now BRAND.md Bright Teal (#38A3C7), distinct from amber warnings.
