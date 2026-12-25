@@ -112,6 +112,39 @@ function cornerBrightness(image: HTMLImageElement): number {
   return red + green + blue
 }
 
+/** The lines of text a reader sees inside `el`, top to bottom: clipped characters do not count. */
+function renderedLines(el: HTMLElement): string[] {
+  el.scrollIntoView({ block: 'center' })
+  const lines = new Map<number, string>()
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const text = node.textContent ?? ''
+    // Range offsets count UTF-16 units, as string indexes do.
+    for (let index = 0; index < text.length; index += 1) {
+      range.setStart(node, index)
+      range.setEnd(node, index + 1)
+      const rect = range.getClientRects()[0]
+      const hit =
+        rect === undefined
+          ? null
+          : document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      if (rect !== undefined && node.parentElement?.contains(hit) === true) {
+        const top = Math.round(rect.top)
+        lines.set(top, `${lines.get(top) ?? ''}${text.charAt(index)}`)
+      }
+    }
+  }
+  return [...lines.entries()].sort(([a], [b]) => a - b).map(([, text]) => text.trim())
+}
+
+/** The box around the words and icons inside `el`, without its own padding. */
+function contentBox(el: Element): DOMRect {
+  const range = document.createRange()
+  range.selectNodeContents(el)
+  return range.getBoundingClientRect()
+}
+
 describe('public site layout', () => {
   afterEach(() => {
     document.body.innerHTML = ''
@@ -501,6 +534,209 @@ describe('public site layout', () => {
     expect(
       next.getBoundingClientRect().top - pill.getBoundingClientRect().bottom,
     ).toBeGreaterThanOrEqual(12)
+    root.dispose()
+  })
+
+  it('draws every picture icon in the text colour a forced-colours theme guarantees', async () => {
+    await page.viewport(1440, 900)
+    const session = cdp()
+    await session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'forced-colors', value: 'active' }],
+    })
+    try {
+      expect(matchMedia('(forced-colors: active)').matches).toBe(true)
+      const { host, root } = mount(<RondoWebApp initialHref="/" />)
+      const { picture, stage } = heroMap(host)
+      const canvasText = resolved(stage, 'CanvasText')
+      const fill = (icon: Element | null | undefined, name: string): string => {
+        if (icon === null || icon === undefined) {
+          throw new Error(`${name} must draw an icon`)
+        }
+        return getComputedStyle(icon).fill
+      }
+      const proof = must<HTMLElement>(host, '[role="img"][aria-label^="JD Edwards replied"]')
+      const named: readonly (readonly [string, Element | null | undefined])[] = [
+        ['the P4113 warning triangle', mapNode(stage, 'P4113').querySelector('svg')],
+        ['the Writes badge', mapNode(stage, 'Post the transfer').querySelector('[title] svg')],
+        ['the Read-only lock', picture.querySelector('[title="Read-only"] svg')],
+        ['the Unconfirmed badge', proof.querySelector('[title="Unconfirmed"] svg')],
+      ]
+      for (const [name, icon] of named) {
+        expect(fill(icon, name), name).toBe(canvasText)
+      }
+      for (const label of [
+        'Rondo map',
+        'The same Orchestration in three environments',
+        'JD Edwards replied',
+        'Lot transfers waiting',
+        'Lot transfer on a rugged handheld',
+        'Ignition HMI',
+      ]) {
+        const icons = [
+          ...must(host, `[role="img"][aria-label^="${label}"]`).querySelectorAll(
+            'svg[aria-hidden]',
+          ),
+        ]
+        expect(icons.length, label).toBeGreaterThan(0)
+        for (const icon of icons) {
+          expect(fill(icon, label), label).toBe(canvasText)
+        }
+      }
+      // The map's connectors stay lines: recolouring the icons never fills the edge layer.
+      expect(getComputedStyle(must(stage, ':scope > svg')).fill).toBe('none')
+      root.dispose()
+    } finally {
+      await session.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'forced-colors', value: 'none' }],
+      })
+    }
+  })
+
+  it('gives every footer link a centred 44px square target on a 390px phone', async () => {
+    await page.viewport(390, 844)
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const footer = must<HTMLElement>(host, 'footer')
+    const links = [...footer.querySelectorAll<HTMLElement>('a')]
+    expect(links.map((el) => el.textContent)).toEqual(['Docs', 'Studio', 'SDK', 'GitHub'])
+    for (const link of links) {
+      const rect = link.getBoundingClientRect()
+      expect(rect.height, link.textContent).toBeGreaterThanOrEqual(44)
+      expect(rect.width, link.textContent).toBeGreaterThanOrEqual(44)
+      const words = contentBox(link)
+      const centre = rect.left + rect.width / 2
+      expect(Math.abs(words.left + words.width / 2 - centre), link.textContent).toBeLessThanOrEqual(
+        1,
+      )
+      expect(rect.right, link.textContent).toBeLessThanOrEqual(390)
+    }
+    // The wider targets still share one row and never push the page sideways.
+    expect(new Set(links.map((el) => Math.round(el.getBoundingClientRect().top))).size).toBe(1)
+    expect(footer.scrollWidth).toBeLessThanOrEqual(footer.clientWidth)
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390)
+    root.dispose()
+  })
+
+  it('never ends a comparison line on a middot, from a 390px phone to a 1440px desktop', async () => {
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const { grid, boxes } = environmentTable(host)
+    const cells = boxes.filter((el) => el.tagName === 'DIV')
+    expect(cells).toHaveLength(12)
+    for (const width of [390, 720, 721, 900, 1040, 1041, 1440]) {
+      await page.viewport(width, 844)
+      for (const cell of cells) {
+        const lines = renderedLines(cell)
+        expect(lines.join('').length, `${width}px ${cell.textContent}`).toBeGreaterThan(0)
+        for (const line of lines) {
+          expect(line, `${width}px ${cell.textContent}`).not.toMatch(/^·|·$/)
+        }
+      }
+      expect(grid.scrollWidth, `${width}px`).toBeLessThanOrEqual(grid.clientWidth)
+    }
+    // On a phone the date and the user each keep a whole line of their own.
+    await page.viewport(390, 844)
+    expect(renderedLines(withText(grid, 'div', '4 Sep · KLEE'))).toEqual(['4 Sep', 'KLEE'])
+    expect(renderedLines(withText(grid, 'div', '3 Mar · JDOE · older'))).toEqual([
+      '3 Mar',
+      'JDOE',
+      'older',
+    ])
+    // A desktop column has room for the date and the user side by side.
+    await page.viewport(1440, 900)
+    expect(renderedLines(withText(grid, 'div', '4 Sep · KLEE'))).toEqual(['4 Sep · KLEE'])
+    root.dispose()
+  })
+
+  it('fits the whole EnterpriseOne table inside its tile on 390px and 360px phones', async () => {
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const tile = must<HTMLElement>(host, '[role="img"][aria-label^="Lot transfers waiting"]')
+    const rows = [...tile.querySelectorAll<HTMLElement>('strong')]
+      .filter((el) => /^\d{7}$/.test(el.textContent))
+      .map((el) => [...(el.parentElement?.children ?? [])])
+    expect(rows).toHaveLength(5)
+    for (const width of [390, 360]) {
+      await page.viewport(width, 844)
+      const frame = tile.getBoundingClientRect()
+      expect(frame.right, `${width}px`).toBeLessThanOrEqual(width)
+      const table = must<HTMLElement>(tile, ':scope > div').getBoundingClientRect()
+      // The window sits inside the tile with the same margin on both sides.
+      expect(table.left - frame.left, `${width}px`).toBeGreaterThanOrEqual(12)
+      expect(
+        Math.abs(table.left - frame.left - (frame.right - table.right)),
+        `${width}px`,
+      ).toBeLessThanOrEqual(1)
+      const heading = contentBox(withText(tile, 'span', 'Quantity'))
+      expect(heading.right, `${width}px`).toBeLessThanOrEqual(table.right - 8)
+      for (const [lot, reason, action, quantity] of rows) {
+        if (
+          lot === undefined ||
+          reason === undefined ||
+          action === undefined ||
+          quantity === undefined
+        ) {
+          throw new Error('each row must hold a lot, a reason, an action and a quantity')
+        }
+        const name = `${width}px lot ${lot.textContent}`
+        expect(action.textContent, name).toBe('Review lot')
+        const button = action.getBoundingClientRect()
+        // Each column clears the next, and the action keeps clear air before the window's edge.
+        expect(contentBox(lot).right, name).toBeLessThanOrEqual(contentBox(reason).left - 4)
+        expect(contentBox(reason).right, name).toBeLessThanOrEqual(button.left - 4)
+        expect(button.right, name).toBeLessThanOrEqual(contentBox(quantity).left - 8)
+        expect(button.right, name).toBeLessThanOrEqual(table.right - 40)
+        expect(contentBox(quantity).right, name).toBeLessThanOrEqual(table.right - 8)
+        // The quantity sits under its heading, and nothing is shortened to make room.
+        expect(Math.abs(contentBox(quantity).left - heading.left), name).toBeLessThanOrEqual(1)
+        const reasonLabel = must<HTMLElement>(reason, '[title] > span')
+        expect(reasonLabel.scrollWidth, name).toBeLessThanOrEqual(reasonLabel.clientWidth)
+      }
+    }
+    root.dispose()
+  })
+
+  it('draws both unconfirmed-verdict actions as full-width touch buttons on a 390px phone', async () => {
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const proof = must<HTMLElement>(host, '[role="img"][aria-label^="JD Edwards replied"]')
+    const verdict = must<HTMLElement>(proof, ':scope > :has(> strong)')
+    expect(verdict.textContent).toContain('No document number')
+    const check = withText(verdict, 'span', 'Check P4113 in JD Edwards')
+    const mark = withText(verdict, 'span', 'Mark as posted')
+    await page.viewport(390, 844)
+    const card = verdict.getBoundingClientRect()
+    const inset = parseFloat(getComputedStyle(verdict).paddingLeft)
+    for (const action of [check, mark]) {
+      const name = action.textContent
+      const rect = action.getBoundingClientRect()
+      expect(rect.height, name).toBeGreaterThanOrEqual(44)
+      expect(rect.left, name).toBeLessThanOrEqual(card.left + inset + 3)
+      expect(rect.right, name).toBeGreaterThanOrEqual(card.right - inset - 3)
+      expect(rect.right, name).toBeLessThanOrEqual(card.right - inset)
+      // The label sits in the middle of its button.
+      const words = contentBox(action)
+      expect(
+        Math.abs(words.left + words.width / 2 - (rect.left + rect.width / 2)),
+        name,
+      ).toBeLessThanOrEqual(1)
+      expect(
+        Math.abs(words.top + words.height / 2 - (rect.top + rect.height / 2)),
+        name,
+      ).toBeLessThanOrEqual(1)
+    }
+    // One button under the other, with a gap a thumb can tell apart.
+    expect(
+      mark.getBoundingClientRect().top - check.getBoundingClientRect().bottom,
+    ).toBeGreaterThanOrEqual(8)
+    expect(card.right).toBeLessThanOrEqual(390)
+
+    // Beside a pointer they stay compact and share a row.
+    await page.viewport(1440, 900)
+    expect(check.getBoundingClientRect().height).toBeLessThan(40)
+    expect(
+      Math.abs(check.getBoundingClientRect().top - mark.getBoundingClientRect().top),
+    ).toBeLessThanOrEqual(1)
     root.dispose()
   })
 

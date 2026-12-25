@@ -18,6 +18,7 @@ import {
 const STACK = '@media (max-width: 1040px)'
 const MAP_STACK = '@media (max-width: 900px)'
 const PHONE = '@media (max-width: 720px)'
+const NARROW = '@media (max-width: 480px)'
 
 interface MapNode {
   readonly id: string
@@ -266,15 +267,15 @@ export function renderSoftwarePicture(): RemixNode {
 
 interface EnvironmentCell {
   readonly step: string
-  readonly changed: string
+  readonly changed: readonly string[]
   readonly state: 'same' | 'older' | 'missing'
 }
 
 const CURRENT: readonly EnvironmentCell[] = [
-  { step: 'Lot check', changed: '4 Sep · KLEE', state: 'same' },
-  { step: 'Rule', changed: '12 Nov · KLEE', state: 'same' },
-  { step: 'Transfer', changed: '4 Sep · KLEE', state: 'same' },
-  { step: 'Alert', changed: '12 Nov · KLEE', state: 'same' },
+  { step: 'Lot check', changed: ['4 Sep', 'KLEE'], state: 'same' },
+  { step: 'Rule', changed: ['12 Nov', 'KLEE'], state: 'same' },
+  { step: 'Transfer', changed: ['4 Sep', 'KLEE'], state: 'same' },
+  { step: 'Alert', changed: ['12 Nov', 'KLEE'], state: 'same' },
 ]
 
 const ENVIRONMENTS: readonly {
@@ -286,10 +287,10 @@ const ENVIRONMENTS: readonly {
   {
     name: 'PD',
     cells: [
-      { step: 'Lot check', changed: '4 Sep · KLEE', state: 'same' },
-      { step: 'Rule', changed: '3 Mar · JDOE · older', state: 'older' },
-      { step: 'Transfer', changed: '4 Sep · KLEE', state: 'same' },
-      { step: 'Alert', changed: 'Missing', state: 'missing' },
+      { step: 'Lot check', changed: ['4 Sep', 'KLEE'], state: 'same' },
+      { step: 'Rule', changed: ['3 Mar', 'JDOE', 'older'], state: 'older' },
+      { step: 'Transfer', changed: ['4 Sep', 'KLEE'], state: 'same' },
+      { step: 'Alert', changed: ['Missing'], state: 'missing' },
     ],
   },
 ]
@@ -334,7 +335,14 @@ export function renderEnvironmentPicture(): RemixNode {
             <div key={cell.step} mix={[environmentCell, cellStyle(cell.state)]}>
               <span mix={cellVersion}>
                 {cellIcon(cell.state)}
-                {cell.changed}
+                <span mix={cellFacts}>
+                  {cell.changed.map((fact, index) => (
+                    <span key={fact} mix={cellFact}>
+                      {index > 0 ? <span mix={cellDot}>{' · '}</span> : null}
+                      {fact}
+                    </span>
+                  ))}
+                </span>
               </span>
             </div>
           ))}
@@ -364,7 +372,7 @@ export function renderProofPicture(): RemixNode {
         <StatusBadge tone="warning" icon="alert" label="Unconfirmed" />
         <strong mix={verdictTitle}>No document number</strong>
         <span mix={verdictMeta}>Lot 0048213 · 240 EA · held for you</span>
-        <span mix={windowTitle} style={{ flexWrap: 'wrap' }}>
+        <span mix={verdictActions}>
           <span mix={[chip, chipFilled]}>Check P4113 in JD Edwards</span>
           <span mix={chip}>Mark as posted</span>
         </span>
@@ -470,7 +478,11 @@ export function renderHmiPicture(): RemixNode {
 
 const FORCED_COLORS = '@media (forced-colors: active)'
 
+// Forced colours leave an SVG's palette fill alone, so each picture redraws its icons in the theme's text colour.
+const forcedIcons = { [FORCED_COLORS]: { '& svg[aria-hidden]': { fill: 'CanvasText' } } } as const
+
 const windowFrame = css({
+  ...forcedIcons,
   background: color.surface,
   border: `1px solid ${color.border}`,
   borderRadius: density.radiusCard,
@@ -673,6 +685,7 @@ const pair = css({ display: 'flex', flexWrap: 'wrap', gap: '24px', '& > *': { fl
 const softwareCard = css({ display: 'grid', justifyItems: 'start', gap: '8px', padding: '24px' })
 
 const environmentGrid = css({
+  ...forcedIcons,
   display: 'grid',
   // Each column flows down one shared set of rows, so a step label and its cells share a track.
   gridAutoFlow: 'column',
@@ -743,7 +756,22 @@ const cellVersion = css({
   [PHONE]: { fontSize: typeScale.xs, gap: '4px' },
 })
 
+// Each fact keeps its middot in its own left padding, and the clip hides the one that starts a line.
+const DOT_WIDTH = '0.8em'
+
+const cellFacts = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  marginLeft: `-${DOT_WIDTH}`,
+  clipPath: `inset(0 0 0 ${DOT_WIDTH})`,
+})
+
+const cellFact = css({ position: 'relative', paddingLeft: DOT_WIDTH, whiteSpace: 'nowrap' })
+
+const cellDot = css({ position: 'absolute', left: 0, width: DOT_WIDTH, textAlign: 'center' })
+
 const proofStage = css({
+  ...forcedIcons,
   display: 'grid',
   gridTemplateColumns: 'repeat(12, minmax(0, 1fr))',
   alignItems: 'start',
@@ -795,6 +823,23 @@ const verdictTitle = css({
 
 const verdictMeta = css({ fontSize: typeScale.md, color: color.textSecondary })
 
+const verdictActions = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '8px',
+  // On a phone the two next steps are thumb-sized buttons, one under the other.
+  [PHONE]: {
+    justifySelf: 'stretch',
+    display: 'grid',
+    '& > span': {
+      boxSizing: 'border-box',
+      display: 'grid',
+      placeItems: 'center',
+      minHeight: '44px',
+    },
+  },
+})
+
 const chip = css({
   padding: '5px 10px',
   borderRadius: density.radiusControl,
@@ -812,6 +857,7 @@ const chipFilled = css({
 })
 
 const tile = css({
+  ...forcedIcons,
   position: 'relative',
   height: '400px',
   boxSizing: 'border-box',
@@ -826,7 +872,10 @@ const desktopWindow = css({
   left: '40px',
   top: '48px',
   width: 'max(100%, 480px)',
-  [PHONE]: { left: '24px', top: '32px', width: '420px' },
+  [PHONE]: { left: '16px', right: '16px', top: '32px', width: 'auto' },
+  // A narrow phone draws the whole desktop table smaller instead of cropping its last column.
+  [NARROW]: { top: '24px', zoom: 0.86 },
+  '@media (max-width: 380px)': { top: '32px', zoom: 0.8 },
 })
 
 const queueRow = css({
@@ -837,6 +886,7 @@ const queueRow = css({
   minHeight: '72px',
   padding: '0 16px',
   borderBottom: `1px solid ${color.border}`,
+  [NARROW]: { gridTemplateColumns: '64px 124px 92px 1fr', gap: '10px', padding: '0 12px' },
 })
 
 const queueHead = css({ minHeight: '36px', fontSize: typeScale.xs, color: color.textSecondary })

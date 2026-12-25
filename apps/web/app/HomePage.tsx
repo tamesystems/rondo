@@ -542,7 +542,7 @@ const textLink = css({
   color: color.brand,
   textDecoration: 'none',
   borderRadius: '3px',
-  [PHONE]: { minHeight: '44px' },
+  [PHONE]: { minHeight: '44px', minWidth: '44px', justifyContent: 'center' },
   '&:hover': { textDecoration: 'underline', color: color.brandHover },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
