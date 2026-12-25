@@ -1,0 +1,22 @@
+{
+  "page": "orchestrator",
+  "orchestration": "studio-e1-launch-url-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-25T23:19:17.697Z",
+  "environment": "JPS920",
+  "response": {
+    "environment": null,
+    "role": null,
+    "jasserver": null,
+    "token": "[REDACTED]",
+    "deviceName": "[REDACTED]",
+    "ssoUniqueId": null,
+    "psToken": "[REDACTED]",
+    "username": "[REDACTED]",
+    "password": "[REDACTED]",
+    "jasProcessingInstruction": null,
+    "genericInput": "https://ais.example.com/jde/E1Menu.maf?access_token=[REDACTED]&Role=*ALL&Environment=JPS920"
+  }
+}

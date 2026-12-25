@@ -14,13 +14,17 @@ import {
   bytesToBase64,
   callAisFormService,
   isOutcomeUnknownError,
+  openGitPullRequest,
   OutcomeUnknownError,
   submitUbeReport,
   uploadMediaObjectFile,
   type AisFormServiceRequest,
   type AisFormServiceResult,
   type EnterpriseOne,
+  type GitProviderKind,
   type MediaObjectUploadResult,
+  type OpenGitPullRequestInput,
+  type OpenGitPullRequestResult,
   type OrchestrationClient,
   type OrchestrationDispatchOptions,
   type OrchestrationPayload,
@@ -221,12 +225,37 @@ export interface StudioWorkflowActionWriteIntent {
   readonly metaData?: Readonly<Record<string, unknown>> | undefined
 }
 
+const gitProviders: ReadonlySet<unknown> = new Set(['github', 'gitlab', 'azure-devops'])
+
+export interface StudioGitPullRequestTransport {
+  /** Transient request including memory-only PAT/OAuth token; never persisted in the journal. */
+  readonly input: OpenGitPullRequestInput
+  readonly opener?:
+    | ((input: OpenGitPullRequestInput) => Promise<OpenGitPullRequestResult>)
+    | undefined
+}
+
+/** Omits the operator Git token and full file bodies; persists only target identity and files digest. */
+export interface StudioGitPullRequestWriteIntent {
+  readonly kind: 'studioGitPullRequest'
+  readonly provider: GitProviderKind
+  readonly apiBaseUrl?: string | undefined
+  readonly repository: string
+  readonly baseBranch: string
+  readonly headBranch: string
+  readonly stackId: string
+  readonly version: string
+  readonly environment: string
+  readonly filesDigest: string
+}
+
 type StudioWriteIntent =
   | StudioImportStageWriteIntent
   | StudioImportCommitWriteIntent
   | StudioDebugStepWriteIntent
   | StudioWorkflowActionWriteIntent
   | StudioLifecycleWriteIntent
+  | StudioGitPullRequestWriteIntent
 
 export type DurableWriteIntent =
   | StudioWriteIntent
@@ -247,12 +276,15 @@ export interface DurableWriteTransports {
   readonly studioDebug?: StudioDebugStepTransport | undefined
   readonly studioWorkflow?: StudioWorkflowActionTransport | undefined
   readonly studioLifecycle?: StudioLifecycleTransport | undefined
+  readonly studioGitPullRequest?: StudioGitPullRequestTransport | undefined
   /** Binary bytes for Media Object uploads and Studio ZIP staging, verified before handoff. */
   readonly mediaUploadBytes?: Uint8Array | undefined
   /** Optional expected intent kind guard (fails closed before consuming permit on mismatch). */
   readonly expectedKind?: DurableWriteIntent['kind'] | undefined
   /** Optional expected orchestration name guard for `orchestration` / `formService` intents. */
   readonly expectedOrchestration?: string | undefined
+  /** Always pass `beforeSend` and require transport confirmation before resolving `orchestration`. */
+  readonly requireDispatchBarrier?: true | undefined
   /** Optional callback invoked synchronously at the exact moment transport handoff is authorized. */
   readonly onHandoffCommitted?: (() => void) | undefined
 }
@@ -263,6 +295,7 @@ export type DurableWriteExecutionResult =
   | { readonly kind: 'studioDebugStep'; readonly reply: unknown }
   | { readonly kind: 'studioWorkflowAction'; readonly receipt: StudioWorkflowActionReceipt }
   | { readonly kind: 'studioLifecycleWrite'; readonly result: unknown }
+  | { readonly kind: 'studioGitPullRequest'; readonly result: OpenGitPullRequestResult }
   | {
       readonly kind: 'orchestration'
       readonly reply: unknown
@@ -451,27 +484,54 @@ function isStudioLifecycleIntent(value: Record<string, unknown>): boolean {
   )
 }
 
+function isStudioGitPullRequestIntent(value: Record<string, unknown>): boolean {
+  const fields = [
+    'repository',
+    'baseBranch',
+    'headBranch',
+    'stackId',
+    'version',
+    'environment',
+    'filesDigest',
+  ]
+  return (
+    gitProviders.has(value['provider']) &&
+    isOptionalString(value['apiBaseUrl']) &&
+    fields.every((key) => isNonEmptyString(value[key]))
+  )
+}
+
+function isStudioImportStageIntent(value: Record<string, unknown>): boolean {
+  return (
+    isNonEmptyString(value['fileName']) &&
+    isNonEmptyString(value['uniqueId']) &&
+    isPositiveLength(value['byteLength']) &&
+    isNonEmptyString(value['bytesDigest'])
+  )
+}
+
+function isStudioDebugStepIntent(value: Record<string, unknown>): boolean {
+  return (
+    isNonEmptyString(value['omwObjectName']) &&
+    isNonEmptyString(value['environment']) &&
+    debugActions.has(value['action'])
+  )
+}
+
 function isStudioIntent(value: Record<string, unknown>): boolean {
   switch (value['kind']) {
     case 'studioImportStage':
-      return (
-        isNonEmptyString(value['fileName']) &&
-        isNonEmptyString(value['uniqueId']) &&
-        isPositiveLength(value['byteLength']) &&
-        isNonEmptyString(value['bytesDigest'])
-      )
+      return isStudioImportStageIntent(value)
     case 'studioImportCommit':
       return isNonEmptyString(value['uniqueId']) && hasStudioFiles(value['selectedFiles'])
     case 'studioDebugStep':
-      return (
-        isNonEmptyString(value['omwObjectName']) &&
-        isNonEmptyString(value['environment']) &&
-        debugActions.has(value['action'])
-      )
+      return isStudioDebugStepIntent(value)
     case 'studioWorkflowAction':
       return isStudioWorkflowActionIntent(value)
     case 'studioLifecycleWrite':
       return isStudioLifecycleIntent(value)
+    case 'studioGitPullRequest':
+      return isStudioGitPullRequestIntent(value)
     default:
       return false
   }
@@ -555,6 +615,45 @@ export function compileStudioWorkflowActionIntent({
     productCode,
     tokenProjectName,
     metaData,
+  })
+}
+
+function compareStrings(a: string, b: string): number {
+  if (a < b) {
+    return -1
+  }
+  return a > b ? 1 : 0
+}
+
+function digestGitBundleFiles(files: Readonly<Record<string, string>>): string {
+  const entries = Object.entries(files).toSorted(([a], [b]) => compareStrings(a, b))
+  return stableBytesDigest(new TextEncoder().encode(JSON.stringify(entries)))
+}
+
+export function compileStudioGitPullRequestIntent(options: {
+  readonly provider: GitProviderKind
+  readonly apiBaseUrl?: string | undefined
+  readonly repository: string
+  readonly baseBranch: string
+  readonly headBranch: string
+  readonly stackId: string
+  readonly version: string
+  readonly environment: string
+  readonly files: Readonly<Record<string, string>>
+}): StudioGitPullRequestWriteIntent {
+  const apiBaseUrl =
+    typeof options.apiBaseUrl === 'string' ? options.apiBaseUrl.trim() || undefined : undefined
+  return compileStudioIntent({
+    kind: 'studioGitPullRequest',
+    provider: options.provider,
+    ...(apiBaseUrl !== undefined ? { apiBaseUrl } : {}),
+    repository: options.repository.trim(),
+    baseBranch: options.baseBranch.trim(),
+    headBranch: options.headBranch.trim(),
+    stackId: options.stackId.trim(),
+    version: options.version.trim(),
+    environment: options.environment.trim(),
+    filesDigest: digestGitBundleFiles(options.files),
   })
 }
 
@@ -691,6 +790,7 @@ type PreparedStudioExecution =
   | (StudioDebugStepWriteIntent & { transport: StudioDebugStepTransport })
   | (StudioWorkflowActionWriteIntent & { transport: StudioWorkflowActionTransport })
   | (StudioLifecycleWriteIntent & { transport: StudioLifecycleTransport })
+  | (StudioGitPullRequestWriteIntent & { transport: StudioGitPullRequestTransport })
 
 type PreparedIntentExecution =
   | PreparedStudioExecution
@@ -698,6 +798,7 @@ type PreparedIntentExecution =
       readonly kind: 'orchestration'
       readonly intent: OrchestrationWriteIntent
       readonly client: OrchestrationClient
+      readonly requireDispatchBarrier?: true | undefined
     }
   | {
       readonly kind: 'formService'
@@ -737,8 +838,33 @@ function isStudioWrite(intent: DurableWriteIntent): intent is StudioWriteIntent 
     intent.kind === 'studioImportCommit' ||
     intent.kind === 'studioDebugStep' ||
     intent.kind === 'studioLifecycleWrite' ||
-    intent.kind === 'studioWorkflowAction'
+    intent.kind === 'studioWorkflowAction' ||
+    intent.kind === 'studioGitPullRequest'
   )
+}
+
+function prepareStudioGitPullRequest(
+  intent: StudioGitPullRequestWriteIntent,
+  transport: StudioGitPullRequestTransport | undefined,
+): StudioGitPullRequestWriteIntent & { transport: StudioGitPullRequestTransport } {
+  if (!transport) {
+    throw new JdeConfigurationError('Provide Git pull request details before sending.')
+  }
+  const { input } = transport
+  const actualApi = input.apiBaseUrl?.trim() || undefined
+  if (
+    input.provider !== intent.provider ||
+    actualApi !== intent.apiBaseUrl ||
+    input.repository.trim() !== intent.repository ||
+    input.baseBranch.trim() !== intent.baseBranch ||
+    input.headBranch.trim() !== intent.headBranch ||
+    digestGitBundleFiles(input.files) !== intent.filesDigest
+  ) {
+    throw new JdeConfigurationError(
+      'Refusing to open pull request: request details do not match the claimed durable intent.',
+    )
+  }
+  return { ...intent, transport }
 }
 
 function prepareStudioIntent(
@@ -766,6 +892,9 @@ function prepareStudioIntent(
     }
     return { ...intent, transport }
   }
+  if (intent.kind === 'studioGitPullRequest') {
+    return prepareStudioGitPullRequest(intent, transports.studioGitPullRequest)
+  }
   const transport = transports.studioImport
   if (!transport) {
     throw new JdeConfigurationError('Connect to Studio before importing files.')
@@ -786,7 +915,12 @@ function prepareIntentExecution(
   }
   switch (intent.kind) {
     case 'orchestration':
-      return { kind: 'orchestration', intent, client: requireClient(transports, intent.kind) }
+      return {
+        kind: 'orchestration',
+        intent,
+        client: requireClient(transports, intent.kind),
+        ...(transports.requireDispatchBarrier === true ? { requireDispatchBarrier: true } : {}),
+      }
     case 'formService':
       return { kind: 'formService', intent, client: requireClient(transports, intent.kind) }
     case 'moText':
@@ -865,6 +999,7 @@ function buildHandoffDispatchOptions(
   attempt: ClaimedAttempt,
   client: OrchestrationClient,
   onHandoffCommitted: (() => void) | undefined,
+  requireDispatchBarrier?: true,
 ): OrchestrationDispatchOptions | undefined {
   const commitHandoff = () => {
     const authority = checkClaimedAttemptAuthority(attempt)
@@ -878,7 +1013,7 @@ function buildHandoffDispatchOptions(
     }
     onHandoffCommitted?.()
   }
-  if (client.supportsDispatchBarrier === true) {
+  if (client.supportsDispatchBarrier === true || requireDispatchBarrier === true) {
     return {
       beforeSend: commitHandoff,
       mode: 'mutation',
@@ -977,6 +1112,55 @@ async function dispatchStudioLifecycle(
   return { kind: prepared.kind, result }
 }
 
+async function dispatchStudioImportStage(
+  prepared: Extract<PreparedStudioExecution, { readonly kind: 'studioImportStage' }>,
+): Promise<DurableWriteExecutionResult> {
+  const { fileName, uniqueId } = prepared
+  const receipt = await prepared.transport.stageImportFile(fileName, uniqueId, prepared.base64)
+  if (
+    receipt.uniqueId !== uniqueId ||
+    receipt.uploadComplete !== true ||
+    !hasStudioFiles(receipt.fileList)
+  ) {
+    throw new OutcomeUnknownError(
+      'Studio did not confirm the upload. Check JD Edwards before retrying.',
+    )
+  }
+  return { kind: prepared.kind, receipt }
+}
+
+async function dispatchStudioImportCommit(
+  prepared: Extract<PreparedStudioExecution, { readonly kind: 'studioImportCommit' }>,
+): Promise<DurableWriteExecutionResult> {
+  const { uniqueId, selectedFiles } = prepared
+  const result = await prepared.transport.commitStagedImport(uniqueId, selectedFiles)
+  const selected = new Set(selectedFiles)
+  if (result.length !== selectedFiles.length || result.some((file) => !selected.delete(file))) {
+    throw new OutcomeUnknownError(
+      'Studio did not confirm the import. Check JD Edwards before retrying.',
+    )
+  }
+  return { kind: prepared.kind, result }
+}
+
+async function dispatchStudioGitPullRequest(
+  prepared: Extract<PreparedStudioExecution, { readonly kind: 'studioGitPullRequest' }>,
+): Promise<DurableWriteExecutionResult> {
+  const run = prepared.transport.opener ?? openGitPullRequest
+  const result = await run(prepared.transport.input)
+  if (
+    !isPlainRecord(result) ||
+    !isNonEmptyString(result['url']) ||
+    typeof result['number'] !== 'number' ||
+    !Number.isFinite(result['number'])
+  ) {
+    throw new OutcomeUnknownError(
+      'Git provider did not confirm the pull request. Check the repository before retrying.',
+    )
+  }
+  return { kind: prepared.kind, result }
+}
+
 async function dispatchStudioIntent(
   attempt: ClaimedAttempt,
   prepared: PreparedStudioExecution,
@@ -1001,38 +1185,47 @@ async function dispatchStudioIntent(
   }
   consumeAttemptForDirectTransport(attempt, prepared.kind, onHandoffCommitted)
   switch (prepared.kind) {
-    case 'studioImportStage': {
-      const { fileName, uniqueId } = prepared
-      const receipt = await prepared.transport.stageImportFile(fileName, uniqueId, prepared.base64)
-      if (
-        receipt.uniqueId !== uniqueId ||
-        receipt.uploadComplete !== true ||
-        !hasStudioFiles(receipt.fileList)
-      ) {
-        throw new OutcomeUnknownError(
-          'Studio did not confirm the upload. Check JD Edwards before retrying.',
-        )
-      }
-      return { kind: prepared.kind, receipt }
-    }
-    case 'studioImportCommit': {
-      const { uniqueId, selectedFiles } = prepared
-      const result = await prepared.transport.commitStagedImport(uniqueId, selectedFiles)
-      const selected = new Set(selectedFiles)
-      if (result.length !== selectedFiles.length || result.some((file) => !selected.delete(file))) {
-        throw new OutcomeUnknownError(
-          'Studio did not confirm the import. Check JD Edwards before retrying.',
-        )
-      }
-      return { kind: prepared.kind, result }
-    }
-    case 'studioDebugStep': {
-      const reply = await prepared.transport.dispatchStep(prepared.action)
-      return { kind: prepared.kind, reply }
-    }
+    case 'studioImportStage':
+      return dispatchStudioImportStage(prepared)
+    case 'studioImportCommit':
+      return dispatchStudioImportCommit(prepared)
+    case 'studioDebugStep':
+      return { kind: prepared.kind, reply: await prepared.transport.dispatchStep(prepared.action) }
+    case 'studioGitPullRequest':
+      return dispatchStudioGitPullRequest(prepared)
     default:
       return assertNever(prepared)
   }
+}
+
+async function dispatchOrchestrationIntent(
+  attempt: ClaimedAttempt,
+  prepared: Extract<PreparedIntentExecution, { readonly kind: 'orchestration' }>,
+  onHandoffCommitted: (() => void) | undefined,
+): Promise<DurableWriteExecutionResult> {
+  let committed = false
+  const dispatchOptions = buildHandoffDispatchOptions(
+    attempt,
+    prepared.client,
+    () => {
+      committed = true
+      onHandoffCommitted?.()
+    },
+    prepared.requireDispatchBarrier,
+  )
+  const reply = await (dispatchOptions !== undefined
+    ? prepared.client.invoke(
+        prepared.intent.orchestration,
+        prepared.intent.payload,
+        dispatchOptions,
+      )
+    : prepared.client.invoke(prepared.intent.orchestration, prepared.intent.payload))
+  if (prepared.requireDispatchBarrier === true && !committed) {
+    throw new OutcomeUnknownError(
+      'The connection did not confirm dispatch. Check EnterpriseOne before running again.',
+    )
+  }
+  return { kind: 'orchestration', reply, payload: prepared.intent.payload }
 }
 
 async function dispatchPreparedIntent(
@@ -1044,21 +1237,8 @@ async function dispatchPreparedIntent(
     return dispatchStudioIntent(attempt, prepared, onHandoffCommitted)
   }
   switch (prepared.kind) {
-    case 'orchestration': {
-      const dispatchOptions = buildHandoffDispatchOptions(
-        attempt,
-        prepared.client,
-        onHandoffCommitted,
-      )
-      const reply = await (dispatchOptions !== undefined
-        ? prepared.client.invoke(
-            prepared.intent.orchestration,
-            prepared.intent.payload,
-            dispatchOptions,
-          )
-        : prepared.client.invoke(prepared.intent.orchestration, prepared.intent.payload))
-      return { kind: 'orchestration', reply, payload: prepared.intent.payload }
-    }
+    case 'orchestration':
+      return dispatchOrchestrationIntent(attempt, prepared, onHandoffCommitted)
     case 'formService': {
       const dispatchOptions = buildHandoffDispatchOptions(
         attempt,

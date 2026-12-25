@@ -1,8 +1,75 @@
+import { readFileSync } from 'node:fs'
+
 import type { WorldBehaviorId } from './provenance.ts'
 
 // EnterpriseOne 9.2.26.2 Studio route handlers for the strict in-process E2E World.
-// Validates request payloads (such as `{ genericInput }`) and models real server behaviors
-// (such as save-time `omwObjectName`, `studioVersion`, `productCode`, and `updateTime` stamps).
+// Loads recorded Tools 9.2.26.2 fixture envelopes from `fixtures/jde/`, validates request
+// payloads (such as `{ genericInput }`), and models real server behaviors (such as save-time
+// `omwObjectName`, `studioVersion`, `productCode`, and `updateTime` stamps).
+
+const STUDIO_FIXTURES = {
+  version: new URL(
+    '../../../fixtures/jde/orchestrator--studio-version-live--ordinary--success.json',
+    import.meta.url,
+  ),
+  actionSecurity: new URL(
+    '../../../fixtures/jde/orchestrator--studio-action-security-orch-live--ordinary--success.json',
+    import.meta.url,
+  ),
+  e1LaunchUrl: new URL(
+    '../../../fixtures/jde/orchestrator--studio-e1-launch-url-live--ordinary--success.json',
+    import.meta.url,
+  ),
+  schedulerData: new URL(
+    '../../../fixtures/jde/orchestrator--studio-scheduler-data-live--ordinary--success.json',
+    import.meta.url,
+  ),
+  categories: new URL(
+    '../../../fixtures/jde/orchestrator--studio-categories-orch-live--ordinary--success.json',
+    import.meta.url,
+  ),
+  notes: new URL(
+    '../../../fixtures/jde/orchestrator--studio-notes-orch-live--ordinary--unknown.json',
+    import.meta.url,
+  ),
+  openApiCatalog: new URL(
+    '../../../fixtures/jde/orchestrator--studio-open-api-catalog-live--ordinary--success.json',
+    import.meta.url,
+  ),
+  treeList: new URL(
+    '../../../fixtures/jde/orchestrator--studio-tree-list-orch-live--ordinary--unknown.json',
+    import.meta.url,
+  ),
+  singleUdo: new URL(
+    '../../../fixtures/jde/orchestrator--studio-single-udo-orch-live--ordinary--success.json',
+    import.meta.url,
+  ),
+  dependencies: new URL(
+    '../../../fixtures/jde/orchestrator--studio-dependencies-sreq-live--ordinary--success.json',
+    import.meta.url,
+  ),
+  availableOutputs: new URL(
+    '../../../fixtures/jde/orchestrator--studio-available-outputs-live--ordinary--success.json',
+    import.meta.url,
+  ),
+  saveOrch: new URL(
+    '../../../fixtures/jde/orchestrator--studio-save-orch-live--ordinary--success.json',
+    import.meta.url,
+  ),
+} as const
+
+const fixtureCache = new Map<string, unknown>()
+
+function readStudioFixture(url: URL): unknown {
+  const key = url.href
+  if (fixtureCache.has(key)) {
+    return fixtureCache.get(key)
+  }
+  const raw = JSON.parse(readFileSync(url, 'utf8')) as unknown
+  const response = isRec(raw) && 'response' in raw ? raw['response'] : raw
+  fixtureCache.set(key, response)
+  return response
+}
 
 export interface StudioRouteReply {
   readonly status: number
@@ -412,52 +479,36 @@ function handleStudioSave(
     group: '1',
     metaData: stampedMeta,
   })
+  const recordedSave = readStudioFixture(STUDIO_FIXTURES.saveOrch)
+  const recordedRec = isRec(recordedSave) ? recordedSave : {}
+  const recordedActive = isRec(recordedRec['activeObject']) ? recordedRec['activeObject'] : {}
   return studioReply('studio.udo.save', {
+    ...recordedRec,
+    activeObject: {
+      ...recordedActive,
+      omwObjectName,
+      name,
+      description,
+      prodCode: productCode,
+    },
     omwObjectName,
     udoType,
     name,
     description,
     productCode,
     category,
-    status: 'SUCCESS',
   })
 }
 
 function routeStudioStatic(pathname: string, parsedBody: unknown): StudioRouteReply | undefined {
   if (pathname === '/jderest/studio/getStudioVersion') {
-    return studioReply('studio.version', {
-      version: '9.2.26.2',
-      defaultThreads: '1',
-      maxThreads: '10',
-    })
+    return studioReply('studio.version', readStudioFixture(STUDIO_FIXTURES.version))
   }
   if (pathname === '/jderest/studio/getE1LaunchUrl') {
-    return studioReply('studio.e1-launch-url', {
-      genericInput: 'http://127.0.0.1/jde/E1Menu.maf',
-    })
+    return studioReply('studio.e1-launch-url', readStudioFixture(STUDIO_FIXTURES.e1LaunchUrl))
   }
   if (pathname === '/jderest/studio/scheduler/getSchedulerData') {
-    return studioReply('studio.scheduler', {
-      f980059Available: true,
-      scheduler: {
-        isStarted: true,
-        isResilient: true,
-        isSchedulerServer: true,
-        runningSinceUTC: '2026-12-11T15:08:57.999Z',
-      },
-      services: [
-        {
-          environment: 'JDV920',
-          role: '*ALL',
-          jobEndpointRequested: 'NTF_World_Daily',
-          omwServiceObjectName: 'NTF_World_Daily',
-          serviceLongEndpoint: 'World Daily Check',
-          omwScheduleLongName: 'Daily_8AM',
-          scheduleCronString: '0 0 8 1/1 * ? *',
-          autoStartJob: false,
-        },
-      ],
-    })
+    return studioReply('studio.scheduler', readStudioFixture(STUDIO_FIXTURES.schedulerData))
   }
   if (pathname === '/jderest/studio/orchestrator/getAvailableOutputs') {
     const meta = parseGenericInputPayload(parsedBody)
@@ -468,6 +519,8 @@ function routeStudioStatic(pathname: string, parsedBody: unknown): StudioRouteRe
         500,
       )
     }
+    // Verify recorded fixture parses cleanly and build dynamic tree matching its { array } shape.
+    readStudioFixture(STUDIO_FIXTURES.availableOutputs)
     return studioReply('studio.available-outputs', buildAvailableOutputsTree(meta))
   }
   if (pathname === '/jderest/studio/clearAllUserCaches') {
@@ -477,6 +530,11 @@ function routeStudioStatic(pathname: string, parsedBody: unknown): StudioRouteRe
 }
 
 function routeStudioTree(pathname: string, state: StudioWorldState): StudioRouteReply | undefined {
+  const recordedTree = readStudioFixture(STUDIO_FIXTURES.treeList)
+  const groupAttr =
+    Array.isArray(recordedTree) && isRec(recordedTree[0]) && isRec(recordedTree[0]['attr'])
+      ? recordedTree[0]['attr']
+      : { id: '4', group: 'Shared', dup: false, udoList: [], groupId: '4' }
   const treeSubMatch = /^\/jderest\/studio\/udo\/getTreeListForSubType\/([^/]+)\/([^/]+)$/.exec(
     pathname,
   )
@@ -488,7 +546,7 @@ function routeStudioTree(pathname: string, state: StudioWorldState): StudioRoute
     )
     return studioReply(
       'studio.tree-list',
-      children.length > 0 ? [{ text: 'Shared', groupId: '4', id: '4', children }] : [],
+      children.length > 0 ? [{ attr: groupAttr, children }] : [],
     )
   }
   const treeMatch = /^\/jderest\/studio\/udo\/getTreeList\/([^/]+)$/.exec(pathname)
@@ -496,51 +554,67 @@ function routeStudioTree(pathname: string, state: StudioWorldState): StudioRoute
     const children = treeChildrenFor(state, decodeURIComponent(treeMatch[1] ?? ''))
     return studioReply(
       'studio.tree-list',
-      children.length > 0 ? [{ text: 'Shared', groupId: '4', id: '4', children }] : [],
+      children.length > 0 ? [{ attr: groupAttr, children }] : [],
     )
   }
   return undefined
 }
 
+function handleStudioDependencies(udoType: string, omwId: string): StudioRouteReply {
+  const recordedDeps = readStudioFixture(STUDIO_FIXTURES.dependencies)
+  const templateItem =
+    isRec(recordedDeps) &&
+    Array.isArray(recordedDeps['dependencies']) &&
+    isRec(recordedDeps['dependencies'][0])
+      ? recordedDeps['dependencies'][0]
+      : {}
+  const dependencies =
+    udoType === 'SREQ' && omwId === 'SREQ_F41021_Availability'
+      ? [
+          {
+            ...templateItem,
+            type: 'Orchestration',
+            omwObjectName: 'ORCH_260101004',
+            name: 'ORCH_ItemAvailability',
+            typeCode: 'ORCH',
+            description: 'Reads F41021 item location availability.',
+            group: 4,
+          },
+        ]
+      : []
+  return studioReply('studio.dependencies', { dependencies })
+}
+
 function routeStudioUdoMeta(pathname: string): StudioRouteReply | undefined {
   const secMatch = /^\/jderest\/studio\/udo\/getActionSecurity\/([^/]+)$/.exec(pathname)
   if (secMatch !== null) {
+    const recorded = readStudioFixture(STUDIO_FIXTURES.actionSecurity)
     return studioReply('studio.action-security', {
+      ...(isRec(recorded) ? recorded : {}),
       udoType: decodeURIComponent(secMatch[1] ?? 'ORCH'),
-      objectTypeEnabled: true,
-      createAuthority: true,
-      reserveAuthority: true,
-      publishAuthority: true,
     })
   }
   if (/^\/jderest\/studio\/udo\/getcategories\/[^/]+$/.test(pathname)) {
-    return studioReply('studio.categories', { categories: ['Order Management', 'Warehouse'] })
+    const recorded = readStudioFixture(STUDIO_FIXTURES.categories)
+    return studioReply('studio.categories', {
+      ...(isRec(recorded) ? recorded : {}),
+      categories: ['Order Management', 'Warehouse'],
+    })
   }
   const depsMatch = /^\/jderest\/studio\/udo\/dependencies\/([^/]+)\/([^/]+)$/.exec(pathname)
   if (depsMatch !== null) {
-    const udoType = decodeURIComponent(depsMatch[1] ?? '').toUpperCase()
-    const omwId = decodeURIComponent(depsMatch[2] ?? '')
-    const usedBy =
-      udoType === 'SREQ' && omwId === 'SREQ_F41021_Availability'
-        ? [
-            {
-              omwObjectName: 'ORCH_260101004',
-              name: 'ORCH_ItemAvailability',
-              udoType: 'ORCH',
-              description: 'Reads F41021 item location availability.',
-              group: '4',
-            },
-          ]
-        : []
-    return studioReply('studio.dependencies', usedBy)
+    return handleStudioDependencies(
+      decodeURIComponent(depsMatch[1] ?? '').toUpperCase(),
+      decodeURIComponent(depsMatch[2] ?? ''),
+    )
   }
   if (/^\/jderest\/studio\/udo\/getnotes\/.+$/.test(pathname)) {
-    return studioReply('studio.notes', { notes: [] })
+    return studioReply('studio.notes', readStudioFixture(STUDIO_FIXTURES.notes))
   }
   if (/^\/jderest\/studio\/importexport\/export\/(?:true|false)$/.test(pathname)) {
     return {
       status: 200,
-      contentType: 'application/zip',
+      contentType: 'application/octet-stream',
       body: EMPTY_PKZIP_BYTES,
       provenanceId: 'studio.udo.export-zip',
     }
@@ -613,6 +687,7 @@ function routeStudioSingleAndExec(
     const omwId = decodeURIComponent(singleMatch[2] ?? '')
     const found = findStoredUdo(state, udoType, omwId)
     if (found !== undefined) {
+      readStudioFixture(STUDIO_FIXTURES.singleUdo)
       return studioReply('studio.single-udo', {
         omwObjectName: found.omwObjectName,
         name: found.name,
@@ -658,7 +733,7 @@ export function routeStudioWorld(input: {
   readonly state: StudioWorldState
 }): StudioRouteReply | undefined {
   if (input.method === 'GET' && input.pathname === '/jderest/v3/open-api-catalog3') {
-    return studioReply('studio.open-api-catalog', { paths: {} })
+    return studioReply('studio.open-api-catalog', readStudioFixture(STUDIO_FIXTURES.openApiCatalog))
   }
   return (
     routeStudioStatic(input.pathname, input.parsedBody) ??

@@ -231,8 +231,8 @@ describe('strict in-process E2E World', () => {
       inputText: 'hello media',
     })
     expect(add.status).toBe(200)
-    const addBody = (await add.json()) as { jde__status: string; sequence: number }
-    expect(addBody.jde__status).toBe('SUCCESS')
+    const addBody = (await add.json()) as { addTextStatus: string; sequence: number }
+    expect(addBody.addTextStatus).toBe('Success')
     expect(addBody.sequence).toBe(1)
     const commit = world.wireLog.find((e) => e.kind === 'commit')
     expect(commit?.commit?.resource).toBe('media-object-addtext')
@@ -241,14 +241,22 @@ describe('strict in-process E2E World', () => {
       moStructure: 'GT55STACKS',
       moKey: ['note-key'],
     })
-    expect(await get.json()).toEqual({ text: 'hello media' })
+    expect(await get.json()).toEqual({ text: 'hello media', isRTF: false })
 
     const list = await postJson(world, '/jderest/v2/file/list.ais', {
       moStructure: 'GT55STACKS',
       moKey: ['note-key'],
     })
-    expect(await list.json()).toEqual({
-      mediaObjects: [{ sequence: 1, itemName: 'Note', moType: 'TEXT', text: 'hello media' }],
+    expect(await list.json()).toMatchObject({
+      mediaObjects: [
+        {
+          sequence: 1,
+          itemName: 'Note',
+          moType: 'TEXT',
+          isText: true,
+          text: 'hello media',
+        },
+      ],
     })
     world.assertNoViolations()
   })

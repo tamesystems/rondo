@@ -1,0 +1,14 @@
+{
+  "page": "orchestrator",
+  "orchestration": "studio-categories-orch-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-25T23:19:18.064Z",
+  "environment": "JPS920",
+  "response": {
+    "available": true,
+    "categories": [],
+    "canAddCategories": true
+  }
+}

@@ -1,0 +1,623 @@
+{
+  "page": "orchestrator",
+  "orchestration": "studio-open-api-catalog-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-25T23:19:19.529Z",
+  "environment": "JPS920",
+  "response": {
+    "openapi": "3.0.1",
+    "info": {
+      "description": "This is the JD Edwards Orchestration server.  Enabling you to Collect, Filter, Analyze, and Act on Real-Time Data.  \n\nYou can find out more about the JD Edwards Orchestrations at [LearnJDE](https://ais.example.com/cd/E84502_01/learnjde/orchestrator.html).",
+      "version": "EnterpriseOne 9.2.26.2",
+      "title": "JD Edwards EnterpriseOne"
+    },
+    "paths": {
+      "/Automated Package Build": {
+        "post": {
+          "tags": ["Automated Package Build"],
+          "summary": "Automated Package Build",
+          "description": "Automate the Package Build Process",
+          "operationId": "postAutomated_Package_Build",
+          "requestBody": {
+            "description": "Object for Orchestration Execution",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ORC_2104140001JDE"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/ORC_2104140001JDE"
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "in": "header",
+              "name": "jde-AIS-Auth",
+              "description": "Token",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "header",
+              "name": "jde-AIS-Auth-Device",
+              "description": "Device Name",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful Execution",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ORC_2104140001JDE_Output"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ORC_2104140001JDE_Output"
+                  }
+                },
+                "application/octet-stream": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Output file is a .json file with orchestration output"
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "Bad Request - Invalid Input"
+            },
+            "403": {
+              "description": "Authorization Failure",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            },
+            "406": {
+              "description": "Invalid Accept Header"
+            },
+            "415": {
+              "description": "Invalid Content-Type Header"
+            },
+            "444": {
+              "description": "Invalid Token",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Server Failed to Process Request",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "basicAuth": []
+            }
+          ]
+        }
+      },
+      "/JDE_ORCH_07_Process_All_Lock_List_Employees_2020": {
+        "post": {
+          "tags": ["JDE_ORCH_07_Process_All_Lock_List_Employees_2020"],
+          "summary": "JDE_ORCH_07_Process_All_Lock_List_Employees_2020",
+          "description": "If an Employee has an IRS Lock-in Letter, this Orchestration will email an HR Manager if a change to the W4 may reduce withholding.",
+          "operationId": "postJDE_ORCH_07_Process_All_Lock_List_Employees_2020",
+          "requestBody": {
+            "description": "{}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ORC_2011230004JDE"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/ORC_2011230004JDE"
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "in": "header",
+              "name": "jde-AIS-Auth",
+              "description": "Token",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "header",
+              "name": "jde-AIS-Auth-Device",
+              "description": "Device Name",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful Execution",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ORC_2011230004JDE_Output"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ORC_2011230004JDE_Output"
+                  }
+                },
+                "application/octet-stream": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Output file is a .json file with orchestration output"
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "Bad Request - Invalid Input"
+            },
+            "403": {
+              "description": "Authorization Failure",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            },
+            "406": {
+              "description": "Invalid Accept Header"
+            },
+            "415": {
+              "description": "Invalid Content-Type Header"
+            },
+            "444": {
+              "description": "Invalid Token",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Server Failed to Process Request",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "basicAuth": []
+            }
+          ]
+        },
+        "get": {
+          "tags": ["JDE_ORCH_07_Process_All_Lock_List_Employees_2020"],
+          "summary": "JDE_ORCH_07_Process_All_Lock_List_Employees_2020",
+          "description": "If an Employee has an IRS Lock-in Letter, this Orchestration will email an HR Manager if a change to the W4 may reduce withholding.",
+          "operationId": "getJDE_ORCH_07_Process_All_Lock_List_Employees_2020",
+          "parameters": [
+            {
+              "in": "header",
+              "name": "jde-AIS-Auth",
+              "description": "Token",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "header",
+              "name": "jde-AIS-Auth-Device",
+              "description": "Device Name",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful Execution",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ORC_2011230004JDE_Output"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ORC_2011230004JDE_Output"
+                  }
+                },
+                "application/octet-stream": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Output file is a .json file with orchestration output"
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "Bad Request - Invalid Input"
+            },
+            "403": {
+              "description": "Authorization Failure",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            },
+            "406": {
+              "description": "Invalid Accept Header"
+            },
+            "415": {
+              "description": "Invalid Content-Type Header"
+            },
+            "444": {
+              "description": "Invalid Token",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Server Failed to Process Request",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "basicAuth": []
+            }
+          ]
+        }
+      },
+      "/JDE_ORCH_07_Process_a_Lock_List_Employee_2020": {
+        "post": {
+          "tags": ["JDE_ORCH_07_Process_a_Lock_List_Employee_2020"],
+          "summary": "JDE_ORCH_07_Process_a_Lock_List_Employee_2020",
+          "description": "If an employee has an IRS lock-in letter, this orchestration emails the HR department if their W4 may result in reduced withholding.",
+          "operationId": "postJDE_ORCH_07_Process_a_Lock_List_Employee_2020",
+          "requestBody": {
+            "description": "Object for Orchestration Execution",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ORC_2011230003JDE"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/ORC_2011230003JDE"
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "in": "header",
+              "name": "jde-AIS-Auth",
+              "description": "Token",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "header",
+              "name": "jde-AIS-Auth-Device",
+              "description": "Device Name",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful Execution",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ORC_2011230003JDE_Output"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ORC_2011230003JDE_Output"
+                  }
+                },
+                "application/octet-stream": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Output file is a .json file with orchestration output"
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "Bad Request - Invalid Input"
+            },
+            "403": {
+              "description": "Authorization Failure",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            },
+            "406": {
+              "description": "Invalid Accept Header"
+            },
+            "415": {
+              "description": "Invalid Content-Type Header"
+            },
+            "444": {
+              "description": "Invalid Token",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Server Failed to Process Request",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "basicAuth": []
+            }
+          ]
+        },
+        "get": {
+          "tags": ["JDE_ORCH_07_Process_a_Lock_List_Employee_2020"],
+          "summary": "JDE_ORCH_07_Process_a_Lock_List_Employee_2020",
+          "description": "If an employee has an IRS lock-in letter, this orchestration emails the HR department if their W4 may result in reduced withholding.",
+          "operationId": "getJDE_ORCH_07_Process_a_Lock_List_Employee_2020",
+          "parameters": [
+            {
+              "in": "header",
+              "name": "jde-AIS-Auth",
+              "description": "Token",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "header",
+              "name": "jde-AIS-Auth-Device",
+              "description": "Device Name",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "Employee Number",
+              "required": false,
+              "schema": {
+                "type": "number"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Successful Execution",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ORC_2011230003JDE_Output"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ORC_2011230003JDE_Output"
+                  }
+                },
+                "application/octet-stream": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Output file is a .json file with orchestration output"
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "Bad Request - Invalid Input"
+            },
+            "403": {
+              "description": "Authorization Failure",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            },
+            "406": {
+              "description": "Invalid Accept Header"
+            },
+            "415": {
+              "description": "Invalid Content-Type Header"
+            },
+            "444": {
+              "description": "Invalid Token",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            },
+            "500": {
+              "description": "Server Failed to Process Request",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                },
+                "application/xml": {
+                  "schema": {
+                    "$ref": "#/components/schemas/ERROR"
+                  }
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "basicAuth": []
+            }
+          ]
+        }
+      }
+    }
+  }
+}

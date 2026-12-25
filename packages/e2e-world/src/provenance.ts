@@ -42,39 +42,39 @@ export const WORLD_BEHAVIORS = {
   },
   'ais.token.request': {
     id: 'ais.token.request',
-    provenance: 'assumed',
+    provenance: 'recorded:fixtures/jde/stacks--ais-tokenrequest-live--ordinary--success.json',
     description:
-      'AIS v2 POST /jderest/v2/tokenrequest returns a token session shape parsed by @tamesystems/jde-ais createAisTokenAuthClient.',
+      'AIS v2 POST /jderest/v2/tokenrequest returns the recorded Tools 9.2.26.2 token session envelope parsed by @tamesystems/jde-ais createAisTokenAuthClient.',
   },
   'ais.capabilities': {
     id: 'ais.capabilities',
-    provenance: 'assumed',
+    provenance: 'recorded:fixtures/jde/stacks--ais-defaultconfig-live--ordinary--success.json',
     description:
-      'AIS v2 POST /jderest/v2/defaultconfig returns { aisVersion, capabilities[] } parsed by @tamesystems/jde-ais parseCapabilitiesResponse.',
+      'AIS v2 POST /jderest/v2/defaultconfig returns the recorded Tools 9.2.26.2 capabilities payload parsed by @tamesystems/jde-ais parseCapabilitiesResponse.',
   },
   'ais.discover': {
     id: 'ais.discover',
-    provenance: 'assumed',
+    provenance: 'recorded:fixtures/jde/stacks--ais-discover-live--ordinary--success.json',
     description:
-      'AIS POST /jderest/discover returns { orchestrations[] } including the Mode A catalog orchestrations, parsed by parseDiscoverResponse.',
+      'AIS POST /jderest/discover returns the recorded Tools 9.2.26.2 orchestrations[] shape extended with the Mode A catalog orchestrations, parsed by parseDiscoverResponse.',
   },
   'ais.media.gettext': {
     id: 'ais.media.gettext',
-    provenance: 'assumed',
+    provenance: 'recorded:fixtures/jde/stacks--ais-media-gettext-live--ordinary--success.json',
     description:
-      'AIS v2 POST /jderest/v2/file/gettext.ais returns { text } for an F00165 plain-text Media Object key.',
+      'AIS v2 POST /jderest/v2/file/gettext.ais returns the recorded { text, isRTF } shape for an F00165 plain-text Media Object key.',
   },
   'ais.media.addtext': {
     id: 'ais.media.addtext',
-    provenance: 'assumed',
+    provenance: 'recorded:fixtures/jde/stacks--ais-media-addtext-live--ordinary--success.json',
     description:
-      'AIS v2 POST /jderest/v2/file/addtext.ais appends an F00165 text item and returns a sequence/addTextStatus confirmation shape classified by @tamesystems/jde-wire.',
+      'AIS v2 POST /jderest/v2/file/addtext.ais appends an F00165 text item and returns the recorded { addTextStatus: "Success", sequence } shape classified by @tamesystems/jde-wire.',
   },
   'ais.media.list': {
     id: 'ais.media.list',
-    provenance: 'assumed',
+    provenance: 'recorded:fixtures/jde/stacks--ais-media-list-live--ordinary--success.json',
     description:
-      'AIS v2 POST /jderest/v2/file/list.ais returns { mediaObjects } entries for the requested F00165 key.',
+      'AIS v2 POST /jderest/v2/file/list.ais returns the recorded { mediaObjects[] } item shape for the requested F00165 key.',
   },
   'ais.mutation-ack': {
     id: 'ais.mutation-ack',
@@ -163,67 +163,78 @@ export const WORLD_BEHAVIORS = {
   },
   'studio.tree-list': {
     id: 'studio.tree-list',
-    provenance: 'assumed',
+    provenance:
+      'recorded:fixtures/jde/orchestrator--studio-tree-list-orch-live--ordinary--unknown.json',
     description:
-      'Orchestrator Studio POST /jderest/studio/udo/getTreeList/* and getTreeListForSubType/* return grouped UDO catalog trees.',
+      'Orchestrator Studio POST /jderest/studio/udo/getTreeList/* and getTreeListForSubType/* return the recorded Tools 9.2.26.2 grouped UDO catalog tree shape.',
   },
   'studio.single-udo': {
     id: 'studio.single-udo',
-    provenance: 'assumed',
+    provenance:
+      'recorded:fixtures/jde/orchestrator--studio-single-udo-orch-live--ordinary--success.json',
     description:
-      'Orchestrator Studio POST /jderest/studio/udo/getSingle/* and readSingle/* return UDO envelope and family metaData.',
+      'Orchestrator Studio POST /jderest/studio/udo/getSingle/* and readSingle/* return the recorded Tools 9.2.26.2 UDO envelope and family metaData shape.',
   },
   'studio.dependencies': {
     id: 'studio.dependencies',
-    provenance: 'assumed',
+    provenance:
+      'recorded:fixtures/jde/orchestrator--studio-dependencies-sreq-live--ordinary--success.json',
     description:
-      'Orchestrator Studio POST /jderest/studio/udo/dependencies/* returns reverse usedBy dependency entries matching EnterpriseOne 9.2.26.2.',
+      'Orchestrator Studio POST /jderest/studio/udo/dependencies/* returns the recorded Tools 9.2.26.2 { dependencies[] } reverse usedBy shape.',
   },
   'studio.scheduler': {
     id: 'studio.scheduler',
-    provenance: 'assumed',
+    provenance:
+      'recorded:fixtures/jde/orchestrator--studio-scheduler-data-live--ordinary--success.json',
     description:
-      'Orchestrator Studio POST /jderest/studio/scheduler/getSchedulerData returns nested scheduler.isStarted and services[].autoStartJob fields.',
+      'Orchestrator Studio POST /jderest/studio/scheduler/getSchedulerData returns the recorded Tools 9.2.26.2 nested scheduler.isStarted and services[].autoStartJob payload.',
   },
   'studio.available-outputs': {
     id: 'studio.available-outputs',
-    provenance: 'assumed',
+    provenance:
+      'recorded:fixtures/jde/orchestrator--studio-available-outputs-live--ordinary--success.json',
     description:
-      'Orchestrator Studio POST /jderest/studio/orchestrator/getAvailableOutputs validates { genericInput } JSON string and returns the { array: [{ attr, children }] } output tree.',
+      'Orchestrator Studio POST /jderest/studio/orchestrator/getAvailableOutputs validates { genericInput } JSON string and returns the recorded { array: [{ attr, children }] } output tree.',
   },
   'studio.udo.save': {
     id: 'studio.udo.save',
-    provenance: 'assumed',
+    provenance: 'recorded:fixtures/jde/orchestrator--studio-save-orch-live--ordinary--success.json',
     description:
-      'Orchestrator Studio POST /jderest/studio/udo/save/* and delete/* persist UDOs and stamp server-side omwObjectName, studioVersion, productCode, and updateTime.',
+      'Orchestrator Studio POST /jderest/studio/udo/save/* and delete/* return the recorded save envelope and stamp server-side omwObjectName, studioVersion, productCode, and updateTime.',
   },
   'studio.e1-launch-url': {
     id: 'studio.e1-launch-url',
-    provenance: 'assumed',
+    provenance:
+      'recorded:fixtures/jde/orchestrator--studio-e1-launch-url-live--ordinary--success.json',
     description:
-      'Orchestrator Studio POST /jderest/studio/getE1LaunchUrl returns { genericInput } E1Menu launch base URL.',
+      'Orchestrator Studio POST /jderest/studio/getE1LaunchUrl returns the recorded { genericInput } E1Menu launch base URL payload.',
   },
   'studio.categories': {
     id: 'studio.categories',
-    provenance: 'assumed',
+    provenance:
+      'recorded:fixtures/jde/orchestrator--studio-categories-orch-live--ordinary--success.json',
     description:
-      'Orchestrator Studio POST /jderest/studio/udo/getcategories/* returns { categories[] }.',
+      'Orchestrator Studio POST /jderest/studio/udo/getcategories/* returns the recorded { available, categories[], canAddCategories } payload.',
   },
   'studio.notes': {
     id: 'studio.notes',
-    provenance: 'assumed',
-    description: 'Orchestrator Studio POST /jderest/studio/udo/getnotes/* returns { notes[] }.',
+    provenance:
+      'recorded:fixtures/jde/orchestrator--studio-notes-orch-live--ordinary--unknown.json',
+    description:
+      'Orchestrator Studio POST /jderest/studio/udo/getnotes/* returns the recorded Tools 9.2.26.2 null/empty notes response.',
   },
   'studio.open-api-catalog': {
     id: 'studio.open-api-catalog',
-    provenance: 'assumed',
-    description: 'AIS GET /jderest/v3/open-api-catalog3 returns OpenAPI operation paths.',
+    provenance:
+      'recorded:fixtures/jde/orchestrator--studio-open-api-catalog-live--ordinary--success.json',
+    description:
+      'AIS GET /jderest/v3/open-api-catalog3 returns the recorded Tools 9.2.26.2 OpenAPI 3 operation catalog.',
   },
   'studio.udo.export-zip': {
     id: 'studio.udo.export-zip',
-    provenance: 'assumed',
+    provenance: 'documented',
     description:
-      'Orchestrator Studio POST /jderest/studio/importexport/export/* returning a valid PKZIP archive for the requested UDO.',
+      'Orchestrator Studio POST /jderest/studio/importexport/export/{true|false} returns 200 application/octet-stream PKZIP archive (live-verified on Tools 9.2.26.2).',
   },
   'demo.query.customer-lookup': {
     id: 'demo.query.customer-lookup',
@@ -237,11 +248,17 @@ export const WORLD_BEHAVIORS = {
     description:
       'AIS v2 Data Service BROWSE for F0005 returns the recorded JDE UDC response fixture.',
   },
-  'ais.dataservice.template-empty': {
-    id: 'ais.dataservice.template-empty',
-    provenance: 'assumed',
+  'ais.dataservice.f3711': {
+    id: 'ais.dataservice.f3711',
+    provenance: 'recorded:fixtures/jde/stacks--ais-databrowse-f3711-live--ordinary--success.json',
     description:
-      'AIS v2 Data Service BROWSE for template-only read targets F3711/F4211 returns an empty grid rowset so template rendering can be witnessed without effects.',
+      'AIS v2 Data Service BROWSE for F3711 returns the recorded JDE quality test results response fixture.',
+  },
+  'ais.dataservice.f4211': {
+    id: 'ais.dataservice.f4211',
+    provenance: 'recorded:fixtures/jde/stacks--ais-databrowse-f4211-live--ordinary--success.json',
+    description:
+      'AIS v2 Data Service BROWSE for F4211 returns the recorded JDE sales order detail response fixture when no in-memory F4211 mutations exist.',
   },
   'demo.query.template-read': {
     id: 'demo.query.template-read',

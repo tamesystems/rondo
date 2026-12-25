@@ -5,7 +5,6 @@ import {
   createAisTokenAuthClient,
   GIT_PROVIDER_PRESETS,
   isOutcomeUnknownError,
-  openGitPullRequest,
   type EnterpriseOne,
   type GitProviderKind,
   type OpenGitPullRequestInput,
@@ -15,6 +14,7 @@ import {
   buildGitStackBundle,
   buildPromotionPlan,
   buildSessionExecutionEnvelope,
+  compileStudioGitPullRequestIntent,
   DEFAULT_ENVIRONMENT_PROFILES,
   generateEd25519SigningKeyPair,
   loadEnvironmentProfiles,
@@ -25,7 +25,9 @@ import {
   resolveStackTargets,
   resolveTargetIdentity,
   rollbackJdeStackVersion,
+  runStudioDurableIntent,
   saveEnvironmentProfiles,
+  studioScopeKey,
   type EnvironmentProfile,
   type EnvironmentStage,
   type PromotionPlan,
@@ -1007,16 +1009,16 @@ function copyGitBundleToClipboard(
   render()
 }
 
-async function runOpenGitPullRequest(options: {
-  readonly st: WizardState
-  readonly spec: StackSpec
-  readonly enterpriseOne: EnterpriseOne
-  readonly opener?:
-    | ((input: OpenGitPullRequestInput) => Promise<OpenGitPullRequestResult>)
-    | undefined
-  readonly render: () => void
-}): Promise<void> {
-  const { st, spec, enterpriseOne, opener, render } = options
+function buildGitPullRequestContext(
+  st: WizardState,
+  spec: StackSpec,
+  enterpriseOne: EnterpriseOne,
+): {
+  readonly version: string
+  readonly environment: string
+  readonly input: OpenGitPullRequestInput
+  readonly scopeKey: string
+} {
   const profile = activeProfileOf(st)
   const version = st.version.trim() || '1.0.0'
   const bundle = buildGitStackBundle({
@@ -1029,43 +1031,112 @@ async function runOpenGitPullRequest(options: {
   const slug = spec.meta.id.replace(/[^a-zA-Z0-9_-]/g, '-')
   const safeVer = version.replace(/[^a-zA-Z0-9._-]/g, '-')
   const headBranch = `rondo/${slug}-v${safeVer}-${profile.id.toLowerCase()}`
-  const gitToken = st.gitToken
+  const apiBaseUrl = st.gitApiBaseUrl.trim() || undefined
+  const repository = st.gitRepository.trim()
+  const baseBranch = st.gitBaseBranch.trim() || 'main'
+  const input: OpenGitPullRequestInput = {
+    provider: st.gitProvider,
+    apiBaseUrl,
+    repository,
+    baseBranch,
+    headBranch,
+    commitMessage: `chore(stacks): promote ${spec.meta.id} v${version} (${profile.jdeEnvironment})`,
+    title: `Promote ${spec.meta.title} v${version} → ${profile.id} (${profile.jdeEnvironment})`,
+    description:
+      st.releaseNotes.trim() ||
+      `Canonical Rondo Stack bundle for ${spec.meta.id} v${version} targeting ${profile.jdeEnvironment}.`,
+    token: st.gitToken,
+    files: bundle.files,
+  }
+  const scopeKey = studioScopeKey({
+    kind: 'studioGitPullRequest',
+    endpoint: apiBaseUrl ?? GIT_PROVIDER_PRESETS[st.gitProvider].defaultApiBaseUrl,
+    environment: profile.jdeEnvironment,
+    username: enterpriseOne.user.userId,
+    targetId: `${st.gitProvider}:${repository}`,
+    detail: headBranch,
+  })
+  return { version, environment: profile.jdeEnvironment, input, scopeKey }
+}
+
+function statusFromGitPrError(caught: unknown): WizardStatus {
+  const isConflict =
+    typeof caught === 'object' &&
+    caught !== null &&
+    (caught as { readonly name?: unknown }).name === 'AttemptConflictError'
+  return isConflict
+    ? {
+        tone: 'warning',
+        headline: 'Unconfirmed pull request blocks retry',
+        guidance:
+          'An earlier pull request for this branch was not confirmed. Check the repository before trying again.',
+      }
+    : {
+        tone: 'danger',
+        headline: 'Could not confirm the pull request',
+        guidance:
+          'Check the repository, branch and token permissions. Look for an existing pull request before trying again.',
+      }
+}
+
+async function runOpenGitPullRequest(options: {
+  readonly st: WizardState
+  readonly spec: StackSpec
+  readonly enterpriseOne: EnterpriseOne
+  readonly opener?:
+    | ((input: OpenGitPullRequestInput) => Promise<OpenGitPullRequestResult>)
+    | undefined
+  readonly render: () => void
+}): Promise<void> {
+  const { st, spec, enterpriseOne, opener, render } = options
+  const journal = resolveStudioCatalogJournal()
+  if (!journal.ok) {
+    st.status = {
+      tone: 'danger',
+      headline: 'Durable storage unavailable',
+      guidance: journal.message,
+    }
+    render()
+    return
+  }
+  const ctx = buildGitPullRequestContext(st, spec, enterpriseOne)
   st.status = undefined
   const endOp = beginWizardOp(st, render)
   try {
-    const run = opener ?? openGitPullRequest
-    const result = await run({
-      provider: st.gitProvider,
-      apiBaseUrl: st.gitApiBaseUrl.trim() || undefined,
-      repository: st.gitRepository.trim(),
-      baseBranch: st.gitBaseBranch.trim() || 'main',
-      headBranch,
-      commitMessage: `chore(stacks): promote ${spec.meta.id} v${version} (${profile.jdeEnvironment})`,
-      title: `Promote ${spec.meta.title} v${version} → ${profile.id} (${profile.jdeEnvironment})`,
-      description:
-        st.releaseNotes.trim() ||
-        `Canonical Rondo Stack bundle for ${spec.meta.id} v${version} targeting ${profile.jdeEnvironment}.`,
-      token: gitToken,
-      files: bundle.files,
+    const intent = compileStudioGitPullRequestIntent({
+      provider: ctx.input.provider,
+      apiBaseUrl: ctx.input.apiBaseUrl,
+      repository: ctx.input.repository,
+      baseBranch: ctx.input.baseBranch,
+      headBranch: ctx.input.headBranch,
+      stackId: spec.meta.id,
+      version: ctx.version,
+      environment: ctx.environment,
+      files: ctx.input.files,
     })
-    if (st.closed) {
+    const execution = await runStudioDurableIntent({
+      scopeKey: ctx.scopeKey,
+      intent,
+      journalStore: journal.store,
+      releaseOnTerminal: true,
+      admit: () => !st.closed,
+      transports: {
+        studioGitPullRequest: { input: ctx.input, opener },
+      },
+    })
+    if (st.closed || execution.kind !== 'studioGitPullRequest') {
       return
     }
+    const { result } = execution
     st.gitToken = ''
     st.status = {
       tone: 'success',
       headline: `Opened pull request #${result.number}`,
       guidance: `Committed ${result.filesCommitted} files to ${result.branch}: ${result.url}`,
     }
-  } catch {
-    if (st.closed) {
-      return
-    }
-    st.status = {
-      tone: 'danger',
-      headline: 'Could not confirm the pull request',
-      guidance:
-        'Check the repository, branch and token permissions. Look for an existing pull request before trying again.',
+  } catch (caught: unknown) {
+    if (!st.closed) {
+      st.status = statusFromGitPrError(caught)
     }
   } finally {
     endOp()

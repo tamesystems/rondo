@@ -10,8 +10,10 @@ import {
   compileOrchestrationWriteIntent,
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
+  executeIntent,
   inspectStudioUnresolvedClaim,
   resolveStudioDurableJournalStore,
+  toReadOnlyClient,
   type JdeOutcome,
   type JdeOutcomeStatus,
   type JournalStore,
@@ -956,21 +958,37 @@ async function projectDurableLiveResult(
   }
 }
 
-async function dispatchLiveOrchestration(
-  call: {
-    readonly store: JournalStore | undefined
-    readonly e1: EnterpriseOne
-    readonly ticket: LiveExecutionTicket
-    readonly payload: Payload
-    readonly valid: () => boolean
-    readonly isNotSent: () => boolean
-  },
-  invokeRaw: () => Promise<unknown>,
-): Promise<LiveExecutionResult> {
-  const { store, e1, ticket, payload, valid, isNotSent } = call
+async function dispatchLiveOrchestration(call: {
+  readonly store: JournalStore | undefined
+  readonly e1: EnterpriseOne
+  readonly ticket: LiveExecutionTicket
+  readonly payload: Payload
+  readonly valid: () => boolean
+}): Promise<LiveExecutionResult> {
+  const { store, e1, ticket, payload, valid } = call
+  let handedOff = false
+  let rejected = false
+  const isNotSent = () => rejected && !handedOff
   if (!ticket.riskAssessment.requiresConfirmation) {
     try {
-      const response = await invokeRaw()
+      const response = await toReadOnlyClient(e1.client).invokeReadOrchestration(
+        ticket.invokeName,
+        payload,
+        {
+          beforeSend: () => {
+            if (handedOff || !valid()) {
+              rejected = true
+              throw new AisAuthError('cancelled', STALE_RUN, { dispatch: 'not-sent' })
+            }
+            handedOff = true
+          },
+        },
+      )
+      if (!handedOff) {
+        throw new Error(
+          'The connection did not confirm dispatch. Check EnterpriseOne before running again.',
+        )
+      }
       return { status: 'sent', response, outcome: classifyBindingOutcome('query', response) }
     } catch (error) {
       if (isNotSent()) {
@@ -1002,13 +1020,29 @@ async function dispatchLiveOrchestration(
     unit,
     env,
     beforeSend: valid,
-    send: invokeRaw,
+    send: async (attempt) => {
+      const execution = await executeIntent(attempt, {
+        client: e1.client,
+        expectedKind: 'orchestration',
+        expectedOrchestration: name,
+        requireDispatchBarrier: true,
+        onHandoffCommitted: () => {
+          handedOff = true
+        },
+      })
+      if (execution.kind !== 'orchestration') {
+        throw new OutcomeUnknownError(
+          'Studio did not confirm orchestration dispatch. Check EnterpriseOne before running again.',
+        )
+      }
+      return execution.reply
+    },
     classify: (response) => {
       outcome = classifyBindingOutcome('mutation', response)
       return { status: outcome.status, message: outcome.message }
     },
   })
-  return projectDurableLiveResult(store, scopeKey, res, outcome, isNotSent)
+  return projectDurableLiveResult(store, scopeKey, res, outcome, () => !handedOff)
 }
 
 export async function executeLiveOrchestration(
@@ -1029,35 +1063,15 @@ export async function executeLiveOrchestration(
   if (!valid()) {
     return blocked
   }
-  let handedOff = false
-  let rejected = false
   const store = ticket.riskAssessment.requiresConfirmation
     ? resolveStudioDurableJournalStore(options.journalStore)
     : undefined
-  const call = {
+  return dispatchLiveOrchestration({
     store,
     e1: enterpriseOne,
     ticket,
     payload,
     valid,
-    isNotSent: () => rejected && !handedOff,
-  }
-  return dispatchLiveOrchestration(call, async () => {
-    const response = await enterpriseOne.client.invoke(ticket.invokeName, payload, {
-      beforeSend: () => {
-        if (handedOff || !valid()) {
-          rejected = true
-          throw new AisAuthError('cancelled', STALE_RUN, { dispatch: 'not-sent' })
-        }
-        handedOff = true
-      },
-    })
-    if (!handedOff) {
-      throw new Error(
-        'The connection did not confirm dispatch. Check EnterpriseOne before running again.',
-      )
-    }
-    return response
   })
 }
 

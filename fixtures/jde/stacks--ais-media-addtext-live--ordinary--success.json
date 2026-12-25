@@ -1,0 +1,13 @@
+{
+  "page": "stacks",
+  "orchestration": "ais-media-addtext-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-25T23:20:10.490Z",
+  "environment": "JPS920",
+  "response": {
+    "addTextStatus": "Success",
+    "sequence": 1
+  }
+}

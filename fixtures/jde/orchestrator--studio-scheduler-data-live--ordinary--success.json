@@ -1,0 +1,136 @@
+{
+  "page": "orchestrator",
+  "orchestration": "studio-scheduler-data-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-25T23:20:15.016Z",
+  "environment": "JPS920",
+  "response": {
+    "f980059Available": true,
+    "scheduler": {
+      "isResilient": true,
+      "isStarted": true,
+      "runningSinceUTC": "2026-12-11T15:08:57.999Z",
+      "runningSinceUserLocale": "12/11/2026 15:08:57",
+      "schedulerInstanceJobsExecuted": 0,
+      "isSchedulerServer": true
+    },
+    "services": [
+      {
+        "environment": "JPS920",
+        "role": "*ALL",
+        "deviceName": "[REDACTED]",
+        "username": "[REDACTED]",
+        "jobEndpointRequested": "NTF_1712150002JDE",
+        "scheduleIntervalMinutes": -1,
+        "jobServicePath": ["jderest", "v2", "notification"],
+        "scheduleCronString": "0 0 8 1/1 * ? *",
+        "omwScheduleDescription": "Runs at 8 AM daily",
+        "omwScheduleObjectName": "SCH_1708300001JDE",
+        "omwScheduleLongName": "JDE_Schedule_8_AM",
+        "omwScheduleOwner": "*PUBLIC",
+        "schedule": {
+          "name": "JDE_Schedule_8_AM",
+          "description": "Runs at 8 AM daily",
+          "omwObjectName": "SCH_1708300001JDE",
+          "udoOwner": "*PUBLIC",
+          "cronString": "0 0 8 1/1 * ? *",
+          "intervalType": "cronString",
+          "productCode": "  00"
+        },
+        "omwServiceObjectName": "NTF_1712150002JDE",
+        "omwServiceOwner": "*PUBLIC",
+        "omwServiceDescription": "Lessee assets missing amortization schedules",
+        "serviceShortEndpoint": "NTF_1712150002JDE",
+        "serviceLongEndpoint": "JDE_NOTIFY_15_AmortizationSchedulesMissing",
+        "udoServiceType": "NOTIFICATION",
+        "productCode": "15",
+        "e1JobIdentifier": {
+          "userName": "[REDACTED]",
+          "role": "*ALL",
+          "environment": "JPS920",
+          "deviceName": "[REDACTED]"
+        },
+        "udoGroup": "Shared",
+        "autoStartJob": false
+      },
+      {
+        "environment": "JPS920",
+        "role": "*ALL",
+        "deviceName": "[REDACTED]",
+        "username": "[REDACTED]",
+        "jobEndpointRequested": "NTF_1712150003JDE",
+        "scheduleIntervalMinutes": -1,
+        "jobServicePath": ["jderest", "v2", "notification"],
+        "scheduleCronString": "0 0 8 1/1 * ? *",
+        "omwScheduleDescription": "Runs at 8 AM daily",
+        "omwScheduleObjectName": "SCH_1708300001JDE",
+        "omwScheduleLongName": "JDE_Schedule_8_AM",
+        "omwScheduleOwner": "*PUBLIC",
+        "schedule": {
+          "name": "JDE_Schedule_8_AM",
+          "description": "Runs at 8 AM daily",
+          "omwObjectName": "SCH_1708300001JDE",
+          "udoOwner": "*PUBLIC",
+          "cronString": "0 0 8 1/1 * ? *",
+          "intervalType": "cronString",
+          "productCode": "  00"
+        },
+        "omwServiceObjectName": "NTF_1712150003JDE",
+        "omwServiceOwner": "*PUBLIC",
+        "omwServiceDescription": "Lessee assets with balance sheet lessee accounting journals past due",
+        "serviceShortEndpoint": "NTF_1712150003JDE",
+        "serviceLongEndpoint": "JDE_NOTIFY_15_AssetBalancesRequireUpdates",
+        "udoServiceType": "NOTIFICATION",
+        "productCode": "15",
+        "e1JobIdentifier": {
+          "userName": "[REDACTED]",
+          "role": "*ALL",
+          "environment": "JPS920",
+          "deviceName": "[REDACTED]"
+        },
+        "udoGroup": "Shared",
+        "autoStartJob": false
+      },
+      {
+        "environment": "JPS920",
+        "role": "*ALL",
+        "deviceName": "[REDACTED]",
+        "username": "[REDACTED]",
+        "jobEndpointRequested": "NTF_1712150006JDE",
+        "scheduleIntervalMinutes": -1,
+        "jobServicePath": ["jderest", "v2", "notification"],
+        "scheduleCronString": "0 0 8 1/1 * ? *",
+        "omwScheduleDescription": "Runs at 8 AM daily",
+        "omwScheduleObjectName": "SCH_1708300001JDE",
+        "omwScheduleLongName": "JDE_Schedule_8_AM",
+        "omwScheduleOwner": "*PUBLIC",
+        "schedule": {
+          "name": "JDE_Schedule_8_AM",
+          "description": "Runs at 8 AM daily",
+          "omwObjectName": "SCH_1708300001JDE",
+          "udoOwner": "*PUBLIC",
+          "cronString": "0 0 8 1/1 * ? *",
+          "intervalType": "cronString",
+          "productCode": "  00"
+        },
+        "omwServiceObjectName": "NTF_1712150006JDE",
+        "omwServiceOwner": "*PUBLIC",
+        "omwServiceDescription": "Lessee assets with errors in the commencement journals",
+        "serviceShortEndpoint": "NTF_1712150006JDE",
+        "serviceLongEndpoint": "JDE_NOTIFY_15_CommencementJournalErrors",
+        "udoServiceType": "NOTIFICATION",
+        "productCode": "15",
+        "e1JobIdentifier": {
+          "userName": "[REDACTED]",
+          "role": "*ALL",
+          "environment": "JPS920",
+          "deviceName": "[REDACTED]"
+        },
+        "udoGroup": "Shared",
+        "autoStartJob": false
+      }
+    ]
+  }
+}

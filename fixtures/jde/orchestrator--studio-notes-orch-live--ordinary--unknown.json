@@ -1,0 +1,10 @@
+{
+  "page": "orchestrator",
+  "orchestration": "studio-notes-orch-live",
+  "kind": "ordinary",
+  "expected": "unknown",
+  "status": 200,
+  "capturedAt": "2026-12-25T23:21:01.148Z",
+  "environment": "JPS920",
+  "response": null
+}

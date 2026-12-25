@@ -1,0 +1,36 @@
+{
+  "page": "stacks",
+  "orchestration": "ais-media-list-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-25T23:20:10.857Z",
+  "environment": "JPS920",
+  "response": {
+    "mediaObjects": [
+      {
+        "file": "",
+        "itemName": "Text1",
+        "link": "",
+        "moType": 0,
+        "queue": "",
+        "sequence": 1,
+        "updateDate": "2026-12-25",
+        "updateHourOfDay": 23,
+        "updateMinuteOfHour": 20,
+        "updateSecondOfMinute": 10,
+        "updateTimeStamp": 232010,
+        "updateUserID": "[REDACTED]",
+        "hasValidTimestamp": true,
+        "isDefaultImage": false,
+        "isImage": false,
+        "isMisc": false,
+        "isOLE": false,
+        "isShortCut": false,
+        "isText": true,
+        "isUpdated": false,
+        "isURL": false
+      }
+    ]
+  }
+}

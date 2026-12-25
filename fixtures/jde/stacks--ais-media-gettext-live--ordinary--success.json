@@ -1,0 +1,13 @@
+{
+  "page": "stacks",
+  "orchestration": "ais-media-gettext-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-25T23:20:11.130Z",
+  "environment": "JPS920",
+  "response": {
+    "text": "Rondo Media Object fixture probe",
+    "isRTF": false
+  }
+}

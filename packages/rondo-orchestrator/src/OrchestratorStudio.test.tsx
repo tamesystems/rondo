@@ -1508,6 +1508,7 @@ describe('<OrchestratorStudio />', () => {
     expect(invoke).toHaveBeenCalledTimes(1)
     expect(invoke).toHaveBeenCalledWith('ORCH_InventoryTransfer', expect.any(Object), {
       beforeSend: expect.any(Function),
+      mode: 'mutation',
     })
     clickButton(container, 'Export reference response')
     await flushMicrotasks()

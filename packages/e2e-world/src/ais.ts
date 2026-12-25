@@ -17,6 +17,30 @@ const FIXTURE_STOCK_LOOKUP = new URL(
   '../../../fixtures/jde/stacks-f41021-databrowse-success.json',
   import.meta.url,
 )
+const FIXTURE_DEFAULTCONFIG = new URL(
+  '../../../fixtures/jde/stacks--ais-defaultconfig-live--ordinary--success.json',
+  import.meta.url,
+)
+const FIXTURE_DISCOVER = new URL(
+  '../../../fixtures/jde/stacks--ais-discover-live--ordinary--success.json',
+  import.meta.url,
+)
+const FIXTURE_TOKENREQUEST = new URL(
+  '../../../fixtures/jde/stacks--ais-tokenrequest-live--ordinary--success.json',
+  import.meta.url,
+)
+const FIXTURE_MEDIA_GETTEXT = new URL(
+  '../../../fixtures/jde/stacks--ais-media-gettext-live--ordinary--success.json',
+  import.meta.url,
+)
+const FIXTURE_MEDIA_ADDTEXT = new URL(
+  '../../../fixtures/jde/stacks--ais-media-addtext-live--ordinary--success.json',
+  import.meta.url,
+)
+const FIXTURE_MEDIA_LIST = new URL(
+  '../../../fixtures/jde/stacks--ais-media-list-live--ordinary--success.json',
+  import.meta.url,
+)
 const DATASERVICE_FIXTURES = {
   F0005: {
     fixture: new URL(
@@ -25,12 +49,26 @@ const DATASERVICE_FIXTURES = {
     ),
     provenanceId: 'ais.dataservice.f0005' as const,
   },
+  F3711: {
+    fixture: new URL(
+      '../../../fixtures/jde/stacks--ais-databrowse-f3711-live--ordinary--success.json',
+      import.meta.url,
+    ),
+    provenanceId: 'ais.dataservice.f3711' as const,
+  },
   F4108: {
     fixture: new URL(
       '../../../fixtures/jde/stacks--ais-databrowse-f4108-live--ordinary--success.json',
       import.meta.url,
     ),
     provenanceId: 'ais.dataservice.f4108' as const,
+  },
+  F4211: {
+    fixture: new URL(
+      '../../../fixtures/jde/stacks--ais-databrowse-f4211-live--ordinary--success.json',
+      import.meta.url,
+    ),
+    provenanceId: 'ais.dataservice.f4211' as const,
   },
 } as const
 
@@ -404,18 +442,19 @@ function handleDataService(context: AisRequestContext): RouteReply {
     return jsonReply(200, readRecordedFixtureResponse(entry.fixture), entry.provenanceId)
   }
   if (target === 'F3711') {
-    return jsonReply(
-      200,
-      { fs_DATABROWSE_F3711: { data: { gridData: { rowset: [] } } } },
-      'ais.dataservice.template-empty',
-    )
+    const entry = DATASERVICE_FIXTURES['F3711']
+    return jsonReply(200, readRecordedFixtureResponse(entry.fixture), entry.provenanceId)
   }
   if (target === 'F4211') {
     const rows = f4211GridRows(context)
+    const entry = DATASERVICE_FIXTURES['F4211']
+    if (rows.length === 0) {
+      return jsonReply(200, readRecordedFixtureResponse(entry.fixture), entry.provenanceId)
+    }
     return jsonReply(
       200,
       { fs_DATABROWSE_F4211: { data: { gridData: { rowset: rows } } } },
-      rows.length > 0 ? 'demo.query.f4211-lines' : 'ais.dataservice.template-empty',
+      'demo.query.f4211-lines',
     )
   }
   throw new WorldRequestError(`Unexpected AIS Data Service target "${target || '<empty>'}".`)
@@ -462,23 +501,22 @@ function handleTokenRequest(context: AisRequestContext): RouteReply {
   const environment = readTextValue(body, 'environment').trim() || 'JPD920'
   const role = readTextValue(body, 'role').trim() || '*ALL'
   const token = `e2e-world-token-${username}`
+  const recorded = readRecordedFixtureResponse(FIXTURE_TOKENREQUEST)
+  const recordedRec = isRecord(recorded) ? recorded : {}
+  const recordedUserInfo = isRecord(recordedRec['userInfo']) ? recordedRec['userInfo'] : {}
   return jsonReply(
     200,
     {
+      ...recordedRec,
       username,
       environment,
       role,
       userInfo: {
+        ...recordedUserInfo,
         token,
         username,
+        longUserId: username,
         alphaName: username,
-        locale: 'en_US',
-        country: 'US',
-        langPref: 'en',
-        simpleDateFormat: 'MDDYY',
-        dateSeperator: '/',
-        decimalFormat: '.',
-        userTimeZone: 'America/New_York',
       },
     },
     'ais.token.request',
@@ -488,7 +526,12 @@ function handleTokenRequest(context: AisRequestContext): RouteReply {
 function handleMediaGetText(context: AisRequestContext): RouteReply {
   const { structure, key } = readMediaObjectTarget(context.parsedBody)
   const text = context.state.readMediaObjectText(structure, key) ?? ''
-  return jsonReply(200, { text }, 'ais.media.gettext')
+  const recorded = readRecordedFixtureResponse(FIXTURE_MEDIA_GETTEXT)
+  return jsonReply(
+    200,
+    { ...(isRecord(recorded) ? recorded : { isRTF: false }), text },
+    'ais.media.gettext',
+  )
 }
 
 function handleMediaAddText(context: AisRequestContext): RouteReply {
@@ -503,9 +546,10 @@ function handleMediaAddText(context: AisRequestContext): RouteReply {
     key,
     sequence,
   })
+  const recorded = readRecordedFixtureResponse(FIXTURE_MEDIA_ADDTEXT)
   return jsonReply(
     200,
-    { ...mutationAckPayload(), sequence, addTextStatus: true },
+    { ...(isRecord(recorded) ? recorded : { addTextStatus: 'Success' }), sequence },
     'ais.media.addtext',
   )
 }
@@ -518,11 +562,20 @@ function handleMediaList(context: AisRequestContext): RouteReply {
     .listMediaObjectRecords()
     .filter((record) => record.structure === wantedStructure)
     .filter((record) => record.key.join('\u0001') === wantedKey)
+  const recorded = readRecordedFixtureResponse(FIXTURE_MEDIA_LIST)
+  const templateEntry =
+    isRecord(recorded) &&
+    Array.isArray(recorded['mediaObjects']) &&
+    isRecord(recorded['mediaObjects'][0])
+      ? recorded['mediaObjects'][0]
+      : {}
   const mediaObjects = records.flatMap((record) =>
     record.items.map((item) => ({
+      ...templateEntry,
       sequence: item.sequence,
       itemName: item.itemName,
       moType: item.type,
+      isText: item.type === 'TEXT',
       text: new TextDecoder().decode(item.bytes),
     })),
   )
@@ -530,17 +583,15 @@ function handleMediaList(context: AisRequestContext): RouteReply {
 }
 
 function handleCapabilities(): RouteReply {
-  return jsonReply(
-    200,
-    {
-      aisVersion: '9.2.7.2',
-      capabilities: ['orchestrator', 'dataservice', 'jargon', 'media'],
-    },
-    'ais.capabilities',
-  )
+  return jsonReply(200, readRecordedFixtureResponse(FIXTURE_DEFAULTCONFIG), 'ais.capabilities')
 }
 
 function handleDiscover(): RouteReply {
+  const recorded = readRecordedFixtureResponse(FIXTURE_DISCOVER)
+  const recordedList =
+    isRecord(recorded) && Array.isArray(recorded['orchestrations'])
+      ? (recorded['orchestrations'] as readonly unknown[])
+      : []
   const names = [
     'E1STACKS_ORCH_USERROLES',
     'E1STACKS_ORCH_STACKLIST',
@@ -551,15 +602,22 @@ function handleDiscover(): RouteReply {
     'ORCH_F4211_ADD_LINE',
     'ORCH_F4211_GET_LINES',
   ]
+  const worldEntries = names.map((name) => ({
+    name,
+    omwObjectName: name,
+    udoGroup: 'Shared',
+    description: `${name} (E2E World)`,
+    inputFormat: 'JDE Standard',
+    version: 'v3',
+    exposeOrchInDiscovery: true,
+    exposeInputsInDiscovery: true,
+    inputs: [],
+  }))
   return jsonReply(
     200,
     {
-      orchestrations: names.map((name) => ({
-        name,
-        description: `${name} (E2E World)`,
-        inputFormat: 'JDE Standard',
-        inputs: [],
-      })),
+      ...(isRecord(recorded) ? recorded : {}),
+      orchestrations: [...recordedList, ...worldEntries],
     },
     'ais.discover',
   )

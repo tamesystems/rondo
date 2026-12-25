@@ -241,5 +241,96 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
       expect(container.textContent).not.toContain('HTTP 403')
     })
     expect((container.querySelector('#promo-git-token') as HTMLInputElement).value).toBe('')
+    expect(openPr).toHaveBeenCalledTimes(2)
+
+    // Reopening the modal after an unconfirmed PR attempt must block blind retry with 0 duplicate calls.
+    const secondContainer = document.createElement('div')
+    document.body.appendChild(secondContainer)
+    containers.push(secondContainer)
+    const secondRoot = createRoot(secondContainer)
+    roots.push(secondRoot)
+    secondRoot.render(
+      <PromotionWizardModal
+        enterpriseOne={e1}
+        onClose={() => undefined}
+        openPullRequest={openPr}
+        spec={spec}
+      />,
+    )
+    secondRoot.flush()
+    clickButton(secondContainer, 'Advanced: Git handoff')
+    secondRoot.flush()
+    clickButton(secondContainer, 'Open pull request')
+    secondRoot.flush()
+    const repoInput2 = secondContainer.querySelector('#promo-git-repo') as HTMLInputElement
+    repoInput2.value = 'acme/e1-stacks'
+    repoInput2.dispatchEvent(new Event('input', { bubbles: true }))
+    const tokenInput2 = secondContainer.querySelector('#promo-git-token') as HTMLInputElement
+    tokenInput2.value = 'ghp_ephemeral_token_retry'
+    tokenInput2.dispatchEvent(new Event('input', { bubbles: true }))
+    secondRoot.flush()
+    clickButton(secondContainer, 'Push and open pull request')
+    await vi.waitFor(() => {
+      secondRoot.flush()
+      expect(secondContainer.textContent).toContain('Unconfirmed pull request blocks retry')
+    })
+    expect(openPr).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses to open a Git Pull Request with zero dispatch when durable browser storage is unavailable', async () => {
+    restoreIndexedDb?.()
+    restoreIndexedDb = undefined
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    containers.push(container)
+
+    const e1: EnterpriseOne = {
+      user: { userId: 'CNC_ADMIN', environment: 'JPY920' },
+      client: { invoke: vi.fn(async () => ({ jde__status: 'SUCCESS' })) },
+    }
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'wh-promo', title: 'Warehouse Transfer' },
+      initialCard: 'main',
+      initialState: {},
+      orchestrations: {},
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const openPr = vi.fn(async () => ({
+      provider: 'github' as const,
+      url: 'https://github.com/acme/e1-stacks/pull/100',
+      number: 100,
+      branch: 'rondo/wh-promo-v1.0.0-py',
+      filesCommitted: 5,
+    }))
+
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(
+      <PromotionWizardModal
+        enterpriseOne={e1}
+        onClose={() => undefined}
+        openPullRequest={openPr}
+        spec={spec}
+      />,
+    )
+    root.flush()
+    clickButton(container, 'Advanced: Git handoff')
+    root.flush()
+    clickButton(container, 'Open pull request')
+    root.flush()
+    const repoInput = container.querySelector('#promo-git-repo') as HTMLInputElement
+    repoInput.value = 'acme/e1-stacks'
+    repoInput.dispatchEvent(new Event('input', { bubbles: true }))
+    const tokenInput = container.querySelector('#promo-git-token') as HTMLInputElement
+    tokenInput.value = 'ghp_no_storage_token'
+    tokenInput.dispatchEvent(new Event('input', { bubbles: true }))
+    root.flush()
+    clickButton(container, 'Push and open pull request')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Durable storage unavailable')
+    })
+    expect(openPr).not.toHaveBeenCalled()
   })
 })

@@ -65,7 +65,11 @@ export interface ReadOnlyFormServiceRequest extends Omit<
 export interface ReadOnlyOrchestrationClient {
   readonly __readOnlyClientBrand: 'ReadOnlyOrchestrationClient'
   readonly hasServiceSupport: boolean
-  invokeReadOrchestration(orchestration: string, payload: OrchestrationPayload): Promise<unknown>
+  invokeReadOrchestration(
+    orchestration: string,
+    payload: OrchestrationPayload,
+    options?: { readonly beforeSend?: (() => void) | undefined },
+  ): Promise<unknown>
   callDataService(payload: unknown, options?: AISServiceOptions): Promise<unknown>
   callReadFormService(request: ReadOnlyFormServiceRequest): Promise<AisFormServiceResult>
   callReadService(service: string, payload: unknown, options?: AISServiceOptions): Promise<unknown>
@@ -85,7 +89,14 @@ export function toReadOnlyClient(client: OrchestrationClient): ReadOnlyOrchestra
     invokeReadOrchestration(
       orchestration: string,
       payload: OrchestrationPayload,
+      options?: { readonly beforeSend?: (() => void) | undefined },
     ): Promise<unknown> {
+      if (options?.beforeSend !== undefined) {
+        return client.invoke(orchestration, payload, {
+          mode: 'read',
+          beforeSend: options.beforeSend,
+        })
+      }
       return client.supportsDispatchBarrier === true
         ? client.invoke(orchestration, payload, { mode: 'read' })
         : client.invoke(orchestration, payload)

@@ -2311,6 +2311,7 @@ function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
     'compileStudioImportCommitIntent',
     'compileStudioDebugStepIntent',
     'compileStudioWorkflowActionIntent',
+    'compileStudioGitPullRequestIntent',
     'runStudioDurableIntent',
   ]
   for (const name of studioExports.filter((name) => !capExports.has(name))) {
@@ -3539,9 +3540,24 @@ describe('architectural boundaries', () => {
         }
       })
     }
-    expect(callSites).toEqual([controller])
-    const dispatch = findNamedFunctionDecl(parseAstProgram(controller), 'executeLiveOrchestration')
-    expect(hasMatchingAstNode(dispatch, isClientInvokeCall)).toBe(true)
+    expect(callSites).toEqual([])
+    const dispatch = findNamedFunctionDecl(parseAstProgram(controller), 'dispatchLiveOrchestration')
+    const hasExecuteIntent = hasMatchingAstNode(
+      dispatch,
+      (node) =>
+        node.type === 'CallExpression' && readIdentifierName(node.callee) === 'executeIntent',
+    )
+    const hasReadInvoke = hasMatchingAstNode(
+      dispatch,
+      (node) =>
+        node.type === 'CallExpression' &&
+        isEstreeNode(node.callee) &&
+        node.callee.type === 'MemberExpression' &&
+        isEstreeNode(node.callee.property) &&
+        readIdentifierName(node.callee.property) === 'invokeReadOrchestration',
+    )
+    expect(hasExecuteIntent).toBe(true)
+    expect(hasReadInvoke).toBe(true)
   })
   it('enforces declarative FamilySchema & patch-stack wire serialization without shadow flags or legacy ifChanged boilerplate', () => {
     const graphIr = readFileSync('packages/jde-orchestrator/src/graph-ir.ts', 'utf8')

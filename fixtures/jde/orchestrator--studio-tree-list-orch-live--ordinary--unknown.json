@@ -1,0 +1,73 @@
+{
+  "page": "orchestrator",
+  "orchestration": "studio-tree-list-orch-live",
+  "kind": "ordinary",
+  "expected": "unknown",
+  "status": 200,
+  "capturedAt": "2026-12-25T23:20:12.123Z",
+  "environment": "JPS920",
+  "response": [
+    {
+      "attr": {
+        "id": "4",
+        "group": "Shared",
+        "dup": false,
+        "udoList": [],
+        "groupId": "4"
+      },
+      "children": [
+        {
+          "attr": {
+            "id": "4:ORC_2104140001JDE",
+            "name": "Automated Package Build",
+            "omwObjectName": "ORC_2104140001JDE",
+            "group": "Shared",
+            "description": "Automate the Package Build Process",
+            "user": "[REDACTED]",
+            "dup": false,
+            "udoList": [],
+            "prodCode": "99TS",
+            "dateTime": "2021-10-02T00:49:31.000Z",
+            "userDateTime": "10/02/2021 00:49:31",
+            "groupId": "4",
+            "category": ""
+          }
+        },
+        {
+          "attr": {
+            "id": "4:ORC_1703200004JDE",
+            "name": "DBAM_Create Alert and Emergency WO",
+            "omwObjectName": "ORC_1703200004JDE",
+            "group": "Shared",
+            "description": "Digital Blueprint for Asset Maintenance\n\nCreate a CBM Alert and Emergency WO if Temperature is above critical level",
+            "user": "[REDACTED]",
+            "dup": false,
+            "udoList": [],
+            "prodCode": "55",
+            "dateTime": "2025-08-21T17:49:03.000Z",
+            "userDateTime": "08/21/2025 17:49:03",
+            "groupId": "4",
+            "category": ""
+          }
+        },
+        {
+          "attr": {
+            "id": "4:ORC_1802060010JDE",
+            "name": "JDE_ORCH_03B_Customers_Over_Credit_Limit",
+            "omwObjectName": "ORC_1802060010JDE",
+            "group": "Shared",
+            "description": "Retrieves the # of rcds in the Credit & Cash Mgmt Table (F03B15) that meet the criteria of Over Credit Limit and the Credit Manager matches the subscription to the notification.",
+            "user": "[REDACTED]",
+            "dup": false,
+            "udoList": [],
+            "prodCode": "03B",
+            "dateTime": "2025-08-21T17:49:07.000Z",
+            "userDateTime": "08/21/2025 17:49:07",
+            "groupId": "4",
+            "category": ""
+          }
+        }
+      ]
+    }
+  ]
+}

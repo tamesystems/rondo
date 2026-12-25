@@ -1,0 +1,55 @@
+{
+  "page": "orchestrator",
+  "orchestration": "studio-save-orch-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-25T23:20:15.502Z",
+  "environment": "JPS920",
+  "response": {
+    "managerTitle": "Orchestration Manager",
+    "messages": {
+      "primary": "You have requested to publish this Orchestration. Do you want to continue?",
+      "secondary": "(Click the checkbox to include comments about your Orchestration.)"
+    },
+    "activeObject": {
+      "name": "ZZ_RONDO_FIXTURE_1798240815018",
+      "description": "Ephemeral capture probe",
+      "omwObjectName": "ORC_2612250007CUST",
+      "user": "[REDACTED]",
+      "subType": " ",
+      "prodCode": "55",
+      "tokenProjectName": "JDE",
+      "metaData": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Orchestration>\n  <studioVersion>9.2.26.2</studioVersion>\n  <name>ZZ_RONDO_FIXTURE_1798240815018</name>\n  <shortDesc>Ephemeral capture probe</shortDesc>\n  <version>v3</version>\n  <productCode>55</productCode>\n  <locale>en</locale>\n  <updateTime>1798240815235</updateTime>\n  <message></message>\n  <warningMessage></warningMessage>\n  <errorMessage></errorMessage>\n  <includeMessage>false</includeMessage>\n  <includeWarningMessage>false</includeWarningMessage>\n  <includeErrorMessage>false</includeErrorMessage>\n  <includeStatus>false</includeStatus>\n  <includeTimestamp>false</includeTimestamp>\n  <includeExecutionTime>false</includeExecutionTime>\n  <inputFormat>JDE Standard</inputFormat>\n  <stateful>false</stateful>\n  <statefulVersion>0</statefulVersion>\n  <publicStatefulVersion>0</publicStatefulVersion>\n  <requireStepId>false</requireStepId>\n  <monitorOnStart>false</monitorOnStart>\n  <monitorAllEnvironments>false</monitorAllEnvironments>\n  <monitorAllUsers>false</monitorAllUsers>\n  <nullDateAsString>true</nullDateAsString>\n  <isPrivate>false</isPrivate>\n  <inputTypes>\n    <inputTypes type=\"String\" required=\"false\" useBlankDefault=\"false\">\n      <name>ItemNumber</name>\n      <displayName>ItemNumber</displayName>\n    </inputTypes>\n  </inputTypes>\n  <variableTypes/>\n  <orchestrationSteps/>\n</Orchestration>\n",
+      "saveas": true,
+      "save": true,
+      "reserve": false,
+      "requestpublish": true,
+      "delete": true,
+      "notes": false
+    },
+    "type": "udos",
+    "error": null,
+    "udoObjects": [
+      {
+        "group": "Personal",
+        "items": [
+          {
+            "name": "(Create)",
+            "description": "",
+            "omwObjectName": null,
+            "user": "[REDACTED]",
+            "prodCode": "55"
+          },
+          {
+            "name": "ZZ_RONDO_FIXTURE_1798240815018",
+            "description": "Ephemeral capture probe",
+            "omwObjectName": "ORC_2612250007CUST",
+            "user": "[REDACTED]",
+            "prodCode": "55"
+          }
+        ]
+      }
+    ]
+  }
+}

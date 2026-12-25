@@ -20,6 +20,7 @@ export type StudioDurableIntentKind =
   | 'studioDebugStep'
   | 'studioWorkflowAction'
   | 'studioLifecycleWrite'
+  | 'studioGitPullRequest'
 
 export interface StudioScopeKeyInput {
   readonly kind: StudioDurableIntentKind

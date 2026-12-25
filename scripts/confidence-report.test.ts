@@ -437,7 +437,7 @@ describe('confidence report (R8-P5)', () => {
     expect(reportA.provenance.assumptions.length).toBe(reportA.provenance.assumed)
 
     expect(reportA.jdeDrift.status).toBe('passed')
-    expect(reportA.jdeDrift.checked).toBe(21)
+    expect(reportA.jdeDrift.checked).toBe(35)
 
     expect(reportA.liveLanes).toHaveLength(3)
     expect(reportA.liveLanes.every((lane) => lane.status === 'not-run-in-hermetic-lane')).toBe(true)

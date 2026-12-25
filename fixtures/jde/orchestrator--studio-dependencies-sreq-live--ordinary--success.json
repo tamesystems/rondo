@@ -1,0 +1,23 @@
+{
+  "page": "orchestrator",
+  "orchestration": "studio-dependencies-sreq-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-25T23:21:32.814Z",
+  "environment": "JPS920",
+  "response": {
+    "dependencies": [
+      {
+        "type": "Orchestration",
+        "name": "Automated Package Build",
+        "description": "Automate the Package Build Process",
+        "omwObjectName": "ORC_2104140001JDE",
+        "typeCode": "ORCH",
+        "subType": null,
+        "subTypeLongValue": null,
+        "group": 0
+      }
+    ]
+  }
+}

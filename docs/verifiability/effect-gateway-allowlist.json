@@ -2,32 +2,18 @@
   "version": 1,
   "entries": [
     {
-      "file": "apps/studio/app/stacks/PromotionWizardModal.tsx",
-      "symbol": "openGitPullRequest",
-      "locator": "runOpenGitPullRequest",
-      "r9": "new",
-      "reason": "Promotion wizard creates Git branches, commits, and pull requests directly without a durable claim or uncertain-work gate."
-    },
-    {
       "file": "packages/jde-ais/src/reconcile.ts",
       "symbol": "invoke",
       "locator": "runQuerySource",
       "r9": "new",
-      "reason": "Recovery-grid reconciler accepts a raw OrchestrationClient and invokes it directly without read-only mode or a durable claim/settlement gateway."
+      "reason": "Lower-layer @tamesystems/jde-ais recovery-grid verifier calls options.client.invoke with mode: 'read' (below durable-effects)."
     },
     {
       "file": "packages/jde-ais/src/typed-sender.ts",
       "symbol": "invoke",
       "locator": "send",
       "r9": "new",
-      "reason": "Typed sender dispatches arbitrary JdeOperation effects through raw client.invoke with no durable claim or acknowledgement settlement."
-    },
-    {
-      "file": "packages/rondo-orchestrator/src/test-suites.ts",
-      "symbol": "invoke",
-      "locator": "executeLiveOrchestration",
-      "r9": "new",
-      "reason": "Live Orchestrator test execution calls client.invoke directly without the durable claim/settlement gateway."
+      "reason": "Lower-layer @tamesystems/jde-ais public typed sender primitive wrapping OrchestrationClient.invoke for standalone SDK callers."
     }
   ]
 }
