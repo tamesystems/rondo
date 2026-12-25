@@ -632,11 +632,24 @@ const nodeBadgeStacked = css({
   display: 'flex',
 })
 
-const affectedSwatch = css({ flexShrink: 0, width: '14px', height: '14px', borderRadius: '4px' })
+// A flat bar reads as a map key. A square the size of the text reads as an empty checkbox.
+const affectedSwatch = css({
+  flexShrink: 0,
+  boxSizing: 'border-box',
+  width: '20px',
+  height: '6px',
+  borderRadius: '3px',
+})
+
+// Dark mode's action colour is the hero button's Bright Teal. There the question keeps only a teal
+// edge on a teal tint, so the button stays the one filled call to action. Print reverts to light.
+const SCREEN = '@media screen'
+const DARK = '[data-theme="dark"] &'
 
 const question = css({
   boxSizing: 'border-box',
-  padding: '14px 20px',
+  padding: '13px 19px',
+  border: `1px solid ${color.action}`,
   borderRadius: density.radiusCard,
   background: color.action,
   color: color.actionText,
@@ -644,7 +657,8 @@ const question = css({
   fontWeight: 600,
   lineHeight: 1.25,
   boxShadow: elevation.lg,
-  [PHONE]: { padding: '12px 16px', fontSize: tokens['font.size.body.lg'] },
+  [PHONE]: { padding: '11px 15px', fontSize: tokens['font.size.body.lg'] },
+  [SCREEN]: { [DARK]: { background: color.brandTint, color: color.text } },
   [FORCED_COLORS]: { border: '2px solid Highlight' },
 })
 
@@ -661,6 +675,9 @@ const questionPinned = css({
     width: '14px',
     height: '14px',
     background: 'inherit',
+    // The pointer's two outer sides carry the question's edge on to its tip.
+    borderLeft: 'inherit',
+    borderBottom: 'inherit',
     transform: 'translateY(-50%) rotate(45deg)',
   },
 })

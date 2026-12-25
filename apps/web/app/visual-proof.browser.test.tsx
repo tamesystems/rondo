@@ -179,6 +179,66 @@ function tealShare(image: HTMLImageElement): number {
   return teal / (data.length / 4)
 }
 
+/** The mean and the lightest of the red, green and blue values in a loaded picture's last row. */
+function bottomRow(image: HTMLImageElement): { readonly mean: number; readonly lightest: number } {
+  const canvas = document.createElement('canvas')
+  canvas.width = image.naturalWidth
+  canvas.height = 1
+  const context = canvas.getContext('2d')
+  if (context === null) {
+    throw new Error('the browser must offer a 2D canvas')
+  }
+  context.drawImage(image, 0, image.naturalHeight - 1, image.naturalWidth, 1, 0, 0, canvas.width, 1)
+  const { data } = context.getImageData(0, 0, canvas.width, 1)
+  let sum = 0
+  let lightest = 255
+  for (let index = 0; index < data.length; index += 4) {
+    const red = data[index] ?? 0
+    const green = data[index + 1] ?? 0
+    const blue = data[index + 2] ?? 0
+    sum += red + green + blue
+    lightest = Math.min(lightest, red, green, blue)
+  }
+  return { mean: sum / ((data.length / 4) * 3), lightest }
+}
+
+/** The fact tiles each "Build apps" device lists, device by device. */
+function deviceFacts(host: HTMLElement): HTMLElement[][] {
+  const section = [...host.querySelectorAll<HTMLElement>('section')].find((el) =>
+    el.textContent.includes('One build. Every screen.'),
+  )
+  if (section === undefined) {
+    throw new Error('the homepage must hold the Build apps section')
+  }
+  return [...section.querySelectorAll('figure')].map((figure) => [
+    ...must<HTMLElement>(figure, 'ul').querySelectorAll<HTMLElement>(':scope > li'),
+  ])
+}
+
+/** Checks that the fact lists in `columns` keep step: tile for tile, the same top and bottom. */
+function expectSameRows(label: string, columns: readonly (readonly HTMLElement[])[]): void {
+  const edges = columns.map((tiles) =>
+    tiles.map((tile) => {
+      const rect = tile.getBoundingClientRect()
+      return [Math.round(rect.top), Math.round(rect.bottom)]
+    }),
+  )
+  expect(edges[0], label).toHaveLength(4)
+  for (const column of edges) {
+    expect(column, label).toEqual(edges[0])
+  }
+}
+
+/** How many tiles sit on each row of a fact list, top to bottom. */
+function rowCounts(tiles: readonly HTMLElement[]): number[] {
+  const rows = new Map<number, number>()
+  for (const tile of tiles) {
+    const top = Math.round(tile.getBoundingClientRect().top)
+    rows.set(top, (rows.get(top) ?? 0) + 1)
+  }
+  return [...rows.entries()].sort(([a], [b]) => a - b).map(([, count]) => count)
+}
+
 describe('public site layout', () => {
   afterEach(() => {
     document.body.innerHTML = ''
@@ -1054,6 +1114,220 @@ describe('public site layout', () => {
     expect([dark.naturalWidth, dark.naturalHeight]).toEqual(lightSize)
     // The question and the selection ring are Bright Teal, as the live dark map draws them.
     expect(tealShare(dark)).toBeGreaterThan(0.01)
+    root.dispose()
+  })
+
+  it('ends both docs maps on the picture itself, with no white hairline under the dark one', async () => {
+    await page.viewport(1440, 900)
+    const { host, root } = mount(<RondoWebApp initialHref="/docs" />)
+    const loaded = async (name: RegExp): Promise<HTMLImageElement> => {
+      await vi.waitFor(
+        () => {
+          const image = host.querySelector<HTMLImageElement>('article img')
+          expect(image?.currentSrc).toMatch(name)
+          expect(image?.complete).toBe(true)
+          expect(image?.naturalWidth).toBeGreaterThan(0)
+        },
+        { timeout: 5_000 },
+      )
+      return must<HTMLImageElement>(host, 'article img')
+    }
+    const light = await loaded(/impact-map(?!-dark)/)
+    expect(light.naturalWidth).toBeGreaterThanOrEqual(1200)
+    // The last row still shows the frame's edges and the canvas dots, so it is never all white.
+    expect(bottomRow(light).lightest).toBeLessThan(250)
+
+    must<HTMLButtonElement>(host, 'header button[aria-pressed]').click()
+    root.flush()
+    const dark = await loaded(/impact-map-dark/)
+    expect(dark.naturalWidth).toBeGreaterThanOrEqual(1200)
+    expect(dark.naturalHeight % 2).toBe(0)
+    expect(bottomRow(dark).mean).toBeLessThanOrEqual(180)
+    // The picture's last row is as dark as its first: both are the dark map, edge to edge.
+    expect(cornerBrightness(dark)).toBeLessThan(240)
+    root.dispose()
+  })
+
+  it('tints the dark impact question, leaving the hero button the only Bright Teal fill above the fold', async () => {
+    await page.viewport(1440, 900)
+    document.body.style.margin = '0'
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const { stage, stacked } = heroMap(host)
+    const question = withText(stage, 'div', QUESTION)
+    // Light mode's action colour is not the hero button's teal, so there the question stays filled.
+    expect(getComputedStyle(question).backgroundColor).toBe(resolved(stage, color.action))
+
+    must<HTMLButtonElement>(host, 'header button[aria-pressed]').click()
+    root.flush()
+    expect(must(host, '[data-theme]').getAttribute('data-theme')).toBe('dark')
+    const teal = resolved(stage, color.action)
+    expect(teal).toBe('rgb(56, 163, 199)')
+    const heroCta = must<HTMLButtonElement>(must(host, 'section'), 'button')
+    expect(heroCta.textContent.trim()).toBe('Open the sample Orchestration')
+    await vi.waitFor(() => expect(getComputedStyle(heroCta).backgroundColor).toBe(teal))
+
+    const tint = resolved(stage, color.brandTint)
+    for (const callout of [question, withText(stacked, 'div', QUESTION)]) {
+      const style = getComputedStyle(callout)
+      expect(style.backgroundColor).toBe(tint)
+      expect(style.backgroundColor).not.toBe(teal)
+      for (const edge of ['Top', 'Right', 'Bottom', 'Left'] as const) {
+        expect(style[`border${edge}Width`], edge).toBe('1px')
+        expect(style[`border${edge}Style`], edge).toBe('solid')
+        expect(style[`border${edge}Color`], edge).toBe(teal)
+      }
+      expect(style.color).toBe(resolved(stage, color.text))
+      expect(contrast(style.color, style.backgroundColor)).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(teal, style.backgroundColor)).toBeGreaterThanOrEqual(3)
+    }
+    // The pointer toward the rule is cut from the same tint and carries the same edge.
+    const pointer = getComputedStyle(question, '::before')
+    expect(pointer.backgroundColor).toBe(tint)
+    expect(pointer.borderLeftColor).toBe(teal)
+    expect(pointer.borderBottomColor).toBe(teal)
+    expect(pointer.borderLeftWidth).toBe('1px')
+    expect(pointer.borderTopWidth).toBe('0px')
+
+    // The header button eases out of its fill, so wait for the first screen to settle.
+    const filled = (): HTMLElement[] =>
+      [...host.querySelectorAll<HTMLElement>('*')].filter(
+        (el) =>
+          isShown(el) &&
+          el.getBoundingClientRect().top < 900 &&
+          getComputedStyle(el).backgroundColor === teal,
+      )
+    await vi.waitFor(() => expect(filled()).toEqual([heroCta]))
+    root.dispose()
+  })
+
+  it('draws the Affected key as a flat amber bar, never a checkbox square, in light, dark and forced colours', async () => {
+    await page.viewport(1440, 900)
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const { picture } = heroMap(host)
+    const key = withText(picture, 'span', 'Affected by this change')
+    const bar = must<HTMLElement>(key, 'span')
+    const flatBar = (mode: string): CSSStyleDeclaration => {
+      const rect = bar.getBoundingClientRect()
+      expect(rect.width, mode).toBeGreaterThanOrEqual(16)
+      expect(rect.height, mode).toBeLessThanOrEqual(6)
+      expect(rect.height, mode).toBeGreaterThanOrEqual(4)
+      expect(rect.width, mode).toBeGreaterThanOrEqual(rect.height * 3)
+      // The bar sits on the middle of its label's line.
+      const words = contentBox(key)
+      expect(
+        Math.abs(rect.top + rect.height / 2 - (words.top + words.height / 2)),
+        mode,
+      ).toBeLessThanOrEqual(2)
+      const style = getComputedStyle(bar)
+      expect(style.borderTopStyle, mode).toBe('solid')
+      expect(parseFloat(style.borderTopWidth), mode).toBeGreaterThanOrEqual(1)
+      return style
+    }
+    const amber = (mode: string): string => {
+      const style = flatBar(mode)
+      expect(style.borderTopColor, mode).toBe(resolved(picture, color.warning))
+      expect(style.backgroundColor, mode).toBe(resolved(picture, color.warningTint))
+      return style.borderTopColor
+    }
+    const lightAmber = amber('light')
+    must<HTMLButtonElement>(host, 'header button[aria-pressed]').click()
+    root.flush()
+    expect(must(host, '[data-theme]').getAttribute('data-theme')).toBe('dark')
+    expect(amber('dark')).not.toBe(lightAmber)
+
+    const session = cdp()
+    await session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'forced-colors', value: 'active' }],
+    })
+    try {
+      expect(matchMedia('(forced-colors: active)').matches).toBe(true)
+      const forced = flatBar('forced colours')
+      // With its tint gone the bar is still an edge the theme guarantees against the window.
+      expect(forced.borderTopColor).not.toBe(resolved(picture, 'Canvas'))
+      root.dispose()
+    } finally {
+      await session.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'forced-colors', value: 'none' }],
+      })
+    }
+  })
+
+  it('balances the hero value at 1000px so "base code." never dangles, and keeps one line at 1440px', async () => {
+    document.body.style.margin = '0'
+    await page.viewport(1000, 760)
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const value = must<HTMLElement>(must(host, 'section'), 'p')
+    expect(value.textContent).toMatch(/no custom base code\.$/)
+    expect(['balance', 'pretty']).toContain(
+      getComputedStyle(value).getPropertyValue('text-wrap-style'),
+    )
+    const lines = renderedLines(value)
+    expect(lines).toHaveLength(2)
+    expect(lines.join(' ')).toBe(value.textContent)
+    const [first = '', last = ''] = lines
+    expect(last.split(' ').length, last).toBeGreaterThanOrEqual(4)
+    // Balanced: the second line is no stub beside the first.
+    expect(last.length / first.length).toBeGreaterThan(0.6)
+
+    await page.viewport(1440, 900)
+    expect(renderedLines(value)).toEqual([value.textContent])
+    root.dispose()
+  })
+
+  it('lines the three Build apps fact lists up row for row, with no void under the first', async () => {
+    document.body.style.margin = '0'
+    await page.viewport(1440, 900)
+    const { host, root } = mount(<RondoWebApp initialHref="/" />)
+    const lists = deviceFacts(host)
+    expect(lists.map((tiles) => tiles.map((tile) => must(tile, 'strong').textContent))).toEqual([
+      ['Clean Excel exports', 'Live UDC labels', '1-click actions', 'Inline UBE PDFs'],
+      [
+        '4-inch scanners, offline SQLite',
+        'Zebra ZPL over port 9100',
+        'F00165 Media Object photos',
+        'F4111 stays clean',
+      ],
+      [
+        'Local Gateway SQLite',
+        'OPC-UA tag-quality gates',
+        'Gateway station locks',
+        'Post-commit PLC handshake',
+      ],
+    ])
+    const [desktop = [], scanner = [], hmi = []] = lists
+    const right = (el: Element): number => el.getBoundingClientRect().right
+    // Side by side, each device stacks four facts and every fact shares a row with its neighbours.
+    for (const tiles of lists) {
+      expect(rowCounts(tiles)).toEqual([1, 1, 1, 1])
+    }
+    expectSameRows('1440px', [desktop, scanner, hmi])
+    // The EnterpriseOne list ends where the other two end: nothing is left blank under it.
+    const ends = [...host.querySelectorAll('figure > ul')].map((el) =>
+      Math.round(el.getBoundingClientRect().bottom),
+    )
+    expect(ends).toHaveLength(3)
+    expect(new Set(ends).size).toBe(1)
+
+    // At 1000px EnterpriseOne takes a whole row, and its four facts fill two full rows of two.
+    await page.viewport(1000, 760)
+    const list = must<HTMLElement>(host, 'figure:first-child > ul')
+    expect(desktop.every((tile) => tile.parentElement === list)).toBe(true)
+    expect(rowCounts(desktop)).toEqual([2, 2])
+    expect(desktop.filter((tile) => Math.abs(right(tile) - right(list)) <= 1)).toHaveLength(2)
+    expect(rowCounts(scanner)).toEqual([1, 1, 1, 1])
+    expect(rowCounts(hmi)).toEqual([1, 1, 1, 1])
+    expectSameRows('1000px', [scanner, hmi])
+    // A narrow tablet wraps the longer details, and the two lists still keep step.
+    await page.viewport(760, 900)
+    expect(rowCounts(desktop)).toEqual([2, 2])
+    expectSameRows('760px', [scanner, hmi])
+
+    // A phone stacks everything in one column.
+    await page.viewport(390, 844)
+    for (const tiles of lists) {
+      expect(rowCounts(tiles)).toEqual([1, 1, 1, 1])
+    }
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390)
     root.dispose()
   })
 

@@ -159,9 +159,9 @@ function renderHeading(job: string, statement: string, support: string): RemixNo
   )
 }
 
-function renderProof(facts: readonly Fact[]): RemixNode {
+function renderProof(facts: readonly Fact[], list = proofGrid): RemixNode {
   return (
-    <ul mix={proofGrid}>
+    <ul mix={list}>
       {facts.map((fact) => (
         <li key={fact.title} mix={proofItem}>
           <strong mix={captionTitle}>{fact.title}</strong>
@@ -184,7 +184,7 @@ function renderDevice(
       <figcaption mix={caption}>
         <strong mix={captionTitle}>{title}</strong> {detail}
       </figcaption>
-      {renderProof(proof)}
+      {renderProof(proof, deviceFacts)}
     </figure>
   )
 }
@@ -325,6 +325,8 @@ export function HomePage(handle: Handle<HomePageProps>) {
 
 const PHONE = '@media (max-width: 720px)'
 const STACK = '@media (max-width: 1040px)'
+const BESIDE = '@media (min-width: 721px)'
+const TABLET = '@media (min-width: 721px) and (max-width: 1040px)'
 
 const page = css({ background: color.surface })
 
@@ -364,6 +366,7 @@ const heroValue = css({
   margin: 0,
   fontSize: tokens['font.size.body.xl'],
   lineHeight: 1.45,
+  textWrap: 'balance',
   color: color.textSecondary,
   [PHONE]: { fontSize: tokens['font.size.body.lg'] },
 })
@@ -433,7 +436,16 @@ const devices = css({
   [PHONE]: { gridTemplateColumns: 'minmax(0, 1fr)', gap: '40px' },
 })
 
-const device = css({ margin: 0, display: 'grid', gap: '16px', alignContent: 'start' })
+// Devices that sit beside one another share a picture row, a caption row and four fact rows, so
+// their facts line up and their lists end together. At tablet width the first device has a row to itself.
+const device = css({
+  margin: 0,
+  display: 'grid',
+  gap: '16px',
+  alignContent: 'start',
+  [BESIDE]: { gridRow: 'span 6', gridTemplateRows: 'subgrid' },
+  [TABLET]: { '&:first-child': { gridRow: 'auto', gridTemplateRows: 'none' } },
+})
 
 const caption = css({
   fontSize: tokens['font.size.body.lg'],
@@ -450,13 +462,31 @@ const captionTitle = css({
 
 const proofColumn = css({ display: 'grid', gap: '28px' })
 
-const proofGrid = css({
+const proofList = {
   listStyle: 'none',
   margin: 0,
   padding: 0,
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
   gap: '20px 32px',
+} as const
+
+const proofGrid = css({
+  ...proofList,
+  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+})
+
+// One fact a row on the device's shared rows. Across a whole tablet row, two full rows of two.
+const deviceFacts = css({
+  ...proofList,
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  [BESIDE]: { gridRow: 'span 4', gridTemplateRows: 'subgrid' },
+  [TABLET]: {
+    'figure:first-child > &': {
+      gridRow: 'auto',
+      gridTemplateRows: 'none',
+      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+    },
+  },
 })
 
 const proofItem = css({
