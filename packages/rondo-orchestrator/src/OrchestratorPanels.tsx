@@ -1148,7 +1148,7 @@ function renderShell(props: InspectorShellProps, kind: InspectorKind, parts: She
   const matchCount = visible.reduce((n, s) => n + s.matches, parts.kept.length)
   return (
     <div mix={inspectorShell}>
-      <div mix={inspectorStickyTop}>
+      <div data-inspector-sticky="" mix={inspectorStickyTop}>
         {parts.header}
         {props.filterField}
         {renderFilterStatus({ query, matchCount, onClear: props.onClearFilter })}

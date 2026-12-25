@@ -593,12 +593,7 @@ function renderPublishAndSaveAsCards(options: {
             </Button>
           </div>
         </Field>
-        {publish.reason ? (
-          <div mix={mutedText}>
-            {publish.reason}
-            {publish.reason.includes('publish authority') ? PUBLISH_GRANT_HINT : null}
-          </div>
-        ) : null}
+        {renderPublishBlocker(publish.reason)}
       </div>
 
       <div mix={cardBox}>
@@ -656,6 +651,14 @@ function renderPublishAndSaveAsCards(options: {
 }
 
 const PUBLISH_GRANT_HINT = ' The grant is a UDO security record in F00950W.'
+
+/** Why publication is blocked. Missing UDO authority is a banner that names where the grant lives. */
+function renderPublishBlocker(reason: string | undefined): RemixNode {
+  if (!reason?.includes('publish authority')) {
+    return reason ? <div mix={mutedText}>{reason}</div> : null
+  }
+  return <Banner tone="warning" headline={`${reason}${PUBLISH_GRANT_HINT}`} />
+}
 
 const actionLabels = (env: string): Record<gateway.StudioLifecycleAction, string> => ({
   reserve: 'Reserve',

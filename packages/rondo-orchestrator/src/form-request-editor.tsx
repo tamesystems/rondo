@@ -93,7 +93,7 @@ function renderNotices(ctx: Ctx, fk: S, retry: () => void): readonly RN[] {
 
 function renderMaster(ctx: Ctx): RN {
   const { p, v, sel, emit, set } = ctx
-  const [raw, canEdit] = [p.rawSnapshot, !p.readOnly && !v.isFlat]
+  const [raw, canEdit, one] = [p.rawSnapshot, !p.readOnly && !v.isFlat, v.forms.length <= 1]
   const addStep = (pos: N) => (set('sel', pos), emit(M.patchInsertFormStep(raw, undefined, pos)))
   const moveStep = (from: N, to: N) => {
     if (to < 0 || to >= v.forms.length || from === to) {
@@ -132,7 +132,7 @@ function renderMaster(ctx: Ctx): RN {
       : st.formName
     const formLabel = [st.application, formName].filter(Boolean).join(' · ')
     const title = st.formTitle.trim() || formLabel || st.appOID || 'Choose a form'
-    const info = box(col0Css, spn(title, nameCss), meta)
+    const info = box(one ? fxCss : col0Css, spn(title, nameCss), meta)
     const body = box(stepBodyCss, spn(String(i + 1), posCss), info)
     const togP = { variant: 'bare' as const, fullWidth: true, pressed: selected }
     const tog = (
@@ -144,7 +144,11 @@ function renderMaster(ctx: Ctx): RN {
       <div
         key={`step-${st.rawIndex}-${i}`}
         data-form-step-index={i}
-        mix={[rowCss, ...(selected ? [selRowCss] : []), on('keydown', (ev) => onKey(ev))]}
+        mix={[
+          one ? stripRowCss : rowCss,
+          ...(selected ? [selRowCss] : []),
+          on('keydown', (ev) => onKey(ev)),
+        ]}
       >
         {box(mainCss, tog)}
         {acts}
@@ -157,7 +161,7 @@ function renderMaster(ctx: Ctx): RN {
   const list = rows.length ? box(col0Css, ...rows) : <p mix={subCss}>{EMPTY_FORMS}</p>
   const addB = btn('secondary', 'Add form', () => addStep(v.forms.length ? sel + 1 : 0))
   const kids = [hdr, list, canEdit ? <div>{addB}</div> : null]
-  return <div {...{ 'data-form-request-master': '', mix: col8Css }}>{kids}</div>
+  return <div {...{ 'data-form-request-master': '', mix: one ? stripCss : col8Css }}>{kids}</div>
 }
 
 function emptyCtrls(fk: S, q: S, st: SStatus, total: N, onClear: () => void): RN {
@@ -286,7 +290,9 @@ export function FormRequestEditor(handle: Handle<FormRequestEditorProps>) {
       asideLabel: 'Form controls',
     }
     const aside = renderControlsPane(ctx, st, fk)
-    const work = P.renderEditorMasterDetail({ ...panes, master: renderMaster(ctx), detail, aside })
+    const masterAbove = v.forms.length <= 1
+    const split = { ...panes, master: renderMaster(ctx), detail, aside, masterAbove }
+    const work = P.renderEditorMasterDetail(split)
     const moreBase = D.renderFormRequestMoreOptions(baseP)
     const rec =
       !ro && p.recorderDoc && p.onApplyRecorded ? (
@@ -324,5 +330,9 @@ const nameCss = css({ ...tr, fontSize: T.sm, color: C.text })
 const monoCss = css({ ...tr, fontFamily: font.mono, fontSize: T.xxs, color: C.textSecondary })
 const acts = { display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 } as const
 const actsCss = css({ ...acts, '& button': { minWidth: '28px', minHeight: '28px' } })
+// One form or none: its row sits beside the title on one line, with no rule of its own.
+const strip = { ...fx, flexWrap: 'wrap', gap: '4px 16px', minWidth: 0 } as const
+const stripCss = css({ ...strip, '& > :nth-child(2)': { flex: '1 1 240px' } })
+const stripRowCss = css({ ...rowB, padding: '4px', borderRadius: '6px' })
 const errB = { margin: 0, padding: '8px', background: C.surfaceSubtle, fontFamily: font.mono }
 const errCss = css({ ...errB, fontSize: T.xs, color: C.text, whiteSpace: 'pre-wrap' })

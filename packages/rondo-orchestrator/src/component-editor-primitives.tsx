@@ -68,6 +68,8 @@ export interface EditorMasterDetailProps {
   readonly detailLabel?: string | undefined
   readonly aside?: RemixNode | undefined
   readonly asideLabel?: string | undefined
+  /** The master is a strip across the top: a list of one needs no column of its own. */
+  readonly masterAbove?: boolean | undefined
 }
 export type EditorReadOnlyBannerProps = {
   readonly editable: boolean
@@ -153,10 +155,11 @@ export function renderModeSwitchConfirmModal(p: ModeSwitchConfirmModalProps): Re
 /** Band 4 master/detail split with 1px divider, stacking under 720px and optional 300px 3rd pane. */
 export function renderEditorMasterDetail(p: EditorMasterDetailProps): RemixNode {
   const hasAside = vis(p.aside)
+  const split = hasAside ? splitThreeCss : splitCss
   return (
-    <div data-editor-master-detail="" mix={hasAside ? splitThreeCss : splitCss}>
-      {pane(p.master, masterCss, p.masterLabel)}
-      {pane(p.detail, detailCss, p.detailLabel)}
+    <div data-editor-master-detail="" mix={p.masterAbove ? aboveCss : split}>
+      {pane(p.master, p.masterAbove ? aboveMasterCss : masterCss, p.masterLabel)}
+      {pane(p.detail, p.masterAbove ? bandCss : detailCss, p.detailLabel)}
       {hasAside ? pane(p.aside, asideCss, p.asideLabel) : null}
     </div>
   )
@@ -214,5 +217,17 @@ const detailCss = css({
   minWidth: 0,
   ...divStart,
   [q720]: { borderInlineStart: 'none', borderTop: div, paddingInlineStart: 0, paddingTop: '16px' },
+})
+const aboveCss = css({
+  ...col,
+  alignItems: 'start',
+  rowGap: '16px',
+  [q1100]: { gridTemplateColumns: 'minmax(0, 1fr) 300px', columnGap: '16px' },
+})
+const aboveMasterCss = css({
+  gridColumn: '1 / -1',
+  minWidth: 0,
+  paddingBottom: '8px',
+  borderBottom: div,
 })
 const asideCss = css({ display: 'none', minWidth: 0, [q1100]: { display: 'block', ...divStart } })

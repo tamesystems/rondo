@@ -1647,11 +1647,18 @@ const monoSub = css({
   color: color.textSecondary,
 })
 const stmtActions = css({ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 })
+// WCAG 2.2 target size: every row action is at least 28px each way, behind a border that shows 3:1.
+const rowTarget = {
+  boxSizing: 'border-box',
+  minWidth: '28px',
+  minHeight: '28px',
+  border: `1px solid ${color.borderStrong}`,
+} as const
 const miniIconBtn = css({
   appearance: 'none',
   padding: '2px 6px',
   borderRadius: '4px',
-  border: `1px solid ${color.border}`,
+  ...rowTarget,
   background: color.surface,
   color: color.textSecondary,
   fontSize: typeScale.xxs,
@@ -1663,7 +1670,7 @@ const miniRemoveBtn = css({
   appearance: 'none',
   padding: '2px 6px',
   borderRadius: '4px',
-  border: `1px solid ${color.border}`,
+  ...rowTarget,
   background: color.surface,
   color: color.danger,
   fontSize: typeScale.xxs,

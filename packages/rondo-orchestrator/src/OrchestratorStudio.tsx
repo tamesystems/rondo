@@ -273,6 +273,7 @@ import {
   type WorkbenchDoc,
   type WorkbenchEditRejection,
 } from './workbench-doc.ts'
+import { readWorkflowEditorModel } from './workflow-editor-model.ts'
 
 export interface OrchestratorStudioProps {
   readonly writePolicy?: StudioWritePolicy | undefined
@@ -1804,6 +1805,22 @@ function openStepReferencedUdo(
   )
 }
 
+/** The JD Edwards objects a document touches. A workflow changes its own process, which no table or form names. */
+function documentFootprint(
+  doc: WorkbenchDoc,
+  dependencies: readonly UdoDependencyRef[],
+  deployment: Parameters<typeof extractJdeFootprint>[2],
+): readonly JdeObjectTouchpoint[] {
+  const envelope = toLifecycleEnvelope(doc)
+  const footprint = extractJdeFootprint(envelope, dependencies, deployment)
+  const process =
+    doc.family === 'workflow' ? readWorkflowEditorModel(envelope.rawSnapshot).processName : ''
+  const own = { kind: 'workflow', access: 'write', evidence: 'observed' } as const
+  return process.trim() === ''
+    ? footprint
+    : [{ ...own, objectId: process.trim(), sources: [envelope.name] }, ...footprint]
+}
+
 function describeTouchpoint({ kind, objectId }: JdeObjectTouchpoint): string {
   return kind === 'bsfn'
     ? `Business function ${objectId} is`
@@ -2728,7 +2745,7 @@ function renderFlowOrComponentTab(options: {
   const dbgSnap = presentedDebugSnapshot(st, dbg, runPresentation.debugCurrent)
   prefetchOrchestrationStepInputs(client, draft, st.stepInputsCache, st.isAlive, onRender)
   return (
-    <div mix={centerStack}>
+    <div mix={flowStack}>
       {notices?.above}
       {summaryDrawer}
       {runPresentation.traceOutOfDate ? (
@@ -2860,11 +2877,7 @@ function renderImpactStudioTab(options: {
   const depAnalysis = analyzeDependencyGraph(id.omwObjectName, id.name, effectiveDeps)
   const allStacks = props.stacks ?? []
   const usages = orchDraft ? traceOrchestrationImpact(orchDraft, allStacks) : []
-  const footprint = extractJdeFootprint(
-    orchDraft ?? toLifecycleEnvelope(doc),
-    effectiveDeps,
-    snapshot,
-  )
+  const footprint = documentFootprint(doc, effectiveDeps, snapshot)
   const usedStackIds = new Set(usages.map((u) => u.stackId))
   const fullStackReports = orchDraft
     ? allStacks
@@ -3416,11 +3429,7 @@ function buildTabLabels(
   const usagesCount = orchDraft ? traceOrchestrationImpact(orchDraft, stacks).length : 0
   const diffsCount = diffWorkbenchDocEntries(doc).length
   const lintCount = orchDraft ? lintOrchestrationDocument(orchDraft, effectiveDeps).length : 0
-  const impactTotal = extractJdeFootprint(
-    orchDraft ?? toLifecycleEnvelope(doc),
-    effectiveDeps,
-    snapshot,
-  ).length
+  const impactTotal = documentFootprint(doc, effectiveDeps, snapshot).length
   const impactTitle = `${plural(impactTotal, 'JD Edwards object')} used, ${plural(effectiveDeps.length, { one: 'dependency', other: 'dependencies' })}, ${plural(usagesCount, 'Rondo app usage')}`
   const diffBadge = formatDiffTabBadge(diffsCount, lintCount)
   const isComponentDoc = doc.family !== 'orchestration'
@@ -3856,11 +3865,7 @@ function renderFlowContextTools(options: {
   if (isCompactChrome(st.viewportWidth)) {
     return compact
   }
-  const footprint = extractJdeFootprint(
-    orchDraft ?? toLifecycleEnvelope(doc),
-    effectiveDeps,
-    snapshot,
-  )
+  const footprint = documentFootprint(doc, effectiveDeps, snapshot)
   return renderWideFlowTools({
     st,
     client,
@@ -5595,7 +5600,7 @@ function renderCenterMainPane(options: {
           role="tabpanel"
           id={segmentedPanelId('orch-studio', st.chrome.context.activeTab)}
           aria-labelledby={segmentedTabId('orch-studio', st.chrome.context.activeTab)}
-          mix={st.loadingItem ? [centerStack, paneLoadingDim] : centerStack}
+          mix={st.loadingItem ? [centerTabPanel, paneLoadingDim] : centerTabPanel}
         >
           {renderActiveStudioTab({ st, client, writeClient, doc, props, onRender })}
         </div>
@@ -6385,9 +6390,9 @@ const catalogItemSub = css({
 })
 const mutedSmall = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const centerPane = css({
-  display: 'grid',
+  display: 'flex',
+  flexDirection: 'column',
   gap: '10px',
-  alignContent: 'start',
   padding: '12px 16px',
   background: color.surfaceSubtle,
   overflowY: 'auto',
@@ -6396,6 +6401,10 @@ const centerPane = css({
   minHeight: 0,
 })
 const centerStack = css({ display: 'grid', gap: '10px', minWidth: 0, alignContent: 'start' })
+// The open tab and the Flow tab pass the pane's spare height down to the canvas, their last child.
+const fillColumn = { display: 'flex', flexDirection: 'column', flex: '1 0 auto', minWidth: 0 }
+const centerTabPanel = css(fillColumn)
+const flowStack = css({ ...fillColumn, gap: '10px' })
 const switchingBanner = css({
   display: 'inline-flex',
   alignItems: 'center',

@@ -1338,6 +1338,30 @@ function syncBranchLabelTexts(stage: StageElements, labelTexts: ReadonlyMap<stri
   }
 }
 
+const LANE_LABEL_CLEARANCE = 6
+
+/** Lifts a lane label the floating drag card covers to just above the card, so neither hides the other. */
+function liftLaneLabels(world: HTMLElement, done: AbortSignal): void {
+  const card = done.aborted
+    ? undefined
+    : document.querySelector('[data-drag-floating="true"]')?.getBoundingClientRect()
+  for (const label of world.querySelectorAll<HTMLElement>('[data-lane-label]')) {
+    label.style.translate = ''
+    const box = label.getBoundingClientRect()
+    const floor = card === undefined ? 0 : card.top - LANE_LABEL_CLEARANCE
+    if (
+      card !== undefined &&
+      floor < box.bottom &&
+      card.bottom > box.top &&
+      card.left < box.right &&
+      card.right > box.left
+    ) {
+      const scale = box.height / label.offsetHeight
+      label.style.translate = `0 ${(floor - box.bottom) / scale}px`
+    }
+  }
+}
+
 function formatPoints(points: readonly Point[]): string {
   return points.map((point) => `${point.x},${point.y}`).join(' ')
 }
@@ -1391,6 +1415,8 @@ function createFlowReflow() {
     readonly originScene: FlowScene
     readonly tween: RetargetableTween<FlowScene>
     readonly draggingEl: HTMLElement
+    /** Ends the lane label lift when the drag stops. */
+    readonly lift: AbortController
     readonly orderKey: { value: string }
     readonly lastScene: () => FlowScene
     showing: boolean
@@ -1403,6 +1429,8 @@ function createFlowReflow() {
     current?.stage.world.removeAttribute('data-flow-dragging')
     if (current !== undefined) {
       current.showing = false
+      current.lift.abort()
+      liftLaneLabels(current.stage.world, current.lift.signal)
     }
   }
   const finishWith = (pick: (current: FlowReflowSession) => FlowScene): void => {
@@ -1457,10 +1485,19 @@ function createFlowReflow() {
         originScene,
         tween,
         draggingEl,
+        lift: new AbortController(),
         orderKey,
         lastScene: () => lastScene,
         showing: false,
         restoring: false,
+      }
+    },
+    /** Called once the drag listens for the pointer, so each move is seen after the drag has moved its card. */
+    followDrag() {
+      if (session !== undefined) {
+        const { stage, lift } = session
+        const follow = (): void => liftLaneLabels(stage.world, lift.signal)
+        window.addEventListener('pointermove', follow, { signal: lift.signal })
       }
     },
     show(layout: LayoutResult, tree: FlowTree) {
@@ -2293,6 +2330,7 @@ function createCanvasStepContext(options: {
               endStepDrag(ui, reflow, onRender, 'end')
             },
           })
+          reflow.followDrag()
           ui.dragSession = {
             docKey,
             treeKey: flowTreeStructureKey(tree),
@@ -2958,7 +2996,14 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
   }
 }
 
-const canvasRoot = css({ display: 'grid', gap: '6px', minWidth: 0 })
+// The dotted stage takes whatever height the pane leaves under a short flow.
+const canvasRoot = css({
+  display: 'grid',
+  gridTemplateRows: 'auto minmax(0, 1fr)',
+  flex: '1 0 auto',
+  gap: '6px',
+  minWidth: 0,
+})
 // The toolbar wraps on the width of its own column, which a docked inspector can make narrow.
 const NARROW_CANVAS = '@container (max-width: 559px)'
 const canvasHeaderBox = css({

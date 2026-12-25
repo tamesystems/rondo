@@ -76,7 +76,14 @@ export interface OrchestrationNarrativeSummary {
   readonly blastRadius: string
 }
 
-export type JdeTouchpointKind = 'table' | 'application' | 'view' | 'report' | 'connector' | 'bsfn'
+export type JdeTouchpointKind =
+  | 'table'
+  | 'application'
+  | 'view'
+  | 'report'
+  | 'connector'
+  | 'bsfn'
+  | 'workflow'
 export type JdeTouchpointAccess = 'read' | 'write' | 'external'
 /** `observed` comes from a structured metadata field, `inferred` only from text or a script. */
 export type JdeTouchpointEvidence = 'observed' | 'inferred'

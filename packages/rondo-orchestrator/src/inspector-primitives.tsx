@@ -293,7 +293,12 @@ export function renderReserveBanner(props: ReserveBannerProps): RemixNode {
 }
 
 const markStyle = css({ background: color.brandTintStrong, color: color.text, padding: 0 })
-const sectionWrap = css({ borderTop: `1px solid ${color.border}`, minWidth: 0 })
+const sectionWrap = css({
+  borderTop: `1px solid ${color.border}`,
+  minWidth: 0,
+  // Straight under the inspector's sticky bar, the bar's own rule is the first section's top edge.
+  '[data-inspector-sticky] + * > &:first-child': { borderTop: 'none' },
+})
 export const disclosure = css({
   appearance: 'none',
   border: 'none',

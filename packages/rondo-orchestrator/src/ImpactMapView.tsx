@@ -69,7 +69,13 @@ interface MapLayout {
 }
 
 function objectKind(object: ImpactObjectNode): string {
-  const noun = { table: 'Table', application: 'Form', view: 'View', report: 'Report' } as const
+  const noun = {
+    table: 'Table',
+    application: 'Form',
+    view: 'View',
+    report: 'Report',
+    workflow: 'Workflow process',
+  } as const
   if (object.kind === 'connector') {
     return 'Connector'
   }
