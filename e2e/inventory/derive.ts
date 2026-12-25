@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 
 // Code-derived feature inventory for R8 P2 breadth. Every reader asserts the shape of the
 // source construct it parses and throws when that shape changes, so a refactor can never
@@ -365,7 +365,7 @@ function listTsxFiles(root: string, relativeDir: string): readonly string[] {
   }
   const out: string[] = []
   for (const entry of readdirSync(full).toSorted()) {
-    const relative = join(relativeDir, entry)
+    const relative = `${relativeDir}/${entry}`
     const path = resolve(root, relative)
     if (statSync(path).isDirectory()) {
       out.push(...listTsxFiles(root, relative))

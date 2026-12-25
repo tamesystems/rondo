@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { deriveFeatureInventory, inventorySummary } from '../e2e/inventory/derive.ts'
 
@@ -34,7 +35,10 @@ export function renderInventoryJson(root = resolve(import.meta.dirname, '..')): 
   return `${JSON.stringify(payload, null, 2)}\n`
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
+) {
   const root = resolve(import.meta.dirname, '..')
   const path = resolve(root, 'e2e', 'inventory', 'inventory.json')
   writeFileSync(path, renderInventoryJson(root))

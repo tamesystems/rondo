@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { deriveFeatureInventory, type FeatureInventory } from '../e2e/inventory/derive.ts'
 
@@ -337,7 +338,10 @@ function printSummary(root: string, failures: readonly string[]): void {
   process.exitCode = 1
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
+) {
   const root = resolve(import.meta.dirname, '..')
   const failures = runInventoryGate(root)
   printSummary(root, failures)
