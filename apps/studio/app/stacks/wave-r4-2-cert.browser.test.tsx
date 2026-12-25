@@ -104,7 +104,10 @@ const topBar = (host: HTMLElement) =>
   buttonByLabel(host, 'Toggle structure outline').parentElement!.parentElement!
 const inspectorToggle = (bar: HTMLElement) =>
   bar.querySelector<HTMLButtonElement>('button[data-studio-inspector-toggle="true"]')!
-const rowOf = (el: Element) => Math.round(el.getBoundingClientRect().top / 20)
+const centerY = (el: Element) => {
+  const rect = el.getBoundingClientRect()
+  return (rect.top + rect.bottom) / 2
+}
 const rightOf = (el: Element) => el.getBoundingClientRect().right
 
 describe('R4-2 AT1: the Design sub-bar keeps Inspector on the controls row at 1000×760', () => {
@@ -122,7 +125,10 @@ describe('R4-2 AT1: the Design sub-bar keeps Inspector on the controls row at 10
       bar.querySelector<HTMLElement>('button[aria-label^="Safety preflight"]')!,
     ]
     for (const control of controls) {
-      expect(rowOf(control), control.textContent).toBe(rowOf(inspector))
+      expect(
+        Math.abs(centerY(control) - centerY(inspector)),
+        control.textContent,
+      ).toBeLessThanOrEqual(6)
     }
     // Two rows: the cards, then every control. A third wrapped row would pass 100px.
     expect(bar.getBoundingClientRect().height).toBeGreaterThan(60)
@@ -180,8 +186,10 @@ describe('R4-2 AT1: the Design sub-bar keeps Inspector on the controls row at 10
       'E1 session · JPD920_PRODUCTION · WAREHOUSE_SUPERVISOR_NORTH_01 · WHSE_SUPERVISOR · sample data'
     const chip = bar.querySelector<HTMLElement>(`span[title="${full}"]`)!
     expect(chip.textContent).toBe(full)
-    expect(rowOf(chip)).toBe(rowOf(inspector))
-    expect(rowOf(buttonByLabel(bar, 'Undo last change'))).toBe(rowOf(inspector))
+    expect(Math.abs(centerY(chip) - centerY(inspector))).toBeLessThanOrEqual(6)
+    expect(
+      Math.abs(centerY(buttonByLabel(bar, 'Undo last change')) - centerY(inspector)),
+    ).toBeLessThanOrEqual(6)
     expect(rightOf(inspector)).toBeLessThanOrEqual(rightOf(bar))
     expect(bar.scrollWidth).toBeLessThanOrEqual(bar.clientWidth)
     // The chip gives way with an ellipsis; it never shrinks to nothing.
