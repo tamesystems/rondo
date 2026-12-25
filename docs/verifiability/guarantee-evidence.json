@@ -399,6 +399,14 @@
             "name": "AT3: surfaces a sandbox error banner on thrown errors and JDE error replies rather than storing empty rows"
           },
           {
+            "file": "apps/studio/app/stacks/wave-r6-2-studio-craft.test.tsx",
+            "name": "warns in the confirmation dialog while the handheld simulates offline"
+          },
+          {
+            "file": "apps/studio/app/stacks/wave-r6-2-studio-craft.test.tsx",
+            "name": "gives no offline warning while the handheld is online"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/op1-d1a-lifecycle-permissions.test.ts",
             "name": "blocks all writes while security is unresolved, missing, mismatched or denied"
           },

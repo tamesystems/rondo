@@ -378,7 +378,7 @@ describe('Wave UI-4c AT5: RunSimulatorBar', () => {
         onToggleInspectMode={() => {}}
       />,
     )
-    buttonWithText(host, 'Dev tools').click()
+    buttonWithText(host, 'Trace & state').click()
     root.flush()
     buttonWithText(host, 'Live state').click()
     root.flush()
@@ -444,7 +444,7 @@ describe('Wave UI-4c AT5: RunSimulatorBar', () => {
         onOverrideStateKey={() => {}}
       />,
     )
-    buttonWithText(host, 'Dev tools').click()
+    buttonWithText(host, 'Trace & state').click()
     root.flush()
     buttonWithText(host, 'Live state').click()
     root.flush()

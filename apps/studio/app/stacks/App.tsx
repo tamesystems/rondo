@@ -352,6 +352,20 @@ function stackHasScanField(spec: StackSpec): boolean {
   )
 }
 
+/** The Activity button the handheld app hands to Studio, tied to the renderer that reported it. */
+interface HandheldActivity {
+  readonly rendererKey: string
+  readonly count: number
+  readonly open: () => void
+}
+
+function runRendererKey(spec: StackSpec, isOfflineMock: boolean): string {
+  return `${spec.meta.id}:${isOfflineMock ? 'offline' : 'live'}`
+}
+
+const HANDHELD_OFFLINE_NOTE =
+  'Device is offline — this write queues locally and will not be sent to JD Edwards until you reconnect.'
+
 function renderHandheldSimBar(options: {
   readonly scanDraft: string
   readonly radioDrop: boolean
@@ -360,6 +374,7 @@ function renderHandheldSimBar(options: {
   readonly targetEnabled: boolean
   readonly hasScanField: boolean
   readonly clippedPx: number
+  readonly activity: HandheldActivity | undefined
   readonly onAddScanField: () => void
   readonly onEnableTarget: () => void
   readonly onScanDraftChange: (value: string) => void
@@ -470,6 +485,12 @@ function renderHandheldSimBar(options: {
           Enable Android Handheld to test barcode scans, offline outbox queuing, and Wi-Fi drops.
         </p>
       )}
+      {options.activity !== undefined ? (
+        <Button size="sm" variant="secondary" onPress={options.activity.open}>
+          <Icon name="activity" size={14} />
+          {`Activity (${options.activity.count})`}
+        </Button>
+      ) : null}
       <span mix={targetBadgeText}>Labels print after JDE confirms (ZPL :9100)</span>
     </aside>
   )
@@ -516,6 +537,7 @@ interface ActiveViewOptions {
   readonly handheldOfflineQueue: boolean
   readonly handheldQueuedWrites: number
   readonly handheldClippedPx: number
+  readonly handheldActivity: HandheldActivity | undefined
   readonly simScanDraft: string
   readonly simulatedScan?: { readonly seq: number; readonly value: string } | undefined
   readonly onOpenStackInDesign: (stackId: string) => void
@@ -535,6 +557,7 @@ interface ActiveViewOptions {
   readonly onQueueHandheldWrite: () => void
   readonly onFlushHandheldQueue: () => void
   readonly onHandheldClippedPx: (px: number) => void
+  readonly onHandheldActivity: (activity: HandheldActivity) => void
   readonly onAddHandheldScanField: () => void
   readonly onResetIgnitionTags: () => void
   readonly onAddSampleIgnitionTags: () => void
@@ -679,7 +702,10 @@ function renderStagePreviewBars(
     )
   }
   if (previewMode === 'handheld') {
+    const activity = options.handheldActivity
+    const rendererKey = runRendererKey(activeStack, options.isOfflineMock)
     return renderHandheldSimBar({
+      activity: activity?.rendererKey === rendererKey && activity.count > 0 ? activity : undefined,
       scanDraft: options.simScanDraft,
       radioDrop: options.simulator.network === 'unknown',
       offlineQueue: options.handheldOfflineQueue,
@@ -740,6 +766,18 @@ function renderDeviceOfflineStatement(view: ActiveViewOptions): RemixNode {
   )
 }
 
+/** What the handheld preview adds to the app: the offline warning before a write, and Studio's Activity slot. */
+function handheldRendererProps(view: ActiveViewOptions, rendererKey: string) {
+  if (view.previewMode !== 'handheld') {
+    return {}
+  }
+  return {
+    offlineNote: view.handheldOfflineQueue ? HANDHELD_OFFLINE_NOTE : undefined,
+    onActivityControl: (count: number, open: () => void) =>
+      view.onHandheldActivity({ rendererKey, count, open }),
+  }
+}
+
 function renderDeviceStageBezel(options: {
   readonly view: ActiveViewOptions
   readonly activeStack: StackSpec
@@ -750,6 +788,7 @@ function renderDeviceStageBezel(options: {
   const { previewMode } = view
   const isIgnitionDark = previewMode === 'ignition' && view.ignitionPerspectiveDark
   const showDeviceTitle = previewMode === 'handheld' || previewMode === 'ignition'
+  const rendererKey = runRendererKey(activeStack, view.isOfflineMock)
   const innerScreen = (
     <div
       data-ignition-dark={isIgnitionDark ? 'true' : undefined}
@@ -770,7 +809,7 @@ function renderDeviceStageBezel(options: {
         </div>
       ) : null}
       <StackRenderer
-        key={`${activeStack.meta.id}:${view.isOfflineMock ? 'offline' : 'live'}`}
+        key={rendererKey}
         spec={activeStack}
         enterpriseOne={runE1}
         effectMode={view.isOfflineMock ? 'simulation' : 'live'}
@@ -785,6 +824,7 @@ function renderDeviceStageBezel(options: {
         onInspectTarget={view.onInspectTarget}
         onStateChange={view.onLiveStateChange}
         onConnectAis={view.onConnectAis}
+        {...handheldRendererProps(view, rendererKey)}
       />
     </div>
   )
@@ -1118,7 +1158,6 @@ function renderNarrowToolbarOverflow(options: {
   return (
     <details mix={narrowOverflowMenu}>
       <summary mix={narrowOverflowTrigger} aria-label="More Stack tools">
-        <Icon name="sliders" size={13} />
         <span>Tools</span>
       </summary>
       <div mix={narrowOverflowPop}>
@@ -1273,7 +1312,9 @@ function renderWorkbenchToolbar(options: {
             disabled={isMissing || !options.canExport || options.exporting}
             onPress={options.onExport}
           >
-            <Icon name="download" size={14} />
+            <span mix={wideOnlyBtn}>
+              <Icon name="download" size={14} />
+            </span>
             {options.exporting ? 'Preparing…' : 'Export / Deploy'}
           </Button>
         ) : null}
@@ -1514,6 +1555,7 @@ interface WorkbenchState {
   handheldOfflineQueue: boolean
   handheldQueuedWrites: number
   handheldClippedPx: number
+  handheldActivity: HandheldActivity | undefined
   ignitionTagBridge: MemoryTagBridge
   simScanDraft: string
   simulatedScan: { readonly seq: number; readonly value: string } | undefined
@@ -1730,6 +1772,7 @@ function createWorkbenchState(options: {
     handheldOfflineQueue: false,
     handheldQueuedWrites: 0,
     handheldClippedPx: 0,
+    handheldActivity: undefined,
     ignitionTagBridge: createMemoryTagBridge(),
     simScanDraft: 'LOC-A01',
     simulatedScan: undefined,
@@ -2441,6 +2484,11 @@ function buildHandheldReadoutOptions(
         st.handheldClippedPx = px
         onRender()
       }
+    },
+    handheldActivity: st.handheldActivity,
+    onHandheldActivity: (activity: HandheldActivity) => {
+      st.handheldActivity = activity
+      onRender()
     },
     onAddHandheldScanField: () => addScanFieldToWorkbench(st, activeStack, onRender),
     handheldOfflineQueue: st.handheldOfflineQueue,

@@ -201,7 +201,7 @@ function renderDirectAisFormFields(st: DirectAisFormState, rerender: () => void)
         label="AIS Server URL (HTTPS)"
         value={st.baseUrl}
         placeholder="https://ais.company.com"
-        hint="Must use HTTPS (localhost allowed for local dev proxies)."
+        hint="Must use HTTPS (use your AIS server URL)."
         onChange={(v) => {
           st.baseUrl = v
           rerender()

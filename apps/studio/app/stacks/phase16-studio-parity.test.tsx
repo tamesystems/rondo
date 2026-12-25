@@ -151,7 +151,7 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
       />,
     )
     root.flush()
-    clickButton(container, 'Dev tools')
+    clickButton(container, 'Trace & state')
     root.flush()
     clickButton(container, 'Live state')
     root.flush()

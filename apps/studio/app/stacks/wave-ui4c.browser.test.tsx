@@ -144,7 +144,7 @@ describe('Wave UI-4c AT5 in real Chromium: RunSimulatorBar at 1000px', () => {
       'Call log (2)',
       'Simulate edge states',
       'Reset',
-      'Hide dev tools',
+      'Hide trace & state',
     ])
     const centres = buttons.map((el) => {
       const rect = el.getBoundingClientRect()

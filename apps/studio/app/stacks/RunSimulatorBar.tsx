@@ -1154,9 +1154,9 @@ function renderSimulatorTopRow(options: {
   const { active, isLiveConnection, connectionLabel, toolsOpen, panel, summaryText, traceCount } =
     options
   const expanded = toolsOpen || active || options.inspectMode || panel !== 'none'
-  const devToggleLabel = expanded
-    ? 'Hide dev tools'
-    : `Dev tools${traceCount > 0 ? ` (${traceCount})` : ''}`
+  const toolsToggleLabel = expanded
+    ? 'Hide trace & state'
+    : `Trace & state${traceCount > 0 ? ` (${traceCount})` : ''}`
   return (
     <div mix={simTopRow}>
       <div mix={simSummary}>
@@ -1181,7 +1181,7 @@ function renderSimulatorTopRow(options: {
         ) : null}
         <Button size="sm" variant="ghost" onPress={options.onToggleTools}>
           <Icon name="sliders" size={13} />
-          {devToggleLabel}
+          {toolsToggleLabel}
         </Button>
       </div>
     </div>

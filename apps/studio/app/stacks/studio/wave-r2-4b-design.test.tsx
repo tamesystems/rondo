@@ -298,17 +298,17 @@ describe('R2-4b AT1: the card flow shows every JD Edwards, PLC and label write',
     )
   })
 
-  it('draws 220px nodes on a 270px pitch with 13px titles and 12px labels cut at 26 characters', () => {
+  it('draws nodes wide enough for whole 13px titles, spread 433px apart, with whole 12px labels', () => {
     const { container } = flowMap(lotSpec())
     const svg = container.querySelector('svg[role="img"]')!
-    expect(svg.getAttribute('viewBox')).toBe('0 0 538 160')
+    expect(svg.getAttribute('viewBox')).toBe('0 0 754 160')
     const rects = [...svg.querySelectorAll('rect')]
-    expect(rects.map((rect) => rect.getAttribute('width'))).toEqual(['220', '220'])
-    expect(Number(rects[1]?.getAttribute('x')) - Number(rects[0]?.getAttribute('x'))).toBe(270)
+    expect(rects.map((rect) => rect.getAttribute('width'))).toEqual(['273', '273'])
+    expect(Number(rects[1]?.getAttribute('x')) - Number(rects[0]?.getAttribute('x'))).toBe(433)
     const nodeText = [...svg.querySelectorAll('g > rect + text')]
     expect(nodeText.map((el) => el.textContent)).toEqual([
       '1. Expiring Lots & CoA',
-      '2. Custom Lot Status & Audit…',
+      '2. Custom Lot Status & Audit Note',
     ])
     expect(nodeText.map((el) => el.getAttribute('font-size'))).toEqual(['13', '13'])
     expect(nodeText[1]?.parentElement?.querySelector('title')?.textContent).toBe(
@@ -317,7 +317,7 @@ describe('R2-4b AT1: the card flow shows every JD Edwards, PLC and label write',
     const labels = [...svg.querySelectorAll('g > path + text')]
     expect(labels.map((el) => el.textContent)).toEqual([
       'Open lot',
-      'Update lot and attach not…',
+      'Update lot and attach note (on success)',
       'Back to queue',
     ])
     expect(labels.map((el) => el.getAttribute('font-size'))).toEqual(['12', '12', '12'])

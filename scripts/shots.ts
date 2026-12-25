@@ -207,8 +207,8 @@ async function run() {
   })
 
   // 8d. 1440x900 Run Mode — Causal Debugger (Wave 1 Live state panel)
-  const runFrame = await openScene('${STUDIO_PATH}home.html?mode=run&theme=light', (d) => Array.from(d.querySelectorAll('button')).some((b) => (b.textContent || '').includes('Dev tools')), 'Run Causal Debugger')
-  const devToolsBtn = Array.from(runFrame.contentDocument.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Dev tools'))
+  const runFrame = await openScene('${STUDIO_PATH}home.html?mode=run&theme=light', (d) => Array.from(d.querySelectorAll('button')).some((b) => (b.textContent || '').includes('Trace & state')), 'Run Causal Debugger')
+  const devToolsBtn = Array.from(runFrame.contentDocument.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Trace & state'))
   if (devToolsBtn) {
     devToolsBtn.click()
     await wait(250)

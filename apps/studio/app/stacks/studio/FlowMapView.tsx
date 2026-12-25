@@ -413,47 +413,110 @@ function renderCardNode(node: FlowCardNode, selected: boolean, props: FlowMapVie
   )
 }
 
+/** Advance per character, erring wide, of the diagram's semibold 13px titles and 12px labels. */
+const TITLE_CHAR_PX = 7.4
+const LABEL_CHAR_PX = 6.9
+/** The width the diagram has inside a full-width flow frame. */
+const DIAGRAM_BASE_W = 900
+const LANE_H = 22
+
+/** Breaks a title into lines of at most `maxChars` characters, never inside a word. */
+function wrapWords(text: string, maxChars: number): string[] {
+  const lines: string[] = []
+  for (const word of text.split(/\s+/)) {
+    const last = lines.at(-1)
+    if (last !== undefined && last.length + 1 + word.length <= maxChars) {
+      lines[lines.length - 1] = `${last} ${word}`
+    } else {
+      lines.push(word)
+    }
+  }
+  return lines
+}
+
+interface CardTransition {
+  readonly from: number
+  readonly to: number
+  readonly label: string
+  readonly isDrawer: boolean
+}
+
+function collectCardTransitions(nodes: readonly FlowCardNode[]): CardTransition[] {
+  const indexById = new Map(nodes.map((n, i) => [n.card.id, i]))
+  return nodes.flatMap((node) =>
+    node.edges.flatMap((edge) => {
+      const to = indexById.get(edge.targetCardId ?? '')
+      return to === undefined || to === node.index
+        ? []
+        : [{ from: node.index, to, label: edge.triggerLabel, isDrawer: edge.kind === 'drawer' }]
+    }),
+  )
+}
+
+/**
+ * Gives each connector a lane above (forward) or below (backward) the cards, shortest first, so
+ * no two in a lane share a stretch of the row. Its label sits in the gap beside the card it
+ * leaves, where no other connector rises or falls.
+ */
+function placeTransitions(
+  transitions: readonly CardTransition[],
+  centre: (index: number) => number,
+  svgW: number,
+) {
+  const lanes = { forward: [] as [number, number][][], back: [] as [number, number][][] }
+  const reach = (tr: CardTransition) => Math.abs(tr.to - tr.from)
+  const sorted = [...transitions].sort((a, b) => reach(a) - reach(b))
+  const placed = sorted.map((tr) => {
+    const [x1, x2] = [centre(tr.from), centre(tr.to)]
+    const half = (tr.label.length * LABEL_CHAR_PX) / 2
+    const gapMid = (x1 + centre(tr.from + Math.sign(tr.to - tr.from))) / 2
+    const x = Math.min(svgW - 8 - half, Math.max(8 + half, gapMid))
+    const left = Math.min(x - half, Math.min(x1, x2) + 20)
+    const right = Math.max(x + half, Math.max(x1, x2) - 20)
+    const side = tr.to > tr.from ? lanes.forward : lanes.back
+    let lane = side.findIndex((spans) => spans.every(([l, r]) => right + 10 < l || left - 10 > r))
+    if (lane === -1) {
+      lane = side.push([]) - 1
+    }
+    side[lane]?.push([left, right])
+    return { ...tr, x, lane }
+  })
+  return { placed, forwardLanes: lanes.forward.length, backLanes: lanes.back.length }
+}
+
 function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
   if (nodes.length < 2) {
     return null
   }
-  const clip = (text: string) => (text.length > 26 ? `${text.slice(0, 25)}…` : text)
-  const colW = 270
-  const nodeW = 220
-  const nodeH = 44
+  const titles = nodes.map((node) => wrapWords(`${node.index + 1}. ${node.card.title}`, 42))
+  const longestLine = Math.max(...titles.flat().map((line) => line.length))
+  const nodeW = Math.min(340, Math.max(220, Math.ceil(longestLine * TITLE_CHAR_PX) + 28))
+  const nodeH = 28 + 16 * Math.max(...titles.map((lines) => lines.length))
   const padX = 24
-  const topY = 54
-  const svgW = Math.max(480, padX * 2 + nodes.length * colW - (colW - nodeW))
-  const svgH = 160
-  const indexById = new Map(nodes.map((n, i) => [n.card.id, i]))
-  const transitions: {
-    readonly from: number
-    readonly to: number
-    readonly label: string
-    readonly isDrawer: boolean
-  }[] = []
-  for (const node of nodes) {
-    for (const edge of node.edges) {
-      if (edge.targetCardId !== undefined) {
-        const to = indexById.get(edge.targetCardId)
-        if (to !== undefined && to !== node.index) {
-          transitions.push({
-            from: node.index,
-            to,
-            label: edge.triggerLabel,
-            isDrawer: edge.kind === 'drawer',
-          })
-        }
-      }
-    }
-  }
+  // Spread the cards over the frame, so a short flow is not a small island in a wide panel.
+  const spare = DIAGRAM_BASE_W - padX * 2 - nodes.length * nodeW
+  const colW = nodeW + Math.min(160, Math.max(50, Math.floor(spare / (nodes.length - 1))))
+  const rowW = nodes.length * colW - (colW - nodeW)
+  const transitions = collectCardTransitions(nodes)
+  const longestLabel = Math.max(0, ...transitions.map((tr) => tr.label.length * LABEL_CHAR_PX))
+  const svgW = Math.max(rowW + padX * 2, Math.ceil(longestLabel) + 16)
+  const nodeX = (index: number) => (svgW - rowW) / 2 + index * colW
+  const { placed, forwardLanes, backLanes } = placeTransitions(
+    transitions,
+    (index) => nodeX(index) + nodeW / 2,
+    svgW,
+  )
+  const above = forwardLanes > 0 ? LANE_H * forwardLanes + 18 : 12
+  const below = backLanes > 0 ? LANE_H * backLanes + 22 : 12
+  const svgH = Math.max(160, above + nodeH + below)
+  const topY = above + (svgH - above - nodeH - below) / 2
   return (
     <div mix={svgMapWrap}>
       <svg
         role="img"
         aria-label="Card workflow transitions diagram"
         viewBox={`0 0 ${svgW} ${svgH}`}
-        style={{ minWidth: `${svgW}px` }}
+        style={{ minWidth: `${svgW}px`, height: `${svgH}px` }}
         mix={svgMapEl}
       >
         <defs>
@@ -469,13 +532,15 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
             <path d="M 0 1 L 10 5 L 0 9 z" fill={color.brand} />
           </marker>
         </defs>
-        {transitions.map((tr, idx) => {
-          const x1 = padX + tr.from * colW + nodeW / 2
-          const x2 = padX + tr.to * colW + nodeW / 2
+        {placed.map((tr, idx) => {
+          const x1 = nodeX(tr.from) + nodeW / 2
+          const x2 = nodeX(tr.to) + nodeW / 2
           const forward = tr.to > tr.from
           const yAnchor = forward ? topY : topY + nodeH
-          const arcY = forward ? Math.max(12, topY - 30 - (idx % 2) * 12) : topY + nodeH + 28
-          const d = `M ${x1} ${yAnchor} C ${x1} ${arcY}, ${x2} ${arcY}, ${x2} ${yAnchor}`
+          // Out of the card, along its lane, into the target: square, with 8px rounded corners.
+          const out = forward ? -1 : 1
+          const runY = yAnchor + out * (20 + LANE_H * tr.lane)
+          const d = `M ${x1} ${yAnchor} V ${runY - out * 8} Q ${x1} ${runY} ${x1 - out * 8} ${runY} H ${x2 + out * 8} Q ${x2} ${runY} ${x2} ${runY - out * 8} V ${yAnchor}`
           return (
             <g key={`${tr.from}-${tr.to}-${idx}`} style={{ color: color.brand }}>
               <title>{tr.label}</title>
@@ -488,20 +553,24 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
                 marker-end="url(#rondo-flow-arrow)"
               />
               <text
-                x={(x1 + x2) / 2}
-                y={forward ? arcY + 4 : arcY + 12}
+                x={tr.x}
+                y={runY + (forward ? -5 : 15)}
                 text-anchor="middle"
                 fill="currentColor"
+                stroke={color.surface}
+                stroke-width="3"
+                paint-order="stroke"
                 font-size="12"
                 font-weight="600"
               >
-                {clip(tr.label)}
+                {tr.label}
               </text>
             </g>
           )
         })}
         {nodes.map((node) => {
-          const x = padX + node.index * colW
+          const x = nodeX(node.index)
+          const lines = titles[node.index] ?? []
           return (
             <g key={node.card.id}>
               <title>{node.card.title}</title>
@@ -517,13 +586,19 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
               />
               <text
                 x={x + nodeW / 2}
-                y={topY + 26}
+                y={topY + nodeH / 2 + 4 - 8 * (lines.length - 1)}
                 text-anchor="middle"
                 fill={color.text}
                 font-size="13"
                 font-weight="600"
               >
-                {`${node.index + 1}. ${clip(node.card.title)}`}
+                {lines.length === 1
+                  ? lines[0]
+                  : lines.map((line, row) => (
+                      <tspan key={line} x={x + nodeW / 2} dy={row === 0 ? 0 : 16}>
+                        {row < lines.length - 1 ? `${line} ` : line}
+                      </tspan>
+                    ))}
               </text>
             </g>
           )
@@ -644,11 +719,7 @@ const svgMapWrap = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
 })
-const svgMapEl = css({
-  display: 'block',
-  width: '100%',
-  height: '160px',
-})
+const svgMapEl = css({ display: 'block', width: '100%' })
 const flowGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
@@ -702,7 +773,7 @@ const nodeStepNum = css({
 })
 const nodeTitle = css({ fontSize: density.bodyFontSize, fontWeight: 600, color: color.text })
 const badgeRow = css({ display: 'flex', flexWrap: 'wrap', gap: '4px' })
-const nodeDesc = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.45 })
+const nodeDesc = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.45, textWrap: 'pretty' })
 const metaStrip = css({
   display: 'inline-flex',
   alignItems: 'center',

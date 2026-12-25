@@ -355,7 +355,7 @@ describe('R2-4b AT1: the card flow in real Chromium', () => {
     expect(container.textContent).toContain('Connections & JDE calls (4)')
   })
 
-  it('draws 220px nodes with 13px titles and 12px labels in a 160px diagram', async () => {
+  it('draws nodes as wide as their whole 13px titles need, with 12px labels, in a 160px diagram', async () => {
     const { container } = flowMap(lotSpec())
     await nextFrames()
     const svg = container.querySelector<SVGSVGElement>('svg[role="img"]')!
@@ -363,7 +363,7 @@ describe('R2-4b AT1: the card flow in real Chromium', () => {
     const rects = [...svg.querySelectorAll('rect')]
     expect(rects).toHaveLength(2)
     for (const rect of rects) {
-      expect(Math.round(rect.getBoundingClientRect().width)).toBe(220)
+      expect(Math.round(rect.getBoundingClientRect().width)).toBe(273)
     }
     const title = svg.querySelector('g > rect + text')!
     expect(getComputedStyle(title).fontSize).toBe('13px')
@@ -384,7 +384,7 @@ describe('R2-4b AT1: the card flow in real Chromium', () => {
     const svg = container.querySelector<SVGSVGElement>('svg[role="img"]')!
     const rects = [...svg.querySelectorAll('rect')]
     expect(rects).toHaveLength(6)
-    expect(Math.round(rects[0]!.getBoundingClientRect().width)).toBe(220)
+    expect(Math.round(rects[0]!.getBoundingClientRect().width)).toBe(273)
     expect(getComputedStyle(svg.querySelector('g > rect + text')!).fontSize).toBe('13px')
     const wrap = svg.parentElement!
     expect(wrap.scrollWidth).toBeGreaterThan(wrap.clientWidth)
