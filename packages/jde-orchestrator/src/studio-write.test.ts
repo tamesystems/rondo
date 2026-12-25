@@ -189,6 +189,74 @@ describe('Gate 3 Orchestrator Studio write adapter & Oracle 9.2.26.2 wire contra
     expect(diverged.status).toBe('diverged')
   })
 
+  it('accepts Oracle 9.2.26.2 server stamps on create (omwObjectName, studioVersion, productCode, updateTime) while rejecting mismatched stamps', async () => {
+    const newDoc = parseOrchestrationMetadata(
+      {
+        omwObjectName: '',
+        name: 'ZZ_LIVE_STAMP',
+        shortDesc: 'Initial',
+        studioVersion: '9.2.5.3',
+        productCode: '99TS',
+        updateTime: 1000,
+        orchestrationSteps: [],
+      },
+      {
+        omwObjectName: '',
+        name: 'ZZ_LIVE_STAMP',
+        description: 'Initial',
+        productCode: '55',
+        category: '',
+        lifecycle: 'personal',
+      },
+    )
+    let serverMeta: Record<string, unknown> = {
+      omwObjectName: 'ORC_2612250001CUST',
+      name: 'ZZ_LIVE_STAMP',
+      shortDesc: 'Initial',
+      studioVersion: '9.2.26.2',
+      productCode: '55',
+      updateTime: 1798216560673,
+      orchestrationSteps: [],
+    }
+    const stubRead: StudioWriteClientOptions['readClient'] = {
+      ...reader,
+      async getSingleUdo(udoType, id) {
+        return {
+          udoType,
+          omwObjectName: id,
+          name: 'ZZ_LIVE_STAMP',
+          description: 'Initial',
+          productCode: '55',
+          category: '',
+          lifecycle: 'personal',
+          metaData: serverMeta,
+          rawEnvelope: {},
+        }
+      },
+    }
+    const writer = createStudioWriteClient({
+      session,
+      readClient: stubRead,
+      fetch: async () =>
+        ({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          async text() {
+            return JSON.stringify({ omwObjectName: 'ORC_2612250001CUST' })
+          },
+        }) as unknown as Response,
+    })
+
+    const saved = await writer.saveUdo('ORCH', newDoc)
+    expect(saved.omwObjectName).toBe('ORC_2612250001CUST')
+    expect(saved.newFingerprint).toBe(computeSourceFingerprint(serverMeta))
+
+    // Negative control: server returning a different productCode than submitted must fail closed.
+    serverMeta = { ...serverMeta, productCode: '56' }
+    await expect(writer.saveUdo('ORCH', newDoc)).rejects.toBeInstanceOf(OutcomeUnknownError)
+  })
+
   it('enforces environment guard, path allowlist, and optimistic fingerprint conflict', async () => {
     expect(isWriteAllowedEnvironment('JDV920')).toBe(true)
     expect(isWriteAllowedEnvironment(' ', { allowedEnvironmentPattern: /.*/ })).toBe(false)

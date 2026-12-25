@@ -398,19 +398,50 @@ function registerStudioCatalogAndWriteRoutes(server, state) {
   server.route('POST', '/jderest/studio/scheduler/getSchedulerData', () => ({
     status: 200,
     body: {
-      schedulerRunning: true,
-      autoStartScheduler: true,
-      scheduledServices: [
+      f980059Available: true,
+      scheduler: { isStarted: true, isResilient: true, isSchedulerServer: true },
+      services: [
         {
-          jobName: 'JOB_WITNESS',
-          serviceName: 'ORCH_WITNESS',
-          omwObjectName: 'ORCH_WITNESS',
-          status: 'scheduled',
-          autoStart: true,
+          jobEndpointRequested: 'JOB_WITNESS',
+          serviceLongEndpoint: 'ORCH_WITNESS',
+          omwServiceObjectName: 'ORCH_WITNESS',
+          omwScheduleLongName: 'Daily',
+          scheduleCronString: '0 0 8 1/1 * ? *',
+          autoStartJob: true,
         },
       ],
     },
   }))
+  server.route('POST', '/jderest/studio/orchestrator/getAvailableOutputs', (req) => {
+    const payload = asRecord(req.json)
+    if (typeof payload['genericInput'] !== 'string') {
+      return {
+        status: 500,
+        body: { message: 'argument "content" is null', exception: 'IllegalArgumentException' },
+      }
+    }
+    return {
+      status: 200,
+      body: {
+        array: [
+          {
+            attr: { id: '-2', stepType: 'orch_system_values', root: true },
+            children: [
+              {
+                attr: {
+                  id: '-2-0',
+                  outputID: 'User Name',
+                  field: 'User Name',
+                  type: 'String',
+                  root: false,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    }
+  })
   server.route('POST', '/jderest/studio/udo/save/ORCH', (req) => {
     const payload = asRecord(req.json)
     state.name = asString(payload['name'])
@@ -1504,6 +1535,41 @@ async function checkDeniedReads(ctx, studio) {
 }
 
 /**
+ * @param {WitnessCtx} ctx
+ * @param {Record<string,unknown>} studio
+ * @param {Record<string,unknown>} testing
+ * @param {unknown} doc
+ */
+async function assertStudioContractAndOfflineWitness(ctx, studio, testing, doc) {
+  const contractClient = getFn(
+    studio,
+    'createStudioReadClient',
+  )({
+    session: sampleStudioSession(ctx.server.baseUrl),
+    allowInsecureHttp: true,
+  })
+  const contractReport = asRecord(
+    await getAsyncFn(
+      testing,
+      'runStudioContractSuite',
+    )({
+      readClient: contractClient,
+      maxSampleOrchs: 1,
+    }),
+  )
+  ctx.assert.equal(contractReport['passed'], true)
+  const offline = asRecord(getFn(studio, 'createOfflineStudioWriteClient')('SANDBOX'))
+  const offSave = asRecord(await getAsyncFn(offline, 'saveUdo')('ORCH', doc))
+  ctx.assert.equal(offSave['omwObjectName'], 'ORCH_WITNESS')
+  const note = asRecord(await getAsyncFn(offline, 'updateNote')('ORCH', 'ORCH_WITNESS', 'Note'))
+  ctx.assert.equal(asArray(await getAsyncFn(offline, 'getNotes')('ORCH', 'ORCH_WITNESS')).length, 1)
+  await getAsyncFn(offline, 'deleteNote')('ORCH', 'ORCH_WITNESS', {
+    noteSequence: note['noteSequence'],
+  })
+  ctx.assert.equal(asArray(await getAsyncFn(offline, 'getNotes')('ORCH', 'ORCH_WITNESS')).length, 0)
+}
+
+/**
  * @param {DefineWitness} definePackageWitness
  * @returns {WitnessDef}
  */
@@ -1518,9 +1584,11 @@ function studioClientsAndReconcileWitness(definePackageWitness) {
       '@tamesystems/jde-orchestrator/studio#createStudioWriteClient',
       '@tamesystems/jde-orchestrator/studio#createOfflineStudioWriteClient',
       '@tamesystems/jde-orchestrator/studio#reconcileAmbiguousStudioWrite',
+      '@tamesystems/jde-orchestrator/testing#runStudioContractSuite',
     ],
     async positive(ctx) {
       const studio = await ctx.importPackage('@tamesystems/jde-orchestrator/studio')
+      const testing = await ctx.importPackage('@tamesystems/jde-orchestrator/testing')
       const root = await ctx.importPackage('@tamesystems/jde-orchestrator')
       const state = {
         name: 'ORCH_WITNESS',
@@ -1531,21 +1599,7 @@ function studioClientsAndReconcileWitness(definePackageWitness) {
       registerStudioCatalogAndWriteRoutes(ctx.server, state)
 
       const doc = await exerciseStudioOnlineFlow(ctx, studio, root)
-      const offline = asRecord(getFn(studio, 'createOfflineStudioWriteClient')('SANDBOX'))
-      const offSave = asRecord(await getAsyncFn(offline, 'saveUdo')('ORCH', doc))
-      ctx.assert.equal(offSave['omwObjectName'], 'ORCH_WITNESS')
-      const note = asRecord(await getAsyncFn(offline, 'updateNote')('ORCH', 'ORCH_WITNESS', 'Note'))
-      ctx.assert.equal(
-        asArray(await getAsyncFn(offline, 'getNotes')('ORCH', 'ORCH_WITNESS')).length,
-        1,
-      )
-      await getAsyncFn(offline, 'deleteNote')('ORCH', 'ORCH_WITNESS', {
-        noteSequence: note['noteSequence'],
-      })
-      ctx.assert.equal(
-        asArray(await getAsyncFn(offline, 'getNotes')('ORCH', 'ORCH_WITNESS')).length,
-        0,
-      )
+      await assertStudioContractAndOfflineWitness(ctx, studio, testing, doc)
       ctx.assert.equal(ctx.server.unexpectedRequests().length, 0)
     },
     async negativeControl(ctx) {

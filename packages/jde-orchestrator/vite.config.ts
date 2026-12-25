@@ -6,6 +6,7 @@ export default defineConfig({
       index: 'src/index.ts',
       studio: 'src/studio.ts',
       analyze: 'src/analyze.ts',
+      testing: 'src/testing.ts',
     },
     format: ['esm'],
     platform: 'neutral',

@@ -410,12 +410,12 @@ function makePassingGateInputs(
 // 1. Committed repo inventory derivation and snapshot verification
 
 describe('derivePackageApiInventory (committed ecosystem reports)', () => {
-  it('derives all 10 ecosystem packages and 39 .api.md reports and matches e2e/inventory/package-api.json byte-for-byte', () => {
+  it('derives all 10 ecosystem packages and 40 .api.md reports and matches e2e/inventory/package-api.json byte-for-byte', () => {
     const inventory = derivePackageApiInventory(REPO_ROOT)
     const summary = packageApiSummary(inventory)
 
     expect(summary.packages).toBe(10)
-    expect(summary.entryPoints).toBe(39)
+    expect(summary.entryPoints).toBe(40)
     expect(summary.total).toBe(summary.runtime + summary.type)
     expect(summary.runtime).toBeGreaterThan(400)
     expect(summary.type).toBeGreaterThan(900)

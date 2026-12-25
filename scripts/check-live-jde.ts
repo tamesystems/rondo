@@ -1,10 +1,11 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { findChrome } from '../packages/rondo-packager/src/e1-shell.ts'
+import { parseDotEnvFile, resolveLocalhostFetch } from './live-jde-transport.ts'
 
 // Live EnterpriseOne AIS & JAS Classic Page verification script.
 // Reads connection details from `.env.local` (git-ignored, chmod 600) or process.env.
@@ -27,30 +28,6 @@ interface CliFlags {
   readonly jasUpload?: string | undefined
   readonly testSave?: string | undefined
   readonly screenshot?: string | undefined
-}
-
-function parseDotEnvFile(path: string): Record<string, string> {
-  if (!existsSync(path)) {
-    return {}
-  }
-  const out: Record<string, string> = {}
-  for (const rawLine of readFileSync(path, 'utf8').split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (!line || line.startsWith('#')) {
-      continue
-    }
-    const eq = line.indexOf('=')
-    if (eq <= 0) {
-      continue
-    }
-    const key = line.slice(0, eq).trim()
-    let val = line.slice(eq + 1).trim()
-    if ((val.startsWith("'") && val.endsWith("'")) || (val.startsWith('"') && val.endsWith('"'))) {
-      val = val.slice(1, -1)
-    }
-    out[key] = val
-  }
-  return out
 }
 
 function loadLiveConfig(): LiveConfig {
@@ -90,11 +67,6 @@ function parseCliFlags(argv: readonly string[]): CliFlags {
   return { jasUpload, testSave, screenshot }
 }
 
-function isLocalhostUrl(url: string): boolean {
-  const { hostname } = new URL(url)
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
-}
-
 async function httpJson(
   url: string,
   options: {
@@ -105,24 +77,13 @@ async function httpJson(
 ): Promise<{ readonly status: number; readonly body: string }> {
   const method = options.method ?? 'GET'
   const payload = options.body !== undefined ? JSON.stringify(options.body) : undefined
-  if (options.insecureLocalTls && isLocalhostUrl(url)) {
-    const args = ['-sS', '-k', '-w', '\n%{http_code}', '-X', method]
-    if (payload !== undefined) {
-      args.push('-H', 'Content-Type: application/json', '-d', payload)
-    }
-    args.push(url)
-    const raw = execFileSync('curl', args, { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
-    const split = raw.lastIndexOf('\n')
-    const body = split >= 0 ? raw.slice(0, split) : ''
-    const status = Number(split >= 0 ? raw.slice(split + 1).trim() : '0')
-    return { status, body }
-  }
+  const fetchFn = resolveLocalhostFetch(url, options.insecureLocalTls)
   const init: RequestInit = { method }
   if (payload !== undefined) {
     init.headers = { 'Content-Type': 'application/json' }
     init.body = payload
   }
-  const response = await fetch(url, init)
+  const response = await fetchFn(url, init)
   return { status: response.status, body: await response.text() }
 }
 

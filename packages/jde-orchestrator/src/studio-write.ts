@@ -425,20 +425,57 @@ interface SaveSnapshot {
   readonly metaData: Readonly<Record<string, unknown>>
 }
 
+const STUDIO_VERSION_RE = /^\d+\.\d+(?:\.\d+){1,2}$/
+
+function isStudioVersionString(value: unknown): boolean {
+  return typeof value === 'string' && STUDIO_VERSION_RE.test(value)
+}
+
+interface ServerStampContext {
+  readonly udoType: StudioUdoType
+  readonly expected: SaveSnapshot
+  readonly savedId: string | undefined
+  readonly before: unknown
+  readonly after: unknown
+}
+
+const ROOT_META_STAMP_RULES: Readonly<Record<string, (ctx: ServerStampContext) => boolean>> = {
+  updateTime: ({ udoType, before, after }) =>
+    udoType === 'ORCH' &&
+    (before === undefined || typeof before === 'number') &&
+    typeof after === 'number',
+  omwObjectName: ({ savedId, before, after }) =>
+    savedId !== undefined && (before === undefined || before === '') && after === savedId,
+  studioVersion: ({ before, after }) =>
+    (before === undefined || isStudioVersionString(before)) && isStudioVersionString(after),
+  productCode: ({ expected, after }) =>
+    expected.envelope.productCode !== '' && after === expected.envelope.productCode,
+}
+
+function isAllowedServerStamp(
+  udoType: StudioUdoType,
+  expected: SaveSnapshot,
+  savedId: string | undefined,
+  diff: ReturnType<typeof diffWireTrees>[number],
+): boolean {
+  const field = diff.segments[1]
+  const rule = typeof field === 'string' ? ROOT_META_STAMP_RULES[field] : undefined
+  return (
+    diff.segments.length === 2 &&
+    diff.segments[0] === 'metaData' &&
+    rule !== undefined &&
+    rule({ udoType, expected, savedId, before: diff.before, after: diff.after })
+  )
+}
+
 function matchesSave(
   udoType: StudioUdoType,
   expected: SaveSnapshot,
   observed: SaveSnapshot,
+  savedId?: string,
 ): boolean {
-  // Allow only the numeric updateTime stamped at the ORCH metadata root.
-  return diffWireTrees(expected, observed).every(
-    ({ segments, before, after }) =>
-      udoType === 'ORCH' &&
-      segments.length === 2 &&
-      segments[0] === 'metaData' &&
-      segments[1] === 'updateTime' &&
-      (before === undefined || typeof before === 'number') &&
-      typeof after === 'number',
+  return diffWireTrees(expected, observed).every((diff) =>
+    isAllowedServerStamp(udoType, expected, savedId, diff),
   )
 }
 
@@ -447,12 +484,13 @@ function compareStudioWrite(
   baseline: SaveSnapshot,
   intended: SaveSnapshot,
   server: SaveSnapshot,
+  savedId?: string,
 ): 'committed' | 'not_committed' | 'diverged' {
-  if (matchesSave(udoType, baseline, intended)) {
+  if (matchesSave(udoType, baseline, intended, savedId)) {
     return 'diverged'
   }
-  if (matchesSave(udoType, intended, server)) {
-    return matchesSave(udoType, baseline, server) ? 'diverged' : 'committed'
+  if (matchesSave(udoType, intended, server, savedId)) {
+    return matchesSave(udoType, baseline, server, savedId) ? 'diverged' : 'committed'
   }
   // A changed stamp alone is insufficient evidence that a retry is safe.
   return diffWireTrees(baseline, server).length === 0 ? 'not_committed' : 'diverged'
@@ -495,7 +533,7 @@ export async function reconcileAmbiguousStudioWrite(
     }
     const observed = { envelope: saveEnvelope(single), metaData: single.metaData }
     const status = hasBaseline
-      ? compareStudioWrite(udoType, baseline, intended, observed)
+      ? compareStudioWrite(udoType, baseline, intended, observed, omwObjectName)
       : 'diverged'
     if (status === 'committed') {
       return {
@@ -659,7 +697,7 @@ async function refreshSaveFingerprint(
     const live = await readClient.getSingleUdo(udoType, id)
     if (
       matchesObject(live, udoType, id) &&
-      matchesSave(udoType, submitted, { envelope: saveEnvelope(live), metaData: live.metaData })
+      matchesSave(udoType, submitted, { envelope: saveEnvelope(live), metaData: live.metaData }, id)
     ) {
       return computeSourceFingerprint(live.metaData)
     }

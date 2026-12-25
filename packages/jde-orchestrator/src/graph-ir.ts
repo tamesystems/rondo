@@ -1327,6 +1327,27 @@ function lintStepBehavior(
   }
 }
 
+function lintStepWireDiscriminator(
+  step: OrchestrationStepNode,
+  path: string,
+  disc: NativeStepDiscriminator,
+  issues: OrchestrationLintIssue[],
+): void {
+  if (isValidNativeWireStepType(disc.type, disc.subType)) {
+    return
+  }
+  const isLegacyBoundServiceRequest =
+    disc.type === 'ServiceRequest' && disc.subType === undefined && Boolean(step.udoName?.trim())
+  issues.push({
+    code: 'INVALID_WIRE_STEP_TYPE',
+    severity: isLegacyBoundServiceRequest ? 'warning' : 'error',
+    path,
+    message: isLegacyBoundServiceRequest
+      ? `Step "${step.name}" uses legacy pre-9.2.4 "ServiceRequest" wire format without a subType; it runs on EnterpriseOne 9.2 but needs a subType before editing.`
+      : `Step "${step.name}" serializes non-native wire discriminator "${disc.type}"${disc.subType ? `/${disc.subType}` : ''}; EnterpriseOne 9.2 requires ServiceRequest + subType or one of the 8 native step types.`,
+  })
+}
+
 function lintSingleStep(
   step: OrchestrationStepNode,
   stepNumber: number,
@@ -1346,15 +1367,7 @@ function lintSingleStep(
     })
   }
   seenStepIds.add(step.id)
-  const disc = discriminator
-  if (!isValidNativeWireStepType(disc.type, disc.subType)) {
-    issues.push({
-      code: 'INVALID_WIRE_STEP_TYPE',
-      severity: 'error',
-      path,
-      message: `Step "${step.name}" serializes non-native wire discriminator "${disc.type}"${disc.subType ? `/${disc.subType}` : ''}; EnterpriseOne 9.2 requires ServiceRequest + subType or one of the 8 native step types.`,
-    })
-  }
+  lintStepWireDiscriminator(step, path, discriminator, issues)
   if (getStepKindSpec(step.type)?.componentId !== undefined && !step.udoName?.trim()) {
     issues.push({
       code: 'UNBOUND_STEP',

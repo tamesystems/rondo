@@ -208,7 +208,10 @@ describe('prefetchOrchestrationStepInputs', () => {
     await settle()
     run()
     await settle()
-    expect(get.mock.calls).toEqual([[{ omwObjectName: 'DR_1' }], [{ omwObjectName: 'DR_2' }]])
+    expect(get.mock.calls).toEqual([
+      [{ omwObjectName: 'DR_1', udoType: 'SREQ' }],
+      [{ omwObjectName: 'DR_2', udoType: 'SREQ' }],
+    ])
     expect(onUpdate).toHaveBeenCalled()
     expect(cache.inputsFor(client, 'DR_1')).toEqual([required('a')])
   })

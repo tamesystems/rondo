@@ -35,14 +35,29 @@ describe('OP1-A3a: StudioReadClient live & offline metadata endpoints', () => {
       },
       fetch: async (url) => {
         seenPaths.push(new URL(url).pathname)
-        if (url.endsWith('/getInputs')) {
+        if (url.includes('/udo/getSingle/ORCH/')) {
           return jsonResponse({
-            orchInputs: [{ name: 'OrderNumber', type: 'String', required: true }],
+            omwObjectName: 'ORCH_OrderRelease',
+            name: 'ORCH_OrderRelease',
+            metaData: {
+              name: 'ORCH_OrderRelease',
+              inputTypes: [{ name: 'OrderNumber', type: 'String', required: true }],
+              orchestrationSteps: [],
+            },
           })
         }
-        if (url.endsWith('/getStepInputs')) {
+        if (url.includes('/udo/getSingle/SREQ/')) {
           return jsonResponse({
-            inputs: [{ name: 'F41021.MCU', type: 'String', defaultValue: 'M30' }],
+            omwObjectName: 'SREQ_F41021_Availability',
+            name: 'SREQ_F41021_Availability',
+            metaData: {
+              serviceRequestSteps: [
+                {
+                  type: 'formRequest',
+                  formActions: [{ type: 'input', input: 'F41021.MCU', defaultValue: 'M30' }],
+                },
+              ],
+            },
           })
         }
         return jsonResponse({
@@ -73,8 +88,8 @@ describe('OP1-A3a: StudioReadClient live & offline metadata endpoints', () => {
       },
     ])
     expect(seenPaths).toEqual([
-      '/jderest/studio/orchestrator/getInputs',
-      '/jderest/studio/orchestrator/getStepInputs',
+      '/jderest/studio/udo/getSingle/ORCH/ORCH_OrderRelease',
+      '/jderest/studio/udo/getSingle/SREQ/SREQ_F41021_Availability',
       '/jderest/studio/orchestrator/getAvailableOutputs',
     ])
   })

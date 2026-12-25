@@ -1,3 +1,6 @@
+import { findComponentDescriptor, getStepKindSpec } from '@tamesystems/jde-orchestrator'
+import type { StudioUdoType } from '@tamesystems/jde-orchestrator/studio'
+
 import type { OrchestrationDocument, OrchestrationStepNode } from './graph-ir.ts'
 import type { StepIndex, StepKey } from './step-index.ts'
 import type { StudioReadClient, StudioStepInputInfo } from './studio-client.ts'
@@ -39,6 +42,7 @@ export class StepInputsCache {
     omwObjectName: string,
     isCurrent: () => boolean,
     onUpdate: () => void,
+    udoType?: StudioUdoType,
   ): void {
     const key = cacheKey(client, omwObjectName)
     let entry = this.#entries.get(key)
@@ -46,7 +50,12 @@ export class StepInputsCache {
       return
     }
     if (entry === undefined) {
-      entry = { request: client.getStepInputs({ omwObjectName }) }
+      entry = {
+        request: client.getStepInputs({
+          omwObjectName,
+          ...(udoType ? { udoType } : {}),
+        }),
+      }
       this.#entries.set(key, entry)
     }
     const joined = entry
@@ -101,12 +110,22 @@ export function computeStepUnmappedCounts(
   return counts
 }
 
-function boundNames(steps: readonly OrchestrationStepNode[]): readonly string[] {
-  return steps.flatMap((step) => [
-    ...(step.udoName ? [step.udoName] : []),
-    ...boundNames(step.trueActions),
-    ...boundNames(step.falseActions),
-  ])
+interface BoundStepRef {
+  readonly omwObjectName: string
+  readonly stepType: string
+  readonly udoType?: StudioUdoType | undefined
+}
+
+function boundStepRefs(steps: readonly OrchestrationStepNode[]): readonly BoundStepRef[] {
+  return steps.flatMap((step) => {
+    const componentId = getStepKindSpec(step.type)?.componentId
+    const udoType = componentId ? findComponentDescriptor(componentId).udoType : undefined
+    return [
+      ...(step.udoName ? [{ omwObjectName: step.udoName, stepType: step.type, udoType }] : []),
+      ...boundStepRefs(step.trueActions),
+      ...boundStepRefs(step.falseActions),
+    ]
+  })
 }
 
 export function prefetchOrchestrationStepInputs(
@@ -116,7 +135,12 @@ export function prefetchOrchestrationStepInputs(
   isCurrent: () => boolean,
   onUpdate: () => void,
 ): void {
-  for (const omwObjectName of new Set(boundNames(doc.steps))) {
-    cache.load(client, omwObjectName, isCurrent, onUpdate)
+  const seen = new Set<string>()
+  for (const ref of boundStepRefs(doc.steps)) {
+    if (seen.has(ref.omwObjectName)) {
+      continue
+    }
+    seen.add(ref.omwObjectName)
+    cache.load(client, ref.omwObjectName, isCurrent, onUpdate, ref.udoType)
   }
 }

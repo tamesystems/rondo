@@ -148,11 +148,76 @@ export const WORLD_BEHAVIORS = {
     description:
       'Deterministic barrier window that holds an accepted HTTP request in flight until the test releases or drops it.',
   },
-  'studio.udo.read': {
-    id: 'studio.udo.read',
+  'studio.version': {
+    id: 'studio.version',
+    provenance: 'recorded:fixtures/jde/orchestrator--studio-version-live--ordinary--success.json',
+    description:
+      'Orchestrator Studio POST /jderest/studio/getStudioVersion returns the recorded Tools 9.2.26.2 version payload.',
+  },
+  'studio.action-security': {
+    id: 'studio.action-security',
+    provenance:
+      'recorded:fixtures/jde/orchestrator--studio-action-security-orch-live--ordinary--success.json',
+    description:
+      'Orchestrator Studio POST /jderest/studio/udo/getActionSecurity/* returns the recorded UDO action security shape.',
+  },
+  'studio.tree-list': {
+    id: 'studio.tree-list',
     provenance: 'assumed',
     description:
-      'Orchestrator Studio read endpoints (/jderest/studio/*) serving deterministic UDO catalog, definition, security, and dependency shapes.',
+      'Orchestrator Studio POST /jderest/studio/udo/getTreeList/* and getTreeListForSubType/* return grouped UDO catalog trees.',
+  },
+  'studio.single-udo': {
+    id: 'studio.single-udo',
+    provenance: 'assumed',
+    description:
+      'Orchestrator Studio POST /jderest/studio/udo/getSingle/* and readSingle/* return UDO envelope and family metaData.',
+  },
+  'studio.dependencies': {
+    id: 'studio.dependencies',
+    provenance: 'assumed',
+    description:
+      'Orchestrator Studio POST /jderest/studio/udo/dependencies/* returns reverse usedBy dependency entries matching EnterpriseOne 9.2.26.2.',
+  },
+  'studio.scheduler': {
+    id: 'studio.scheduler',
+    provenance: 'assumed',
+    description:
+      'Orchestrator Studio POST /jderest/studio/scheduler/getSchedulerData returns nested scheduler.isStarted and services[].autoStartJob fields.',
+  },
+  'studio.available-outputs': {
+    id: 'studio.available-outputs',
+    provenance: 'assumed',
+    description:
+      'Orchestrator Studio POST /jderest/studio/orchestrator/getAvailableOutputs validates { genericInput } JSON string and returns the { array: [{ attr, children }] } output tree.',
+  },
+  'studio.udo.save': {
+    id: 'studio.udo.save',
+    provenance: 'assumed',
+    description:
+      'Orchestrator Studio POST /jderest/studio/udo/save/* and delete/* persist UDOs and stamp server-side omwObjectName, studioVersion, productCode, and updateTime.',
+  },
+  'studio.e1-launch-url': {
+    id: 'studio.e1-launch-url',
+    provenance: 'assumed',
+    description:
+      'Orchestrator Studio POST /jderest/studio/getE1LaunchUrl returns { genericInput } E1Menu launch base URL.',
+  },
+  'studio.categories': {
+    id: 'studio.categories',
+    provenance: 'assumed',
+    description:
+      'Orchestrator Studio POST /jderest/studio/udo/getcategories/* returns { categories[] }.',
+  },
+  'studio.notes': {
+    id: 'studio.notes',
+    provenance: 'assumed',
+    description: 'Orchestrator Studio POST /jderest/studio/udo/getnotes/* returns { notes[] }.',
+  },
+  'studio.open-api-catalog': {
+    id: 'studio.open-api-catalog',
+    provenance: 'assumed',
+    description: 'AIS GET /jderest/v3/open-api-catalog3 returns OpenAPI operation paths.',
   },
   'studio.udo.export-zip': {
     id: 'studio.udo.export-zip',

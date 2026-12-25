@@ -510,23 +510,38 @@ describe('Studio catalog evidence', () => {
 })
 
 describe('Studio live orchestrator metadata endpoints (OP1-A3a)', () => {
-  it('AT1: dispatches POST /jderest/studio/orchestrator/getInputs and parses native input shapes', async () => {
+  it('AT1: getInputs reads UDO metadata via getSingle and extracts typed inputs across ORCH and NTF', async () => {
     const requests: { url: string; method?: string | undefined; body?: string | undefined }[] = []
     const responses: unknown[] = [
       {
-        inputs: [
-          {
-            name: 'BranchPlant',
-            type: 'String',
-            required: true,
-            defaultValue: 'M30',
-            description: 'Business Unit',
-          },
-        ],
+        omwObjectName: 'ORCH_260101001',
+        name: 'OrderRelease',
+        metaData: {
+          inputTypes: [
+            {
+              name: 'BranchPlant',
+              type: 'String',
+              required: true,
+              defaultValue: 'M30',
+              description: 'Business Unit',
+            },
+          ],
+        },
       },
-      { inputTypes: [{ name: 'Quantity', dataType: 9, required: 'false', defaultValue: 10 }] },
-      { orchInputs: [{ inputName: 'ItemNumber', inputType: 'String', label: 'Item' }] },
-      ['LotNumber', { id: 'Location', type: 'String' }],
+      {
+        omwObjectName: 'ORCH_260101001',
+        name: 'OrderRelease',
+        metaData: {
+          inputTypes: [{ name: 'Quantity', dataType: 9, required: 'false', defaultValue: 10 }],
+        },
+      },
+      {
+        omwObjectName: 'NTF_1712150002JDE',
+        name: 'Amortization',
+        metaData: {
+          messageBody: 'There are ${records} lease(s).',
+        },
+      },
     ]
     let index = 0
     const client = createStudioReadClient({
@@ -558,32 +573,63 @@ describe('Studio live orchestrator metadata endpoints (OP1-A3a)', () => {
       },
     ])
     expect(requests[0]).toMatchObject({
-      url: 'https://ais.example.com/jderest/studio/orchestrator/getInputs',
+      url: 'https://ais.example.com/jderest/studio/udo/getSingle/ORCH/ORCH_260101001',
       method: 'POST',
     })
-    expect(JSON.parse(requests[0]?.body ?? '{}')).toEqual({
-      omwObjectName: 'ORCH_260101001',
-      udoType: 'ORCH',
-    })
 
-    const fromInputTypes = await client.getInputs('ORCH_260101001')
-    expect(fromInputTypes).toEqual([
+    expect(await client.getInputs('ORCH_260101001')).toEqual([
       { name: 'Quantity', type: 'Numeric', required: false, defaultValue: '10' },
     ])
-    expect(JSON.parse(requests[1]?.body ?? '{}')).toEqual({ omwObjectName: 'ORCH_260101001' })
-
-    expect(await client.getInputs('ORCH_260101001')).toEqual([
-      { name: 'ItemNumber', type: 'String', description: 'Item' },
+    expect(await client.getInputs('NTF_1712150002JDE', 'NTF')).toEqual([
+      { name: 'records', type: 'String' },
     ])
-    expect(await client.getInputs('ORCH_260101001')).toEqual([
-      { name: 'LotNumber', type: 'String' },
-      { name: 'Location', type: 'String' },
-    ])
+    expect(requests[2]).toMatchObject({
+      url: 'https://ais.example.com/jderest/studio/udo/getSingle/NTF/NTF_1712150002JDE',
+      method: 'POST',
+    })
     expect(await client.getInputs('   ')).toEqual([])
   })
 
-  it('AT2: dispatches POST /jderest/studio/orchestrator/getStepInputs and parses step inputs', async () => {
+  it('AT2: getStepInputs reads UDO metadata via getSingle and extracts real service/rule/LEX step inputs', async () => {
     const requests: { url: string; method?: string | undefined; body?: string | undefined }[] = []
+    const responses: unknown[] = [
+      {
+        omwObjectName: 'SREQ_F41021_Availability',
+        name: 'SREQ_F41021_Availability',
+        metaData: {
+          serviceRequestSteps: [
+            {
+              type: 'dataRequest',
+              dataRequest: {
+                query: {
+                  condition: [
+                    {
+                      controlId: 'F41021.MCU',
+                      value: [{ content: '${BranchPlant}' }],
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      },
+      {
+        omwObjectName: 'RUL_2104140003JDE',
+        name: 'IsUpdate',
+        metaData: {
+          conditions: [
+            {
+              operator: '=',
+              type: 'Boolean',
+              value1: { value: 'Result' },
+              value2: { literalValue: true, value: 'true' },
+            },
+          ],
+        },
+      },
+    ]
+    let index = 0
     const client = createStudioReadClient({
       session: {
         endpoint: 'https://ais.example.com/jderest',
@@ -598,12 +644,7 @@ describe('Studio live orchestrator metadata endpoints (OP1-A3a)', () => {
           method: init?.method,
           body: typeof init?.body === 'string' ? init.body : undefined,
         })
-        return jsonResponse({
-          stepInputs: [
-            { name: 'F41021.MCU', type: 'String', required: true, description: 'Branch/Plant' },
-            { name: 'F41021.LITM', dataType: 2, defaultValue: '210' },
-          ],
-        })
+        return jsonResponse(responses[index++] ?? {})
       },
     })
 
@@ -612,24 +653,24 @@ describe('Studio live orchestrator metadata endpoints (OP1-A3a)', () => {
       stepType: 'ServiceRequest',
       subType: 'DATA_REQUEST',
       udoType: 'SREQ',
-      metaData: { targetName: 'F41021' },
+      metaData: { inputs: [{ name: 'DraftExtra', type: 'String' }] },
     })
 
     expect(inputs).toEqual([
-      { name: 'F41021.MCU', type: 'String', required: true, description: 'Branch/Plant' },
-      { name: 'F41021.LITM', type: 'String', defaultValue: '210' },
+      { name: 'BranchPlant', type: 'String' },
+      { name: 'DraftExtra', type: 'String' },
     ])
-    expect(requests).toHaveLength(1)
     expect(requests[0]).toMatchObject({
-      url: 'https://ais.example.com/jderest/studio/orchestrator/getStepInputs',
+      url: 'https://ais.example.com/jderest/studio/udo/getSingle/SREQ/SREQ_F41021_Availability',
       method: 'POST',
     })
-    expect(JSON.parse(requests[0]?.body ?? '{}')).toEqual({
-      omwObjectName: 'SREQ_F41021_Availability',
-      stepType: 'ServiceRequest',
-      subType: 'DATA_REQUEST',
-      udoType: 'SREQ',
-      metaData: { targetName: 'F41021' },
+
+    expect(await client.getStepInputs({ omwObjectName: 'RUL_2104140003JDE' })).toEqual([
+      { name: 'Result', type: 'Boolean' },
+    ])
+    expect(requests[1]).toMatchObject({
+      url: 'https://ais.example.com/jderest/studio/udo/getSingle/RULE/RUL_2104140003JDE',
+      method: 'POST',
     })
     expect(await client.getStepInputs({ omwObjectName: '  ' })).toEqual([])
   })
@@ -638,15 +679,36 @@ describe('Studio live orchestrator metadata endpoints (OP1-A3a)', () => {
     const requests: { url: string; method?: string | undefined; body?: string | undefined }[] = []
     const responses: unknown[] = [
       {
-        availableOutputs: [
+        array: [
           {
-            name: 'AvailableQty',
-            type: 'Numeric',
-            stepId: 'step_lookup_lot',
-            stepName: 'Check the lot',
-            scope: 'step',
-            isArray: false,
-            description: 'Quantity on Hand',
+            attr: { id: '-2', stepType: 'orch_system_values', root: true },
+            children: [
+              {
+                attr: {
+                  id: '-2-0',
+                  outputID: 'User Name',
+                  field: 'User Name',
+                  type: 'String',
+                  grid: false,
+                  root: false,
+                },
+              },
+            ],
+          },
+          {
+            attr: { id: '2', stepType: 'RULE', name: 'Check the lot', root: true },
+            children: [
+              {
+                attr: {
+                  id: '2-0',
+                  outputID: 'AvailableQty',
+                  field: 'AvailableQty',
+                  type: 'Numeric',
+                  grid: false,
+                  root: false,
+                },
+              },
+            ],
           },
         ],
       },
@@ -698,20 +760,25 @@ describe('Studio live orchestrator metadata endpoints (OP1-A3a)', () => {
     const meta = { name: 'ORCH_InventoryTransfer', orchestrationSteps: [{ id: 'step_lookup_lot' }] }
     expect(await client.getAvailableOutputs(meta)).toEqual([
       {
+        name: 'User Name',
+        type: 'String',
+        scope: 'system',
+      },
+      {
         name: 'AvailableQty',
         type: 'Numeric',
-        stepId: 'step_lookup_lot',
+        stepId: '2',
         stepName: 'Check the lot',
         scope: 'step',
-        isArray: false,
-        description: 'Quantity on Hand',
       },
     ])
     expect(requests[0]).toMatchObject({
       url: 'https://ais.example.com/jderest/studio/orchestrator/getAvailableOutputs',
       method: 'POST',
     })
-    expect(JSON.parse(requests[0]?.body ?? '{}')).toEqual(meta)
+    expect(
+      JSON.parse((JSON.parse(requests[0]?.body ?? '{}') as { genericInput: string }).genericInput),
+    ).toEqual(meta)
 
     expect(await client.getAvailableOutputs(meta)).toEqual([
       { name: 'Rows', type: 'Array', stepName: 'Query F41021', isArray: true },

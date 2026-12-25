@@ -29,7 +29,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./analyze": "./src/analyze.ts",
-    "./studio": "./src/studio.ts"
+    "./studio": "./src/studio.ts",
+    "./testing": "./src/testing.ts"
   },
   "publishConfig": {
     "exports": {
@@ -44,6 +45,10 @@
       "./studio": {
         "types": "./dist/studio.d.mts",
         "default": "./dist/studio.mjs"
+      },
+      "./testing": {
+        "types": "./dist/testing.d.mts",
+        "default": "./dist/testing.mjs"
       }
     },
     "access": "public",

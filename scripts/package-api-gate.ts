@@ -916,7 +916,9 @@ export function prepareIsolatedConsumerEnv(
     throw new Error(`No ecosystem packages found under ${packagesRoot}.`)
   }
 
-  const tempRoot = mkdtempSync(join(options.tempBaseDir ?? tmpdir(), 'rondo-pkg-api-gate-'))
+  const tempRoot = realpathSync(
+    mkdtempSync(join(options.tempBaseDir ?? tmpdir(), 'rondo-pkg-api-gate-')),
+  )
   const packDir = join(tempRoot, 'packs')
   const consumerDir = join(tempRoot, 'consumer')
   mkdirSync(packDir, { recursive: true })

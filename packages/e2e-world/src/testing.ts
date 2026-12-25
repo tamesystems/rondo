@@ -13,6 +13,12 @@ import { listWorldBehaviors } from './provenance.ts'
 import type { WorldBehaviorProvenance } from './provenance.ts'
 import { WorldState } from './state.ts'
 import {
+  createStudioWorldState,
+  routeStudioWorld,
+  STUDIO_ORCH_FIXTURES,
+  type StudioWorldState,
+} from './studio-routes.ts'
+import {
   WorldRequestError,
   WorldStrictnessError,
   type JasHostOptions,
@@ -138,6 +144,7 @@ interface ArmedBarrier {
 interface WorldRuntime {
   readonly options: CreateWorldOptions
   readonly state: WorldState
+  readonly studioState: StudioWorldState
   readonly log: WorldWireEvent[]
   readonly violations: WorldViolation[]
   readonly waiters: Set<Waiter>
@@ -384,246 +391,6 @@ function shellRoute(url: URL, runtime: WorldRuntime): { readonly reply: RouteRep
   }
 }
 
-const EMPTY_PKZIP_BYTES = new Uint8Array([
-  0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-])
-
-interface WorldStudioOrchFixture {
-  readonly omwObjectName: string
-  readonly name: string
-  readonly description: string
-  readonly productCode: string
-  readonly category: string
-  readonly metaData: Readonly<Record<string, unknown>>
-  readonly liveResponse: Readonly<Record<string, unknown>>
-}
-
-const STUDIO_ORCH_FIXTURES: readonly WorldStudioOrchFixture[] = [
-  {
-    omwObjectName: 'ORCH_260101003',
-    name: 'ORCH_CustomerLookup',
-    description: 'Reads F0101 Address Book customer details.',
-    productCode: '01',
-    category: 'Order Management',
-    metaData: {
-      name: 'ORCH_CustomerLookup',
-      description: 'Reads F0101 Address Book customer details.',
-      productCode: '01',
-      category: 'Order Management',
-      version: 'v3',
-      inputTypes: [{ name: 'AddressNumber', type: 'String', required: true, defaultValue: '4242' }],
-      outputs: [{ name: 'AlphaName', source: 'F0101.ALPH', type: 'String' }],
-      orchestrationSteps: [
-        {
-          id: 'step_ab_read',
-          name: 'Query F0101 Address Book',
-          type: 'ServiceRequest',
-          subType: 'DATA_REQUEST',
-          omwObjectName: 'SREQ_F0101_Lookup',
-          transformations: [{ input: 'AddressNumber', output: 'F0101.AN8' }],
-        },
-      ],
-    },
-    liveResponse: {
-      jde__status: 'SUCCESS',
-      AlphaName: 'ACME_CUSTOMER_ORCH_A',
-      CreditLimit: 50000,
-    },
-  },
-  {
-    omwObjectName: 'ORCH_260101004',
-    name: 'ORCH_ItemAvailability',
-    description: 'Reads F41021 item location availability.',
-    productCode: '41',
-    category: 'Warehouse',
-    metaData: {
-      name: 'ORCH_ItemAvailability',
-      description: 'Reads F41021 item location availability.',
-      productCode: '41',
-      category: 'Warehouse',
-      version: 'v3',
-      inputTypes: [{ name: 'ItemNumber', type: 'String', required: true, defaultValue: '210' }],
-      outputs: [{ name: 'QuantityOnHand', source: 'F41021.PQOH', type: 'Numeric' }],
-      orchestrationSteps: [
-        {
-          id: 'step_f41021_read',
-          name: 'Query F41021 Item Location',
-          type: 'ServiceRequest',
-          subType: 'DATA_REQUEST',
-          omwObjectName: 'SREQ_F41021_Availability',
-          transformations: [{ input: 'ItemNumber', output: 'F41021.LITM' }],
-        },
-      ],
-    },
-    liveResponse: {
-      jde__status: 'SUCCESS',
-      ItemNumber: '210',
-      QuantityOnHand: 42,
-    },
-  },
-]
-
-function studioJson(payload: unknown): RouteReply {
-  return {
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify(payload),
-    provenanceId: 'studio.udo.read',
-  }
-}
-
-const STUDIO_EXACT_ROUTES: Readonly<Record<string, () => RouteReply>> = {
-  '/jderest/studio/getStudioVersion': () =>
-    studioJson({ version: '9.2.26.2', defaultThreads: '10', maxThreads: '50' }),
-  '/jderest/studio/getE1LaunchUrl': () =>
-    studioJson({ genericInput: 'http://127.0.0.1/jde/E1Menu.maf' }),
-  '/jderest/studio/scheduler/getSchedulerData': () =>
-    studioJson({ autoStartScheduler: false, services: [] }),
-  '/jderest/studio/orchestrator/getStepInputs': () => studioJson({ inputs: [] }),
-  '/jderest/studio/udo/getTreeList/ORCH': () =>
-    studioJson([
-      {
-        text: 'Shared',
-        groupId: '4',
-        id: '4',
-        children: STUDIO_ORCH_FIXTURES.map((fixture) => ({
-          attr: {
-            id: `4:${fixture.omwObjectName}`,
-            omwObjectName: fixture.omwObjectName,
-            name: fixture.name,
-            description: fixture.description,
-            prodCode: fixture.productCode,
-            category: fixture.category,
-            group: '4',
-          },
-        })),
-      },
-    ]),
-}
-
-function findStudioOrchFixture(id: string): WorldStudioOrchFixture | undefined {
-  const upper = id.toUpperCase()
-  return STUDIO_ORCH_FIXTURES.find(
-    (fixture) =>
-      fixture.omwObjectName.toUpperCase() === upper || fixture.name.toUpperCase() === upper,
-  )
-}
-
-function routeStudioUdoPattern(pathname: string): RouteReply | undefined {
-  if (/^\/jderest\/studio\/udo\/getActionSecurity\/[^/]+$/.test(pathname)) {
-    const udoType = decodeURIComponent(pathname.split('/').at(-1) ?? 'ORCH')
-    return studioJson({
-      udoType,
-      objectTypeEnabled: true,
-      createAuthority: true,
-      reserveAuthority: true,
-      publishAuthority: true,
-    })
-  }
-  if (/^\/jderest\/studio\/udo\/getcategories\/[^/]+$/.test(pathname)) {
-    return studioJson({ categories: ['Order Management', 'Warehouse'] })
-  }
-  if (
-    /^\/jderest\/studio\/udo\/getTreeList(?:ForSubType)?\/.+$/.test(pathname) ||
-    /^\/jderest\/studio\/udo\/dependencies\/.+$/.test(pathname)
-  ) {
-    return studioJson([])
-  }
-  if (/^\/jderest\/studio\/udo\/getnotes\/.+$/.test(pathname)) {
-    return studioJson({ notes: [] })
-  }
-  if (/^\/jderest\/studio\/importexport\/export\/(?:true|false)$/.test(pathname)) {
-    return {
-      status: 200,
-      contentType: 'application/zip',
-      body: EMPTY_PKZIP_BYTES,
-      provenanceId: 'studio.udo.export-zip',
-    }
-  }
-  return undefined
-}
-
-const STUDIO_SREQ_FIXTURES: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
-  SREQ_F0101_Lookup: {
-    omwObjectName: 'SREQ_F0101_Lookup',
-    name: 'SREQ_F0101_Lookup',
-    udoType: 'SREQ',
-    subType: 'DATA_REQUEST',
-    description: 'Reads F0101 Address Book.',
-    productCode: '01',
-    group: '4',
-    metaData: {
-      name: 'SREQ_F0101_Lookup',
-      type: 'DataRequest',
-      dataRequest: { targetName: 'F0101', targetType: 'table', dataServiceType: 'BROWSE' },
-    },
-  },
-  SREQ_F41021_Availability: {
-    omwObjectName: 'SREQ_F41021_Availability',
-    name: 'SREQ_F41021_Availability',
-    udoType: 'SREQ',
-    subType: 'DATA_REQUEST',
-    description: 'Reads F41021 Item Location.',
-    productCode: '41',
-    group: '4',
-    metaData: {
-      name: 'SREQ_F41021_Availability',
-      type: 'DataRequest',
-      dataRequest: { targetName: 'F41021', targetType: 'table', dataServiceType: 'BROWSE' },
-    },
-  },
-}
-
-function routeStudioSingleOrch(method: string, pathname: string): RouteReply | undefined {
-  const singleMatch = /^\/jderest\/studio\/udo\/(?:getSingle|readSingle)\/([^/]+)\/([^/]+)$/.exec(
-    pathname,
-  )
-  if (singleMatch !== null) {
-    const omwId = decodeURIComponent(singleMatch[2] ?? '')
-    const foundSreq = STUDIO_SREQ_FIXTURES[omwId]
-    if (foundSreq !== undefined) {
-      return studioJson(foundSreq)
-    }
-    const found = findStudioOrchFixture(omwId)
-    if (found !== undefined) {
-      return studioJson({
-        omwObjectName: found.omwObjectName,
-        name: found.name,
-        udoType: 'ORCH',
-        description: found.description,
-        productCode: found.productCode,
-        category: found.category,
-        group: '4',
-        metaData: found.metaData,
-      })
-    }
-  }
-  const orchMatch = /^\/jderest\/(?:v3\/)?orchestrator\/([^/]+)$/.exec(pathname)
-  if (orchMatch !== null && method === 'POST') {
-    const found = findStudioOrchFixture(decodeURIComponent(orchMatch[1] ?? ''))
-    if (found !== undefined) {
-      return {
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(found.liveResponse),
-        provenanceId: 'demo.query.customer-lookup',
-      }
-    }
-  }
-  return undefined
-}
-
-function routeStudioOrchExtras(method: string, pathname: string): RouteReply | undefined {
-  if (method === 'GET' && pathname === '/jderest/v3/open-api-catalog3') {
-    return studioJson({ paths: {} })
-  }
-  const exact = STUDIO_EXACT_ROUTES[pathname]
-  if (exact !== undefined) {
-    return exact()
-  }
-  return routeStudioUdoPattern(pathname) ?? routeStudioSingleOrch(method, pathname)
-}
-
 function appendStudioDiscoverEntries(reply: RouteReply): RouteReply {
   if (typeof reply.body !== 'string') {
     return reply
@@ -705,7 +472,12 @@ function executeKnownRoute(input: {
   if (!url.pathname.startsWith('/jderest/')) {
     return undefined
   }
-  const studioReply = routeStudioOrchExtras(method, url.pathname)
+  const studioReply = routeStudioWorld({
+    method,
+    pathname: url.pathname,
+    parsedBody: input.parsedBody,
+    state: runtime.studioState,
+  })
   if (studioReply !== undefined) {
     return studioReply
   }
@@ -1142,6 +914,7 @@ export async function createWorld(options: CreateWorldOptions = {}): Promise<Wor
   const runtime: WorldRuntime = {
     options,
     state: new WorldState(),
+    studioState: createStudioWorldState(),
     log: [],
     violations: [],
     waiters: new Set(),

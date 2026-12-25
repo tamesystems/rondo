@@ -1,5 +1,3 @@
-import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { createAisRestClient, isOutcomeUnknownError } from '../packages/jde-ais/src/index.ts'
@@ -26,6 +24,8 @@ import {
   type StudioReadSession,
   type StudioWritePolicy,
 } from '../packages/jde-orchestrator/src/studio.ts'
+import { runStudioContractSuite } from '../packages/jde-orchestrator/src/testing.ts'
+import { parseDotEnvFile, resolveLocalhostFetch } from './live-jde-transport.ts'
 
 // Gate 3 Verification Harness for `@tamesystems/jde-orchestrator` Studio write graduation.
 // Proves all 4 offline contract invariants and, with `--live`, executes a zero-residue
@@ -375,76 +375,6 @@ export async function runOfflineGate3Verification(): Promise<Gate3VerificationRe
   }
 }
 
-function parseDotEnvFile(filePath: string): Record<string, string> {
-  if (!existsSync(filePath)) {
-    return {}
-  }
-  const out: Record<string, string> = {}
-  for (const rawLine of readFileSync(filePath, 'utf8').split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (line === '' || line.startsWith('#')) {
-      continue
-    }
-    const eq = line.indexOf('=')
-    if (eq <= 0) {
-      continue
-    }
-    const key = line.slice(0, eq).trim()
-    let val = line.slice(eq + 1).trim()
-    if ((val.startsWith("'") && val.endsWith("'")) || (val.startsWith('"') && val.endsWith('"'))) {
-      val = val.slice(1, -1)
-    }
-    out[key] = val
-  }
-  return out
-}
-
-function isLocalhostUrl(url: string): boolean {
-  const { hostname } = new URL(url)
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
-}
-
-function extractRequestUrlString(input: string | URL | Request): string {
-  if (typeof input === 'string') {
-    return input
-  }
-  if (input instanceof URL) {
-    return input.href
-  }
-  return input.url
-}
-
-function createLocalhostInsecureCurlFetch(): typeof globalThis.fetch {
-  return async (input, init) => {
-    const url = extractRequestUrlString(input)
-    if (!isLocalhostUrl(url)) {
-      throw new Error(`Refusing insecure TLS for non-localhost URL: ${url}`)
-    }
-    const method = (init?.method ?? 'GET').toUpperCase()
-    const args: string[] = ['-sS', '-k', '-w', '\n%{http_code}', '-X', method]
-    for (const [k, v] of new Headers(init?.headers).entries()) {
-      args.push('-H', `${k}: ${v}`)
-    }
-    const bodyText = typeof init?.body === 'string' ? init.body : undefined
-    if (bodyText !== undefined) {
-      args.push('--data-binary', '@-')
-    }
-    args.push(url)
-    const raw = execFileSync('curl', args, {
-      encoding: 'utf8',
-      input: bodyText,
-      maxBuffer: 16 * 1024 * 1024,
-    })
-    const split = raw.lastIndexOf('\n')
-    const body = split >= 0 ? raw.slice(0, split) : ''
-    const status = Number(split >= 0 ? raw.slice(split + 1).trim() : '0')
-    return new Response(body, {
-      status: status || 500,
-      headers: { 'Content-Type': 'application/json' },
-    })
-  }
-}
-
 async function deleteProbePersonalUdo(options: {
   readonly origin: string
   readonly session: StudioReadSession
@@ -522,6 +452,49 @@ function readTokenProjectName(rawEnvelope: unknown, fallback: string): string {
     }
   }
   return fallback
+}
+
+async function findOrphanedProbe(
+  readClient: StudioReadClient,
+  probeName: string,
+  fallbackProject: string,
+): Promise<{ readonly id: string; readonly tokenProjectName: string } | undefined> {
+  const maybeTree = await readClient.listComponentTree('orchestration').catch(() => [])
+  const found = maybeTree.find((item) => item.name === probeName)
+  if (found === undefined) {
+    return undefined
+  }
+  const fetched = await readClient.getSingleUdo('ORCH', found.omwObjectName).catch(() => undefined)
+  return {
+    id: found.omwObjectName,
+    tokenProjectName: readTokenProjectName(fetched?.rawEnvelope, fallbackProject),
+  }
+}
+
+async function cleanupLiveProbe(options: {
+  readonly origin: string
+  readonly session: StudioReadSession
+  readonly readClient: StudioReadClient
+  readonly fetchFn: typeof globalThis.fetch
+  readonly probeName: string
+  readonly createdId: string | undefined
+  readonly tokenProjectName: string
+}): Promise<void> {
+  const target =
+    options.createdId !== undefined
+      ? { id: options.createdId, tokenProjectName: options.tokenProjectName }
+      : await findOrphanedProbe(options.readClient, options.probeName, options.tokenProjectName)
+  if (target === undefined) {
+    return
+  }
+  await deleteProbePersonalUdo({
+    origin: options.origin,
+    session: options.session,
+    omwObjectName: target.id,
+    name: options.probeName,
+    tokenProjectName: target.tokenProjectName,
+    fetchFn: options.fetchFn,
+  })
 }
 
 async function runLiveStudioRoundTripChecks(options: {
@@ -626,16 +599,15 @@ async function runLiveStudioRoundTripChecks(options: {
       detail: `newFp=${updated.newFingerprint}, committed=${committedRec.status}, preEdit=${divergedRec.status}`,
     })
   } finally {
-    if (createdId !== undefined) {
-      await deleteProbePersonalUdo({
-        origin: options.origin,
-        session: options.session,
-        omwObjectName: createdId,
-        name: probeName,
-        tokenProjectName,
-        fetchFn: options.fetchFn,
-      })
-    }
+    await cleanupLiveProbe({
+      origin: options.origin,
+      session: options.session,
+      readClient: options.readClient,
+      fetchFn: options.fetchFn,
+      probeName,
+      createdId,
+      tokenProjectName,
+    })
   }
 
   const afterTree = await options.readClient.listComponentTree('orchestration')
@@ -672,10 +644,7 @@ async function runLiveDvProbe(options: {
     }
   }
 
-  const fetchFn =
-    options.insecureLocalTls && isLocalhostUrl(options.aisUrl)
-      ? createLocalhostInsecureCurlFetch()
-      : globalThis.fetch
+  const fetchFn = resolveLocalhostFetch(options.aisUrl, options.insecureLocalTls)
   const origin = options.aisUrl.replace(/\/+$/, '').replace(/\/jderest$/i, '')
 
   const auth = createAisTokenAuthClient({
@@ -734,6 +703,22 @@ async function runLiveDvProbe(options: {
       fetchFn,
     })
     checks.push(...roundTripChecks)
+
+    const contractReport = await runStudioContractSuite({
+      readClient,
+      maxSampleOrchs: 10,
+    })
+    for (const item of contractReport.checks) {
+      if (item.status === 'skipped') {
+        continue
+      }
+      checks.push({
+        id: `live-contract-${item.id}`,
+        label: item.label,
+        status: item.status,
+        detail: item.detail,
+      })
+    }
   } finally {
     await auth.logout(authSession).catch(() => undefined)
   }

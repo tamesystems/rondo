@@ -2036,11 +2036,11 @@
           },
           {
             "file": "packages/jde-orchestrator/src/studio.test.ts",
-            "name": "AT1: dispatches POST /jderest/studio/orchestrator/getInputs and parses native input shapes"
+            "name": "AT1: getInputs reads UDO metadata via getSingle and extracts typed inputs across ORCH and NTF"
           },
           {
             "file": "packages/jde-orchestrator/src/studio.test.ts",
-            "name": "AT2: dispatches POST /jderest/studio/orchestrator/getStepInputs and parses step inputs"
+            "name": "AT2: getStepInputs reads UDO metadata via getSingle and extracts real service/rule/LEX step inputs"
           },
           {
             "file": "packages/jde-orchestrator/src/studio.test.ts",
@@ -5140,7 +5140,7 @@
           },
           {
             "file": "scripts/package-api-gate.test.ts",
-            "name": "derives all 10 ecosystem packages and 39 .api.md reports and matches e2e/inventory/package-api.json byte-for-byte"
+            "name": "derives all 10 ecosystem packages and 40 .api.md reports and matches e2e/inventory/package-api.json byte-for-byte"
           },
           {
             "file": "scripts/package-api-gate.test.ts",

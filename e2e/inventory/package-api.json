@@ -2,10 +2,10 @@
   "generatedBy": "scripts/derive-package-api.ts",
   "summary": {
     "packages": 10,
-    "entryPoints": 39,
-    "total": 1437,
-    "runtime": 466,
-    "type": 971
+    "entryPoints": 40,
+    "total": 1444,
+    "runtime": 467,
+    "type": 977
   },
   "packages": [
     "@tamesystems/durable-effects",
@@ -393,6 +393,17 @@
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md",
       "runtimeCount": 32,
       "typeCount": 72
+    },
+    {
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./testing",
+      "specifier": "@tamesystems/jde-orchestrator/testing",
+      "typesPath": "./dist/testing.d.mts",
+      "defaultPath": "./dist/testing.mjs",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.testing.api.md",
+      "runtimeCount": 1,
+      "typeCount": 6
     },
     {
       "packageName": "@tamesystems/jde-testing",
@@ -13837,6 +13848,83 @@
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.studio.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/testing#StudioContractCheckItem",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./testing",
+      "specifier": "@tamesystems/jde-orchestrator/testing",
+      "name": "StudioContractCheckItem",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.testing.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/testing#StudioContractProbeDelete",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./testing",
+      "specifier": "@tamesystems/jde-orchestrator/testing",
+      "name": "StudioContractProbeDelete",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.testing.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/testing#StudioContractReadClient",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./testing",
+      "specifier": "@tamesystems/jde-orchestrator/testing",
+      "name": "StudioContractReadClient",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.testing.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/testing#StudioContractSuiteOptions",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./testing",
+      "specifier": "@tamesystems/jde-orchestrator/testing",
+      "name": "StudioContractSuiteOptions",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.testing.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/testing#StudioContractSuiteReport",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./testing",
+      "specifier": "@tamesystems/jde-orchestrator/testing",
+      "name": "StudioContractSuiteReport",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.testing.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/testing#StudioContractWriteClient",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./testing",
+      "specifier": "@tamesystems/jde-orchestrator/testing",
+      "name": "StudioContractWriteClient",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.testing.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator/testing#runStudioContractSuite",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": "./testing",
+      "specifier": "@tamesystems/jde-orchestrator/testing",
+      "name": "runStudioContractSuite",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.testing.api.md"
     },
     {
       "id": "@tamesystems/jde-testing#AISBinaryUploadPart",

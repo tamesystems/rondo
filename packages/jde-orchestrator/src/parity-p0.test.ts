@@ -228,6 +228,36 @@ describe('Wave 1 (P0) — Native JDE 9.2.26.2 Wire Discriminators & New Step Ser
       lintOrchestrationDocument(updated).some((i) => i.code === 'INVALID_WIRE_STEP_TYPE'),
     ).toBe(false)
   })
+
+  it('warns instead of failing on Oracle pre-9.2.4 bound ServiceRequest steps without subType, while erroring on unbound ones', () => {
+    const boundLegacy = parseOrchestrationMetadata(
+      {
+        name: 'JDE_ORCH_LegacyBound',
+        orchestrationSteps: [
+          {
+            type: 'ServiceRequest',
+            name: 'Legacy_Lookup',
+            omwObjectName: 'SRE_1807310009JDE',
+          },
+        ],
+      },
+      { omwObjectName: 'ORC_1808010003JDE' },
+    )
+    expect(lintOrchestrationDocument(boundLegacy)).toContainEqual(
+      expect.objectContaining({ code: 'INVALID_WIRE_STEP_TYPE', severity: 'warning' }),
+    )
+
+    const unboundLegacy = parseOrchestrationMetadata(
+      {
+        name: 'JDE_ORCH_Unbound',
+        orchestrationSteps: [{ type: 'ServiceRequest', name: 'Missing_Sreq' }],
+      },
+      { omwObjectName: 'ORC_UNBOUND' },
+    )
+    expect(lintOrchestrationDocument(unboundLegacy)).toContainEqual(
+      expect.objectContaining({ code: 'INVALID_WIRE_STEP_TYPE', severity: 'error' }),
+    )
+  })
 })
 
 describe('Wave 1 (P0) — 100% Exact Zero-Delta No-Op Round-Trip Across All 15 Live Families', () => {

@@ -96,6 +96,35 @@ it('normalizes scheduler flags and service lists without inventing missing telem
     ],
   })
   expect(parse({ status: 'running', jobs: [] }).engineStatus).toBe('running')
+  expect(
+    parse({
+      f980059Available: true,
+      scheduler: { isStarted: true, isResilient: true, isSchedulerServer: true },
+      services: [
+        {
+          jobEndpointRequested: 'NTF_1712150002JDE',
+          omwServiceObjectName: 'NTF_1712150002JDE',
+          serviceLongEndpoint: 'JDE_NOTIFY_15_AmortizationSchedulesMissing',
+          omwScheduleLongName: 'JDE_Schedule_8_AM',
+          scheduleCronString: '0 0 8 1/1 * ? *',
+          autoStartJob: false,
+        },
+      ],
+    }),
+  ).toMatchObject({
+    provenance: 'live',
+    engineStatus: 'running',
+    services: [
+      {
+        jobName: 'NTF_1712150002JDE',
+        serviceName: 'JDE_NOTIFY_15_AmortizationSchedulesMissing',
+        scheduleName: 'JDE_Schedule_8_AM',
+        intervalLabel: '0 0 8 1/1 * ? *',
+        autoStart: false,
+        status: 'unknown',
+      },
+    ],
+  })
 })
 
 it('rejects malformed scheduler data and failure envelopes even alongside valid jobs', () => {

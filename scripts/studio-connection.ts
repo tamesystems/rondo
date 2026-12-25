@@ -7,6 +7,7 @@ import {
   type StudioComponentId,
   type StudioReadClient,
 } from '../packages/rondo-orchestrator/src/core.ts'
+import { isLocalhostHttpUrl } from './live-jde-transport.ts'
 
 // Read-only Studio connection and provenance shared by the Orchestrator CLI and MCP server.
 // Live data needs complete E1_STUDIO_* (or AIS_*) settings; sample data must be asked for.
@@ -122,7 +123,7 @@ function liveOptions(request: OpenStudioRequest): ConnectLiveTargetEnvOptions {
     role,
     ...(usePassword ? { password } : { token }),
     // Cleartext is for this machine only, matched on the whole host name.
-    allowInsecureHttp: /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(endpoint),
+    allowInsecureHttp: isLocalhostHttpUrl(endpoint),
   }
 }
 

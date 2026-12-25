@@ -34,6 +34,7 @@ import {
 } from '@tamesystems/jde-wire'
 
 import { STUDIO_CANONICAL_ROUTES } from './studio-routes.ts'
+import { extractUdoInputsFromMetaData, resolveStepUdoType } from './udo-inputs.ts'
 import {
   findComponentDescriptor,
   matchComponentByUdo,
@@ -423,8 +424,17 @@ function schedulerFlag(value: unknown): boolean | undefined {
   return undefined
 }
 
+function rawSchedulerEngineValue(record: Record<string, unknown>): unknown {
+  const top = record['schedulerRunning'] ?? record['running'] ?? record['status']
+  if (top !== undefined) {
+    return top
+  }
+  const nested = isPlainRecord(record['scheduler']) ? record['scheduler'] : undefined
+  return nested?.['isStarted'] ?? nested?.['running'] ?? nested?.['status']
+}
+
 function schedulerEngineStatus(record: Record<string, unknown>): StudioSchedulerEngineStatus {
-  const value = record['schedulerRunning'] ?? record['running'] ?? record['status']
+  const value = rawSchedulerEngineValue(record)
   const flag = schedulerFlag(value)
   if (flag !== undefined) {
     return flag ? 'running' : 'stopped'
@@ -485,7 +495,7 @@ function parseSchedulerService(row: unknown): StudioSchedulerServiceEntry {
     scheduleName: scheduleName || undefined,
     intervalLabel: schedulerInterval(row),
     status: schedulerServiceStatus(row),
-    autoStart: schedulerFlag(row['autoStart']),
+    autoStart: schedulerFlag(row['autoStart'] ?? row['autoStartJob']),
     lastRun: readOptionalString(row, 'lastRun'),
     nextRun: readOptionalString(row, 'nextRun'),
     lastException: readOptionalString(row, 'lastException'),
@@ -1446,43 +1456,14 @@ const BOOL_STR: Readonly<Record<string, boolean>> = { true: true, false: false }
 const optBool = (r: Record<string, unknown>, k: string) =>
   typeof r[k] === 'boolean' ? r[k] : BOOL_STR[String(r[k])]
 const fieldType = (r: Record<string, unknown>) =>
-  readDataBrowseType({ dataType: r['type'] ?? r['dataType'] ?? r['inputType'] ?? r['outputType'] })
+  readDataBrowseType({
+    dataType: r['type'] ?? r['valueType'] ?? r['dataType'] ?? r['inputType'] ?? r['outputType'],
+  })
 const uniqueBy = <T>(
   xs: readonly (T | undefined)[],
   key: (x: T) => string,
   s = new Set<string>(),
 ) => xs.filter((x): x is T => Boolean(x && key(x) && !s.has(key(x)) && s.add(key(x))))
-
-function parseStepInput(item: unknown): StudioStepInputInfo | undefined {
-  if (typeof item === 'string') {
-    return item.trim() ? { name: item.trim(), type: 'String' } : undefined
-  }
-  const name = isPlainRecord(item)
-    ? readFirstString(item, ['name', 'inputName', 'id', 'variableName', 'alias'])
-    : ''
-  if (!isPlainRecord(item) || !name) {
-    return undefined
-  }
-  const required = optBool(item, 'required')
-  const rawDef = item['defaultValue'] ?? item['default']
-  const defaultValue = readScalarId(rawDef) || (typeof rawDef === 'boolean' ? String(rawDef) : '')
-  const description = readFirstString(item, ['description', 'label', 'title', 'displayName'])
-  return {
-    name,
-    type: fieldType(item),
-    ...(required !== undefined && { required }),
-    ...(defaultValue && { defaultValue }),
-    ...(description && { description }),
-  }
-}
-
-const parseStepInputs = (payload: unknown): readonly StudioStepInputInfo[] =>
-  uniqueBy(
-    extractArrayPayload(payload, ['inputs', 'inputTypes', 'orchInputs', 'stepInputs']).map(
-      parseStepInput,
-    ),
-    (x) => x.name,
-  )
 
 type OutCtx = { readonly stepId?: string; readonly stepName?: string; readonly scope?: string }
 
@@ -1548,8 +1529,68 @@ const OUT_BUCKETS: readonly [string, OutCtx][] = [
   ['orchestrationSteps', { scope: 'step' }],
 ]
 
+function studioOutputGroupCtx(
+  attr: Record<string, unknown>,
+  ctx: OutCtx,
+  hasChildren: boolean,
+): OutCtx {
+  const stepType = readString(attr, 'stepType')
+  if (stepType === 'orch_system_values') {
+    return { ...ctx, scope: 'system' }
+  }
+  if (stepType === 'inputs_to_outputs') {
+    return { ...ctx, scope: 'orchestration' }
+  }
+  const groupName = hasChildren ? readString(attr, 'name') : ''
+  if (!groupName) {
+    return ctx
+  }
+  const stepId = readString(attr, 'id') || ctx.stepId
+  return { ...(stepId && { stepId }), stepName: groupName, scope: 'step' }
+}
+
+function parseStudioOutputLeaf(
+  attr: Record<string, unknown>,
+  ctx: OutCtx,
+): StudioAvailableOutputInfo | undefined {
+  if (attr['root'] === true) {
+    return undefined
+  }
+  const name = readFirstString(attr, ['outputID', 'field', 'name'])
+  if (!name) {
+    return undefined
+  }
+  const type = fieldType(attr)
+  const isArray = attr['grid'] === true || type.toLowerCase() === 'array' ? true : undefined
+  return { name, type, ...ctx, ...(isArray !== undefined && { isArray }) }
+}
+
+function collectStudioOutputTree(
+  nodes: readonly unknown[],
+  ctx: OutCtx,
+): (StudioAvailableOutputInfo | undefined)[] {
+  const out: (StudioAvailableOutputInfo | undefined)[] = []
+  for (const node of nodes) {
+    if (!isPlainRecord(node) || !isPlainRecord(node['attr'])) {
+      continue
+    }
+    const attr = node['attr']
+    const children: readonly unknown[] | undefined = Array.isArray(node['children'])
+      ? node['children']
+      : undefined
+    const nextCtx = studioOutputGroupCtx(attr, ctx, children !== undefined)
+    out.push(
+      ...(children
+        ? collectStudioOutputTree(children, nextCtx)
+        : [parseStudioOutputLeaf(attr, nextCtx)]),
+    )
+  }
+  return out
+}
+
 function parseAvailableOutputs(payload: unknown): readonly StudioAvailableOutputInfo[] {
   const buckets: [unknown, OutCtx][] = Array.isArray(payload) ? [[payload, {}]] : []
+  const treeItems: (StudioAvailableOutputInfo | undefined)[] = []
   if (isPlainRecord(payload)) {
     buckets.push(...OUT_BUCKETS.map(([k, c]): [unknown, OutCtx] => [payload[k], c]))
     if (isPlainRecord(payload['stepOutputs'])) {
@@ -1560,25 +1601,57 @@ function parseAvailableOutputs(payload: unknown): readonly StudioAvailableOutput
         ]),
       )
     }
+    if (Array.isArray(payload['array'])) {
+      treeItems.push(...collectStudioOutputTree(payload['array'], {}))
+    }
   }
   return uniqueBy(
-    buckets.flatMap(([list, ctx]) => (Array.isArray(list) ? collectOutputs(list, ctx) : [])),
+    [
+      ...buckets.flatMap(([list, ctx]) => (Array.isArray(list) ? collectOutputs(list, ctx) : [])),
+      ...treeItems,
+    ],
     (e) => `${e.stepId ?? ''}\0${e.stepName ?? ''}\0${e.scope ?? ''}\0${e.name}`,
   )
 }
 
 function createStudioLiveMetadataMethods(
   requestReadJson: StudioReadClient['requestReadJson'],
+  getSingleUdo: StudioReadClient['getSingleUdo'],
 ): Pick<StudioReadClient, 'getInputs' | 'getStepInputs' | 'getAvailableOutputs'> {
-  const post = (p: string, body: unknown) =>
-    requestReadJson('POST', `/jderest/studio/orchestrator/${p}`, body)
-  const postInputs = async (p: string, omw: string, body: Record<string, unknown>) =>
-    omw.trim() ? parseStepInputs(await post(p, { ...body, omwObjectName: omw.trim() })) : []
   return {
-    getInputs: (omw, udoType) => postInputs('getInputs', omw, udoType ? { udoType } : {}),
-    getStepInputs: (req) => postInputs('getStepInputs', req.omwObjectName, { ...req }),
-    getAvailableOutputs: async (meta) =>
-      parseAvailableOutputs(await post('getAvailableOutputs', meta)),
+    async getInputs(omw, udoType) {
+      const clean = omw.trim()
+      if (!clean) {
+        return []
+      }
+      const targetType = resolveStepUdoType(clean, udoType, undefined, 'ORCH')
+      const single = await getSingleUdo(targetType, clean)
+      return extractUdoInputsFromMetaData(single.metaData)
+    },
+    async getStepInputs(req) {
+      const clean = req.omwObjectName.trim()
+      if (!clean) {
+        return []
+      }
+      const targetType = resolveStepUdoType(clean, req.udoType, req.stepType, 'SREQ')
+      const single = await getSingleUdo(targetType, clean)
+      const fromServer = extractUdoInputsFromMetaData(single.metaData)
+      if (!req.metaData) {
+        return fromServer
+      }
+      const fromDraft = extractUdoInputsFromMetaData(req.metaData)
+      return uniqueBy([...fromServer, ...fromDraft], (x) => x.name)
+    },
+    async getAvailableOutputs(meta) {
+      const raw = await requestReadJson(
+        'POST',
+        '/jderest/studio/orchestrator/getAvailableOutputs',
+        {
+          genericInput: JSON.stringify(meta),
+        },
+      )
+      return parseAvailableOutputs(raw)
+    },
   }
 }
 
@@ -1787,7 +1860,7 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
       return parseFormControls(raw)
     },
 
-    ...createStudioLiveMetadataMethods(requestReadJson),
+    ...createStudioLiveMetadataMethods(requestReadJson, (t, id) => client.getSingleUdo(t, id)),
   }
   return client
 }
