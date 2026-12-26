@@ -1,6 +1,6 @@
 # Orchestrator Studio UX spec
 
-Implementation blueprint for Waves OP1-A, OP1-B and OP1-C of [ORCHESTRATOR_PARITY_PLAN.md](ORCHESTRATOR_PARITY_PLAN.md). It covers the flow canvas, the Start, Step and End inspectors, the mapping view, and the layout grammar for every component editor.
+Implementation specification for Rondo's JDE Orchestrator Studio 9.2.26.2 workbench (landed across Waves OP1-A, OP1-B and OP1-C). It covers the flow canvas, the Start, Step and End inspectors, the mapping view, and the layout grammar for every component editor.
 
 The goal is every native Orchestrator Studio 9.2.26.2 option, reachable faster than in Oracle's client. Oracle hides the orchestration contract behind radial icon rings and five-tab panels that cover the canvas, and gives no summary of what is configured until you open each one. Rondo shows the summary on the node, keeps one inspector open beside the canvas, and makes every option findable from one filter field.
 

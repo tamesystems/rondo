@@ -158,7 +158,7 @@ Targets at p95. One recorded reference machine, production build in Chromium, 4Ã
 
 - **Method:** 5 warm-up runs, then 30 scripted traces per size. Report p50, p95, unthrottled figures, machine, build and seed. Heap is compared with the empty editor after forced GC; 100 cancelled drags may add less than 1 MiB.
 - **CI gates counts, not time.** Gate one landing preparation per drag. Fast Flow uses linear visits and zero speculative DOM renders. Count stacked fallback full layouts separately, at most one per candidate during preparation. Each change of shown candidate costs at most one additional layout. DOM samplers take at most one sample per candidate. Flow does no per-frame card-content renders. Require zero leaked resources and zero analyses on selection or drag. Qualify both widths separately. Fast Flow also keeps zero speculative candidate renders and zero measurement renders during drag.
-- No virtualization unless measurements require it. **Fixtures** are seeded and labelled synthetic. `50-complex` is a sample name, not a step count (`docs/ORCHESTRATOR_PARITY_PLAN.md:173`).
+- No virtualization unless measurements require it. **Fixtures** are seeded and labelled synthetic. `50-complex` is a sample name, not a step count (referring to the 17-step `ORCH_50_ComplexFulfillment` sample `ORCH_260101050`).
 
 **Pure kernels** need a 100% mutation kill rate and these properties:
 

@@ -3333,7 +3333,7 @@
         {
           "reason": "Live JDE evidence captures on target Tools 9.2.7.2 and least-privilege non-SYSADMIN BA roles (R9 item 27) require an external 9.2.7.2 environment; per-release artifact-to-evidence manifest (release-evidence-manifest.json) and ecosystem-verify-tarballs in release-checks are shipped (GC-8.2).",
           "owner": "rondo-qa",
-          "tracking": "docs/GUARANTEE_AND_POSITIONING_CLOSURE_PLAN.md#GC-8.3"
+          "tracking": "docs/ROADMAP.md"
         }
       ]
     },
