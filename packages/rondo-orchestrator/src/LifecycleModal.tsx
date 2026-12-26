@@ -33,6 +33,7 @@ import {
   connectLiveTargetEnvClient,
   createOfflineTargetEnvClient,
   createSnapshotTargetEnvClient,
+  formatCncCompareReportMarkdown,
   type EnvCompareProvenance,
   type EnvComparisonReport,
   type EnvUdoDiffStatus,
@@ -118,6 +119,8 @@ interface ModalState {
   targetEnv: string
   compareSource: EnvCompareProvenance
   compareTargetEnv: 'JPY920' | 'JPD920'
+  compareMaxDepth: number
+  compareStrictReadiness: boolean
   liveForm: {
     auth: 'credentials' | 'token'
     endpoint: string
@@ -1187,6 +1190,22 @@ function downloadManifestJson(report: EnvComparisonReport): void {
   }
 }
 
+function downloadCncDiffMarkdown(report: EnvComparisonReport): void {
+  try {
+    const bytes = new TextEncoder().encode(formatCncCompareReportMarkdown(report))
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'text/markdown' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `cnc-diff-${report.rootOmwObjectName.toLowerCase()}-${report.sourceEnv.toLowerCase()}-to-${report.targetEnv.toLowerCase()}.md`
+    document.body.append(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  } catch {
+    // Non-DOM test environments safely ignore blob downloads.
+  }
+}
+
 const PROVENANCE_BADGE: Record<EnvCompareProvenance, Badge> = {
   'live-ais': ['success', 'lock', 'Live AIS'],
   snapshot: ['info', 'file', 'Snapshot'],
@@ -1532,9 +1551,28 @@ function renderEnvCompareTab(options: {
         </div>
         {renderCompareTarget(st, props, live, onRender)}
         <div mix={rowBetween}>
-          <span mix={mutedText}>
-            Reads the root UDO and referenced sub-UDOs without writing to the target environment.
-          </span>
+          <div mix={btnRow}>
+            <TextField
+              id="lc-compare-depth"
+              label="Dependency depth cap"
+              value={String(st.compareMaxDepth)}
+              onChange={(raw) => {
+                const parsed = Number.parseInt(raw, 10)
+                if (Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 16) {
+                  st.compareMaxDepth = parsed
+                  onRender()
+                }
+              }}
+            />
+            <SwitchField
+              label="Strict target readiness"
+              checked={st.compareStrictReadiness}
+              onChange={(checked) => {
+                st.compareStrictReadiness = checked
+                onRender()
+              }}
+            />
+          </div>
           <Button size="sm" variant="primary" disabled={st.busy} onPress={onRunCompare}>
             {st.busy ? 'Comparing…' : compareLabel(st, props)}
           </Button>
@@ -1551,14 +1589,24 @@ function renderEnvCompareTab(options: {
                 <StatusBadge tone={prov[0]} icon={prov[1]} label={prov[2]} />
               ) : null}
             </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={sample}
-              onPress={() => downloadManifestJson(report)}
-            >
-              Download promotion manifest + rollback
-            </Button>
+            <div mix={btnRow}>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={sample}
+                onPress={() => downloadCncDiffMarkdown(report)}
+              >
+                Download CNC diff (.md)
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={sample}
+                onPress={() => downloadManifestJson(report)}
+              >
+                Download promotion manifest + rollback
+              </Button>
+            </div>
           </header>
 
           {report.hazards.map((h, idx) => (
@@ -1612,6 +1660,8 @@ function createInitialModalState(props: LifecycleModalProps): ModalState {
     targetEnv: 'JPY920',
     compareSource: props.readClient.mode === 'live' ? 'live-ais' : 'offline-sample',
     compareTargetEnv: 'JPY920',
+    compareMaxDepth: 4,
+    compareStrictReadiness: false,
     comparisonRevision: 0,
     changedOnly: false,
     liveForm: {
@@ -1816,9 +1866,32 @@ function resolveTarget(st: ModalState, props: LifecycleModalProps) {
   return { targetClient, targetEndpoint: targetClient?.endpoint, targetSource }
 }
 
+function assertConfirmedCompareConnections(
+  st: ModalState,
+  targetSource: EnvCompareProvenance,
+  props: LifecycleModalProps,
+): void {
+  if (st.sourceForm?.connection && st.sourceForm.connection.environmentConfirmed !== true) {
+    throw new Error(
+      'Source AIS environment was not confirmed by JD Edwards. Sign in with AIS credentials instead of a pre-issued token before comparing environments.',
+    )
+  }
+  const hasUnconfirmedTarget =
+    targetSource === 'live-ais' &&
+    injectedTarget(st, props) === undefined &&
+    st.liveForm.connection !== undefined &&
+    st.liveForm.connection.environmentConfirmed !== true
+  if (hasUnconfirmedTarget) {
+    throw new Error(
+      'Target AIS environment was not confirmed by JD Edwards. Sign in with AIS credentials instead of a pre-issued token before comparing environments.',
+    )
+  }
+}
+
 function resolveComparison(st: ModalState, props: LifecycleModalProps) {
   const sourceClient = selectedSource(st, props)
   const { targetClient, targetEndpoint, targetSource } = resolveTarget(st, props)
+  assertConfirmedCompareConnections(st, targetSource, props)
   const pair = validateLiveCompareEndpoints({
     sourceMode: sourceClient?.mode ?? props.readClient.mode,
     sourceEndpoint: sourceClient?.endpoint,
@@ -2025,6 +2098,8 @@ function createLifecycleActionHandlers(
         targetClient: comparison.targetClient,
         rootUdoType: id.udoType,
         rootOmwObjectName: id.omwObjectName,
+        maxDepth: st.compareMaxDepth,
+        strictReadiness: st.compareStrictReadiness,
       })
         .then((report) => {
           if (isCurrent(ticket) && revision === st.comparisonRevision) {

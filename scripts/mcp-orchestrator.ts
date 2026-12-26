@@ -4,16 +4,26 @@ import { fileURLToPath } from 'node:url'
 import {
   analyzeJdeGroovyScript,
   analyzeOrchestrationGraph,
+  buildCatalogReverseDependencyIndex,
+  buildImpactMap,
+  compareEnvironmentChain,
   compareEnvironmentClosure,
+  extractJdeFootprint,
+  formatCncCompareReportMarkdown,
+  formatImpactManualChecklistMarkdown,
+  matchComponentByUdo,
   parseComponentDocument,
   parseOrchestrationMetadata,
+  readStudioDependencies,
   simulateLogicExtension,
   STUDIO_COMPONENTS,
   synthesizeOrchestrationBlueprint,
   verifyOrchestratorWorkspace,
   type GitUdoRecord,
   type LogicExtensionDoc,
+  type StepKey,
   type StudioReadClient,
+  type StudioUdoType,
 } from '../packages/rondo-orchestrator/src/core.ts'
 import {
   createRedactor,
@@ -65,6 +75,63 @@ const TOOLS = [
           type: 'string',
           description: 'Optional UDO family (e.g. orchestration, logic_extension, custom_request).',
         },
+        all: {
+          type: 'boolean',
+          description:
+            'When true, lists UDOs across all 19 Studio component families with coverage.',
+        },
+        sample: SAMPLE_PROPERTY,
+      },
+    },
+  },
+  {
+    name: 'orch_inventory',
+    description:
+      'Summarizes the entire Orchestrator Studio estate across all 19 UDO families with read-coverage reporting.',
+    inputSchema: { type: 'object', properties: { sample: SAMPLE_PROPERTY } },
+  },
+  {
+    name: 'orch_callers',
+    description:
+      'Scans the Studio estate reverse-dependency index to answer "Who calls this UDO?" with coverage status.',
+    inputSchema: {
+      type: 'object',
+      required: ['omwObjectName'],
+      properties: {
+        omwObjectName: { type: 'string' },
+        udoType: { type: 'string', description: 'Optional UDO type (default ORCH).' },
+        sample: SAMPLE_PROPERTY,
+      },
+    },
+  },
+  {
+    name: 'orch_footprint',
+    description:
+      'Extracts all JD Edwards tables, forms, views, reports, business functions, and connectors touched by a UDO.',
+    inputSchema: {
+      type: 'object',
+      required: ['omwObjectName'],
+      properties: {
+        omwObjectName: { type: 'string' },
+        udoType: { type: 'string', description: 'Optional UDO type (default ORCH).' },
+        sample: SAMPLE_PROPERTY,
+      },
+    },
+  },
+  {
+    name: 'orch_impact',
+    description:
+      'Builds a multi-family impact map, evidence-backed trail stops, and exportable manual-check Markdown checklist for a UDO.',
+    inputSchema: {
+      type: 'object',
+      required: ['omwObjectName'],
+      properties: {
+        omwObjectName: { type: 'string' },
+        udoType: { type: 'string', description: 'Optional UDO type (default ORCH).' },
+        focusStepId: {
+          type: 'string',
+          description: 'Optional step ID to trace downstream impact.',
+        },
         sample: SAMPLE_PROPERTY,
       },
     },
@@ -111,13 +178,36 @@ const TOOLS = [
   {
     name: 'orch_compare_envs',
     description:
-      'Compares a UDO and its recursive dependency closure between the connected environment and JPY920/JPD920.',
+      'Compares any UDO family and its recursive dependency closure across two environments or a multi-stage chain (e.g. DV → PY → PD), same or different AIS hosts, with CNC Markdown diff output.',
     inputSchema: {
       type: 'object',
       required: ['rootOmwObjectName'],
       properties: {
         rootOmwObjectName: { type: 'string' },
-        targetEnv: { type: 'string', enum: ['JPY920', 'JPD920'] },
+        udoType: { type: 'string', description: 'UDO type (default ORCH; supports any family).' },
+        targetEnv: {
+          type: 'string',
+          description: 'Target environment code (e.g. JPY920, JPD920).',
+        },
+        targetEndpoint: {
+          type: 'string',
+          description: 'Optional separate HTTPS AIS server URL for the target environment.',
+        },
+        chainEnvs: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional ordered target environments for multi-stage chain comparison (e.g. ["JPY920","JPD920"]).',
+        },
+        maxDepth: {
+          type: 'number',
+          description: 'Dependency traversal depth cap (0-16, default 4).',
+        },
+        strictReadiness: {
+          type: 'boolean',
+          description:
+            'When true, missing-in-target objects and unshared PD sources fail readyToPromote closed.',
+        },
         sample: SAMPLE_PROPERTY,
       },
     },
@@ -213,20 +303,94 @@ function recordReadFailures(client: StudioReadClient, failures: unknown[]): Stud
   }
 }
 
+function parseMcpUdoType(raw: unknown): StudioUdoType {
+  if (raw === undefined) {
+    return 'ORCH'
+  }
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    throw new Error('udoType must be a non-empty string.')
+  }
+  const upper = raw.trim().toUpperCase()
+  const match = STUDIO_COMPONENTS.find((c) => c.udoType === upper)
+  if (!match) {
+    throw new Error(`Unknown udoType ${JSON.stringify(raw)}.`)
+  }
+  return match.udoType
+}
+
+function parseMaxDepth(raw: unknown): number | undefined {
+  if (raw === undefined) {
+    return undefined
+  }
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 && raw <= 16) {
+    return raw
+  }
+  throw new Error('maxDepth must be an integer between 0 and 16.')
+}
+
 function parseCompareArgs(args: Record<string, unknown>) {
   const root = args['rootOmwObjectName']
   if (typeof root !== 'string' || root.trim() === '') {
     throw new Error('rootOmwObjectName is required.')
   }
-  const targetEnv = args['targetEnv'] ?? 'JPY920'
-  if (targetEnv !== 'JPY920' && targetEnv !== 'JPD920') {
-    throw new Error('targetEnv must be JPY920 or JPD920.')
+  const udoType = parseMcpUdoType(args['udoType'])
+  const rawTargetEnv = args['targetEnv'] ?? 'JPY920'
+  if (typeof rawTargetEnv !== 'string' || !/^[A-Za-z0-9_-]+$/.test(rawTargetEnv.trim())) {
+    throw new Error('targetEnv must be a valid EnterpriseOne environment code.')
   }
-  return { root, targetEnv: targetEnv as 'JPY920' | 'JPD920' }
+  const rawEndpoint = args['targetEndpoint']
+  const targetEndpoint =
+    typeof rawEndpoint === 'string' && rawEndpoint.trim() !== '' ? rawEndpoint.trim() : undefined
+  const maxDepth = parseMaxDepth(args['maxDepth'])
+  const strictReadiness = args['strictReadiness'] === true
+  const rawChain = args['chainEnvs']
+  const chainEnvs = Array.isArray(rawChain)
+    ? rawChain
+        .filter((e): e is string => typeof e === 'string' && e.trim() !== '')
+        .map((e) => e.trim())
+    : []
+  return {
+    root: root.trim(),
+    udoType,
+    targetEnv: rawTargetEnv.trim(),
+    targetEndpoint,
+    maxDepth,
+    strictReadiness,
+    chainEnvs,
+  }
+}
+
+function verifyLiveCompareConnection(
+  source: StudioConnection,
+  target: StudioConnection,
+  requestedTargetEnv: string,
+): void {
+  const sourceEnv = source.connection.environment.trim().toUpperCase()
+  const targetEnv = target.connection.environment.trim().toUpperCase()
+  if (source.connection.environmentConfirmed !== true) {
+    throw new Error(
+      'Cannot compare environments until JD Edwards confirms the source environment. Set E1_STUDIO_PASSWORD instead of a pre-issued token.',
+    )
+  }
+  if (target.connection.environmentConfirmed !== true) {
+    throw new Error(
+      `Cannot compare environments until JD Edwards confirms target environment ${requestedTargetEnv}.`,
+    )
+  }
+  if (sourceEnv === targetEnv && source.connection.origin === target.connection.origin) {
+    throw new Error(
+      `Source and target both resolve to ${sourceEnv} on ${source.connection.origin}. Choose a different targetEnv or targetEndpoint to compare environments.`,
+    )
+  }
 }
 
 const STUDIO_TOOLS: Readonly<Record<string, (call: StudioCall) => Promise<StudioReply>>> = {
   async orch_list_catalog({ args, studio }) {
+    if (args['all'] === true) {
+      const families = STUDIO_COMPONENTS.map((desc) => desc.id)
+      const { trees, coverage, complete } = await readCatalog(studio.client, families)
+      return { payload: { items: trees.flatMap((t) => t.items), coverage }, isError: !complete }
+    }
     const wanted = args['componentId'] ?? 'orchestration'
     const family = STUDIO_COMPONENTS.find((desc) => desc.id === wanted)
     if (!family) {
@@ -236,44 +400,165 @@ const STUDIO_TOOLS: Readonly<Record<string, (call: StudioCall) => Promise<Studio
     const items = trees.flatMap((tree) => tree.items)
     return { payload: { items, coverage }, isError: !complete }
   },
+  async orch_inventory({ studio }) {
+    const families = STUDIO_COMPONENTS.map((desc) => desc.id)
+    const { trees, coverage, complete } = await readCatalog(studio.client, families)
+    const countsByFamily = Object.fromEntries(trees.map((t) => [t.componentId, t.items.length]))
+    const totalUdos = trees.reduce((sum, t) => sum + t.items.length, 0)
+    const incompleteFamilies = coverage.filter((c) => c.diagnostic !== '').map((c) => c.scope)
+    return {
+      payload: { totalUdos, countsByFamily, incompleteFamilies, coverage },
+      isError: !complete,
+    }
+  },
+  async orch_callers({ args, studio }) {
+    const omwObjectName =
+      typeof args['omwObjectName'] === 'string' ? args['omwObjectName'].trim() : ''
+    if (omwObjectName === '') {
+      throw new Error('omwObjectName is required.')
+    }
+    const udoType = parseMcpUdoType(args['udoType'])
+    const index = await buildCatalogReverseDependencyIndex(studio.client)
+    const callers = index.getCallersOf({ udoType, omwObjectName })
+    const complete =
+      index.incompleteFamilies.length === 0 && index.incompleteDependencies.length === 0
+    return {
+      payload: {
+        target: { udoType, omwObjectName },
+        callers,
+        incompleteFamilies: index.incompleteFamilies,
+        incompleteDependencies: index.incompleteDependencies,
+      },
+      isError: !complete,
+    }
+  },
+  async orch_footprint({ args, studio }) {
+    const omwObjectName =
+      typeof args['omwObjectName'] === 'string' ? args['omwObjectName'].trim() : ''
+    if (omwObjectName === '') {
+      throw new Error('omwObjectName is required.')
+    }
+    const udoType = parseMcpUdoType(args['udoType'])
+    const single = await studio.client.getSingleUdo(udoType, omwObjectName)
+    const deps = await readStudioDependencies(studio.client, udoType, omwObjectName)
+    const doc = parseOrchestrationMetadata(single.metaData, single)
+    const footprint = extractJdeFootprint(doc, deps.items)
+    return {
+      payload: { omwObjectName, name: single.name, footprint, coverage: [deps.coverage] },
+      isError: deps.coverage.diagnostic !== '',
+    }
+  },
+  async orch_impact({ args, studio }) {
+    const omwObjectName =
+      typeof args['omwObjectName'] === 'string' ? args['omwObjectName'].trim() : ''
+    if (omwObjectName === '') {
+      throw new Error('omwObjectName is required.')
+    }
+    const udoType = parseMcpUdoType(args['udoType'])
+    const focusStepId =
+      typeof args['focusStepId'] === 'string' && args['focusStepId'].trim() !== ''
+        ? args['focusStepId'].trim()
+        : undefined
+    const single = await studio.client.getSingleUdo(udoType, omwObjectName)
+    const deps = await readStudioDependencies(studio.client, udoType, omwObjectName)
+    const doc = parseOrchestrationMetadata(single.metaData, single)
+    const componentId = matchComponentByUdo(single.udoType, single.udoSubtype)?.id
+    const map = buildImpactMap({
+      doc,
+      dependencies: deps.items,
+      usages: [],
+      componentId,
+      coverage: [deps.coverage],
+      stepKeyOf: (step) => step.id as StepKey,
+      focusKey: focusStepId as StepKey | undefined,
+    })
+    return {
+      payload: {
+        map,
+        manualChecklistMarkdown: map ? formatImpactManualChecklistMarkdown(map) : '',
+        coverage: [deps.coverage],
+      },
+      isError: deps.coverage.diagnostic !== '',
+    }
+  },
   async orch_compare_envs({ args, studio, runtime, redactor }) {
-    const { root, targetEnv } = parseCompareArgs(args)
+    const { root, udoType, targetEnv, targetEndpoint, maxDepth, strictReadiness, chainEnvs } =
+      parseCompareArgs(args)
     const sample = studio.provenance === 'sample'
-    const sourceEnv = studio.connection.environment.trim().toUpperCase()
+    if (chainEnvs.length > 0) {
+      const targets: StudioConnection[] = []
+      try {
+        for (const env of chainEnvs) {
+          const conn = await openStudio({
+            sample,
+            runtime,
+            redactor,
+            targetEnvironment: env,
+            targetEndpoint,
+          })
+          if (!sample) {
+            verifyLiveCompareConnection(studio, conn, env)
+          }
+          targets.push(conn)
+        }
+        const chain = await compareEnvironmentChain({
+          stages: [studio.client, ...targets.map((t) => t.client)],
+          rootUdoType: udoType,
+          rootOmwObjectName: root,
+          maxDepth,
+          strictReadiness,
+        })
+        return {
+          payload: {
+            ...chain,
+            targetConnections: targets.map((t) => t.connection),
+          },
+        }
+      } finally {
+        await Promise.all(targets.map((t) => t.disconnect().catch(() => undefined)))
+      }
+    }
     if (!sample) {
       if (studio.connection.environmentConfirmed !== true) {
         throw new Error(
           'Cannot compare environments until JD Edwards confirms the source environment. Set E1_STUDIO_PASSWORD instead of a pre-issued token.',
         )
       }
-      if (sourceEnv === targetEnv.trim().toUpperCase()) {
+      const sourceEnv = studio.connection.environment.trim().toUpperCase()
+      const hasDistinctTargetHost =
+        targetEndpoint !== undefined || Boolean(runtime.env['E1_STUDIO_TARGET_URL']?.trim())
+      if (!hasDistinctTargetHost && sourceEnv === targetEnv.trim().toUpperCase()) {
         throw new Error(
-          `Source and target both resolve to ${sourceEnv}. Choose a different targetEnv to compare environments.`,
+          `Source and target both resolve to ${sourceEnv}. Choose a different targetEnv or targetEndpoint to compare environments.`,
         )
       }
     }
-    const target = await openStudio({ sample, runtime, redactor, targetEnvironment: targetEnv })
+    const target = await openStudio({
+      sample,
+      runtime,
+      redactor,
+      targetEnvironment: targetEnv,
+      targetEndpoint,
+    })
     try {
       if (!sample) {
-        const resolvedTargetEnv = target.connection.environment.trim().toUpperCase()
-        if (target.connection.environmentConfirmed !== true) {
-          throw new Error(
-            `Cannot compare environments until JD Edwards confirms target environment ${targetEnv}.`,
-          )
-        }
-        if (sourceEnv === resolvedTargetEnv) {
-          throw new Error(
-            `Source and target both resolve to ${sourceEnv}. Choose a different targetEnv to compare environments.`,
-          )
-        }
+        verifyLiveCompareConnection(studio, target, targetEnv)
       }
       const comparison = await compareEnvironmentClosure({
         sourceClient: studio.client,
         targetClient: target.client,
-        rootUdoType: 'ORCH',
+        rootUdoType: udoType,
         rootOmwObjectName: root,
+        maxDepth,
+        strictReadiness,
       })
-      return { payload: { ...comparison, targetConnection: target.connection } }
+      return {
+        payload: {
+          ...comparison,
+          cncReportMarkdown: formatCncCompareReportMarkdown(comparison),
+          targetConnection: target.connection,
+        },
+      }
     } finally {
       await target.disconnect()
     }

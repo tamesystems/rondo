@@ -3,15 +3,28 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
+  buildCatalogReverseDependencyIndex,
+  buildImpactMap,
+  compareEnvironmentChain,
+  compareEnvironmentClosure,
   computeSourceFingerprint,
+  extractJdeFootprint,
+  formatCncCompareReportMarkdown,
+  formatImpactManualChecklistMarkdown,
   isWriteAllowedEnvironment,
+  matchComponentByUdo,
+  parseOrchestrationMetadata,
+  readStudioDependencies,
   rehydrateUdoFromGitFiles,
   serializeUdoToGitFiles,
   STUDIO_COMPONENTS,
   verifyOrchestratorWorkspace,
   type GitUdoRecord,
-  type StudioReadCoverage,
+  type StepKey,
+  type StudioComponentId,
   type StudioReadClient,
+  type StudioReadCoverage,
+  type StudioUdoType,
 } from '../packages/rondo-orchestrator/src/core.ts'
 import {
   createRedactor,
@@ -226,7 +239,271 @@ function failed(...errors: string[]): CommandOutcome {
   return { code: 1, lines: [], data: {}, errors }
 }
 
-const STUDIO_COMMANDS = new Set(['pull', 'diff'])
+function parseUdoTypeFlag(
+  args: readonly string[],
+  fallback: StudioUdoType = 'ORCH',
+): StudioUdoType {
+  const raw = parseFlag(args, '--type=', fallback).trim().toUpperCase()
+  const match = STUDIO_COMPONENTS.find((c) => c.udoType === raw)
+  if (!match) {
+    throw new Error(`Unknown UDO type "${raw}".`)
+  }
+  return match.udoType
+}
+
+function parseDepthFlag(args: readonly string[]): number {
+  const raw = parseFlag(args, '--depth=', '4').trim()
+  const depth = Number.parseInt(raw, 10)
+  if (!Number.isSafeInteger(depth) || depth < 0 || depth > 16) {
+    throw new Error('--depth= must be an integer between 0 and 16.')
+  }
+  return depth
+}
+
+async function runCatalogCommand(
+  client: StudioReadClient,
+  args: readonly string[],
+): Promise<CommandOutcome> {
+  const all = args.includes('--all')
+  const requestedFamily = parseFlag(args, '--family=', 'orchestration') as StudioComponentId
+  const families = all ? STUDIO_COMPONENTS.map((c) => c.id) : [requestedFamily]
+  if (!all && !STUDIO_COMPONENTS.some((c) => c.id === requestedFamily)) {
+    throw new Error(`Unknown family "${requestedFamily}".`)
+  }
+  const { trees, coverage, complete } = await readCatalog(client, families)
+  const items = trees.flatMap((t) => t.items)
+  const lines = items.map(
+    (item) => `${item.componentId}/${item.omwObjectName}  ${item.name}  [${item.lifecycle}]`,
+  )
+  lines.push(`Listed ${items.length} UDO(s) across ${families.length} family(ies).`)
+  return { code: complete ? 0 : 1, lines, data: { items, coverage, complete } }
+}
+
+async function runInventoryCommand(client: StudioReadClient): Promise<CommandOutcome> {
+  const families = STUDIO_COMPONENTS.map((c) => c.id)
+  const { trees, coverage, complete } = await readCatalog(client, families)
+  const countsByFamily = Object.fromEntries(trees.map((t) => [t.componentId, t.items.length]))
+  const totalUdos = trees.reduce((sum, t) => sum + t.items.length, 0)
+  const incompleteFamilies = coverage.filter((c) => c.diagnostic !== '').map((c) => c.scope)
+  const lines = trees
+    .filter((t) => t.items.length > 0)
+    .map((t) => `${t.componentId}: ${t.items.length}`)
+  lines.push(
+    `Estate inventory: ${totalUdos} UDO(s) across ${families.length} families (${incompleteFamilies.length} incomplete).`,
+  )
+  return {
+    code: complete ? 0 : 1,
+    lines,
+    data: { totalUdos, countsByFamily, incompleteFamilies, coverage },
+  }
+}
+
+async function runCallersCommand(
+  client: StudioReadClient,
+  args: readonly string[],
+): Promise<CommandOutcome> {
+  const omwObjectName = parseFlag(args, '--id=', '').trim()
+  if (omwObjectName === '') {
+    throw new Error('Specify a target UDO with --id=<OMW_OBJECT_NAME>.')
+  }
+  const udoType = parseUdoTypeFlag(args)
+  const index = await buildCatalogReverseDependencyIndex(client)
+  const callers = index.getCallersOf({ udoType, omwObjectName })
+  const complete =
+    index.incompleteFamilies.length === 0 && index.incompleteDependencies.length === 0
+  const lines = callers.map((c) => `${c.udoType}/${c.omwObjectName}  ${c.name}`)
+  lines.push(
+    `Found ${callers.length} caller(s) of ${udoType}/${omwObjectName}${complete ? '' : ' (partial scan)'}.`,
+  )
+  return {
+    code: complete ? 0 : 1,
+    lines,
+    data: {
+      target: { udoType, omwObjectName },
+      callers,
+      incompleteFamilies: index.incompleteFamilies,
+      incompleteDependencies: index.incompleteDependencies,
+    },
+  }
+}
+
+async function runFootprintCommand(
+  client: StudioReadClient,
+  args: readonly string[],
+): Promise<CommandOutcome> {
+  const omwObjectName = parseFlag(args, '--id=', '').trim()
+  if (omwObjectName === '') {
+    throw new Error('Specify a UDO with --id=<OMW_OBJECT_NAME>.')
+  }
+  const udoType = parseUdoTypeFlag(args)
+  const single = await client.getSingleUdo(udoType, omwObjectName)
+  const deps = await readStudioDependencies(client, udoType, omwObjectName)
+  const doc = parseOrchestrationMetadata(single.metaData, single)
+  const footprint = extractJdeFootprint(doc, deps.items)
+  const lines = footprint.map(
+    (tp) => `${tp.kind}:${tp.objectId}  [${tp.access}/${tp.evidence}]  (${tp.sources.join(', ')})`,
+  )
+  lines.push(`Footprint for ${single.name}: ${footprint.length} JD Edwards object(s).`)
+  return {
+    code: deps.coverage.diagnostic === '' ? 0 : 1,
+    lines,
+    data: { omwObjectName, name: single.name, footprint, coverage: [deps.coverage] },
+  }
+}
+
+function formatImpactSummary(
+  name: string,
+  map: ReturnType<typeof buildImpactMap>,
+  checklistOnly: boolean,
+): { readonly lines: readonly string[]; readonly checklistMarkdown: string } {
+  const checklistMarkdown = map ? formatImpactManualChecklistMarkdown(map) : ''
+  if (checklistOnly) {
+    return { lines: [checklistMarkdown], checklistMarkdown }
+  }
+  const objCount = map?.objects.length ?? 0
+  const callerCount = map?.callers.length ?? 0
+  const stopCount = map?.trailStops.length ?? 0
+  return {
+    lines: [
+      `Impact for ${name}: ${objCount} JDE object(s), ${callerCount} caller(s), ${stopCount} trail stop(s).`,
+    ],
+    checklistMarkdown,
+  }
+}
+
+async function runImpactCommand(
+  client: StudioReadClient,
+  args: readonly string[],
+): Promise<CommandOutcome> {
+  const omwObjectName = parseFlag(args, '--id=', '').trim()
+  if (omwObjectName === '') {
+    throw new Error('Specify a UDO with --id=<OMW_OBJECT_NAME>.')
+  }
+  const udoType = parseUdoTypeFlag(args)
+  const focusStepId = parseFlag(args, '--step=', '').trim() || undefined
+  const single = await client.getSingleUdo(udoType, omwObjectName)
+  const deps = await readStudioDependencies(client, udoType, omwObjectName)
+  const doc = parseOrchestrationMetadata(single.metaData, single)
+  const componentId = matchComponentByUdo(single.udoType, single.udoSubtype)?.id
+  const map = buildImpactMap({
+    doc,
+    dependencies: deps.items,
+    usages: [],
+    componentId,
+    coverage: [deps.coverage],
+    stepKeyOf: (step) => step.id as StepKey,
+    focusKey: focusStepId as StepKey | undefined,
+  })
+  const { lines, checklistMarkdown } = formatImpactSummary(
+    single.name,
+    map,
+    args.includes('--checklist'),
+  )
+  return {
+    code: deps.coverage.diagnostic === '' ? 0 : 1,
+    lines,
+    data: { map, checklistMarkdown, coverage: [deps.coverage] },
+  }
+}
+
+async function runCompareCommand(
+  studio: StudioConnection,
+  args: readonly string[],
+  runtime: StudioRuntime,
+  redactor: Redactor,
+): Promise<CommandOutcome> {
+  const omwObjectName = parseFlag(args, '--id=', '').trim()
+  if (omwObjectName === '') {
+    throw new Error('Specify a UDO to compare with --id=<OMW_OBJECT_NAME>.')
+  }
+  const udoType = parseUdoTypeFlag(args)
+  const maxDepth = parseDepthFlag(args)
+  const strictReadiness = args.includes('--strict')
+  const format = parseFlag(args, '--format=', 'text').trim().toLowerCase()
+  const targetEndpoint = parseFlag(args, '--target-url=', '').trim() || undefined
+  const chainRaw = parseFlag(args, '--chain=', '').trim()
+  const sample = studio.provenance === 'sample'
+  const chainEnvs =
+    chainRaw !== ''
+      ? chainRaw
+          .split(',')
+          .map((e) => e.trim())
+          .filter(Boolean)
+      : []
+
+  if (chainEnvs.length > 0) {
+    const targets: StudioConnection[] = []
+    try {
+      for (const env of chainEnvs) {
+        targets.push(
+          await openStudio({ sample, runtime, redactor, targetEnvironment: env, targetEndpoint }),
+        )
+      }
+      const chain = await compareEnvironmentChain({
+        stages: [studio.client, ...targets.map((t) => t.client)],
+        rootUdoType: udoType,
+        rootOmwObjectName: omwObjectName,
+        maxDepth,
+        strictReadiness,
+      })
+      return {
+        code: chain.readyToPromote ? 0 : 1,
+        lines:
+          format === 'md'
+            ? [chain.markdownReport]
+            : [
+                `Chain ${chain.stages.join(' → ')}: ${chain.matrix.length} object(s), ${chain.hazards.length} hazard(s), ready=${chain.readyToPromote}`,
+              ],
+        data: { comparison: chain },
+      }
+    } finally {
+      await Promise.all(targets.map((t) => t.disconnect().catch(() => undefined)))
+    }
+  }
+
+  const targetEnv = parseFlag(args, '--target-env=', 'JPY920').trim()
+  const target = await openStudio({
+    sample,
+    runtime,
+    redactor,
+    targetEnvironment: targetEnv,
+    targetEndpoint,
+  })
+  try {
+    const comparison = await compareEnvironmentClosure({
+      sourceClient: studio.client,
+      targetClient: target.client,
+      rootUdoType: udoType,
+      rootOmwObjectName: omwObjectName,
+      maxDepth,
+      strictReadiness,
+    })
+    const cncReportMarkdown = formatCncCompareReportMarkdown(comparison)
+    return {
+      code: comparison.readyToPromote ? 0 : 1,
+      lines:
+        format === 'md'
+          ? [cncReportMarkdown]
+          : [
+              `Compare ${comparison.sourceEnv} → ${comparison.targetEnv}: ${comparison.entries.length} object(s), ${comparison.hazards.length} hazard(s), ready=${comparison.readyToPromote}`,
+            ],
+      data: { comparison, cncReportMarkdown, targetConnection: target.connection },
+    }
+  } finally {
+    await target.disconnect()
+  }
+}
+
+const STUDIO_COMMANDS = new Set([
+  'pull',
+  'diff',
+  'catalog',
+  'inventory',
+  'callers',
+  'footprint',
+  'impact',
+  'compare',
+])
 const LOCAL_COMMANDS = new Set(['verify', 'push'])
 
 /** Signs out even when the command fails, and keeps both failures. */
@@ -242,6 +519,36 @@ async function runSignedIn(
   } catch (caught: unknown) {
     const errors = [...(outcome.errors ?? []), redactor.message(caught)]
     return { ...outcome, code: 1, errors }
+  }
+}
+
+async function dispatchStudioCommand(
+  command: string,
+  studio: StudioConnection,
+  args: readonly string[],
+  dir: string,
+  runtime: StudioRuntime,
+  redactor: Redactor,
+): Promise<CommandOutcome> {
+  switch (command) {
+    case 'pull':
+      return pullWorkspace(studio.client, dir)
+    case 'diff':
+      return diffWorkspace(studio.client, dir, redactor)
+    case 'catalog':
+      return runCatalogCommand(studio.client, args)
+    case 'inventory':
+      return runInventoryCommand(studio.client)
+    case 'callers':
+      return runCallersCommand(studio.client, args)
+    case 'footprint':
+      return runFootprintCommand(studio.client, args)
+    case 'impact':
+      return runImpactCommand(studio.client, args)
+    case 'compare':
+      return runCompareCommand(studio, args, runtime, redactor)
+    default:
+      throw new Error(`Unknown studio command "${command}".`)
   }
 }
 
@@ -266,9 +573,7 @@ async function runStudioCommand(
     return 1
   }
   const outcome = await runSignedIn(studio, redactor, () =>
-    command === 'pull'
-      ? pullWorkspace(studio.client, dir)
-      : diffWorkspace(studio.client, dir, redactor),
+    dispatchStudioCommand(command, studio, args, dir, runtime, redactor),
   )
   report(command, json, studio, outcome)
   return outcome.code
@@ -303,7 +608,9 @@ export async function runOrchCli(
   if (LOCAL_COMMANDS.has(command)) {
     return runLocalCommand(command, args)
   }
-  process.stderr.write(`Unknown subcommand "${command}". Expected pull | diff | verify | push.\n`)
+  process.stderr.write(
+    `Unknown subcommand "${command}". Expected pull | diff | verify | push | catalog | inventory | callers | footprint | impact | compare.\n`,
+  )
   return 1
 }
 

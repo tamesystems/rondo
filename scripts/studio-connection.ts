@@ -58,8 +58,10 @@ export interface OpenStudioRequest {
   readonly sample: boolean
   readonly runtime: StudioRuntime
   readonly redactor: Redactor
-  /** Read a second environment on the same server, for comparison. */
-  readonly targetEnvironment?: 'JPY920' | 'JPD920' | undefined
+  /** Read a second environment (on the same or another AIS host), for comparison. */
+  readonly targetEnvironment?: string | undefined
+  /** Optional separate target AIS host URL when comparing across distinct servers. */
+  readonly targetEndpoint?: string | undefined
 }
 
 export interface StudioConnection {
@@ -76,6 +78,14 @@ function setting(env: StudioRuntime['env'], name: string): string | undefined {
 /** Passwords are used exactly as given: no trimming. */
 function rawPassword(env: StudioRuntime['env']): string | undefined {
   return env['E1_STUDIO_PASSWORD'] || env['AIS_PASSWORD'] || undefined
+}
+
+function targetSetting(env: StudioRuntime['env'], name: string): string | undefined {
+  return env[`E1_STUDIO_TARGET_${name}`]?.trim() || env[`AIS_TARGET_${name}`]?.trim() || undefined
+}
+
+function targetPassword(env: StudioRuntime['env']): string | undefined {
+  return env['E1_STUDIO_TARGET_PASSWORD'] || env['AIS_TARGET_PASSWORD'] || undefined
 }
 
 function readLiveSettings({ env }: StudioRuntime) {
@@ -105,25 +115,45 @@ function readLiveSettings({ env }: StudioRuntime) {
   return { ...settings, endpoint, environment, username }
 }
 
-function liveOptions(request: OpenStudioRequest): ConnectLiveTargetEnvOptions {
-  const { targetEnvironment, redactor, runtime } = request
-  redactor.add(rawPassword(runtime.env))
-  redactor.add(setting(runtime.env, 'TOKEN'))
-  const { endpoint, environment, username, password, token, role } = readLiveSettings(runtime)
-  if (targetEnvironment && !password) {
-    throw new Error(
-      `A pre-issued token only works in one environment. Set E1_STUDIO_PASSWORD to read ${targetEnvironment}.`,
-    )
+function resolveTargetOverrides(
+  env: StudioRuntime['env'],
+  targetEndpoint: string | undefined,
+  base: ReturnType<typeof readLiveSettings>,
+) {
+  const endpoint = targetEndpoint?.trim() || targetSetting(env, 'URL') || base.endpoint
+  if (!/^https?:\/\//i.test(endpoint)) {
+    throw new Error('Target AIS URL must be a full https:// address.')
   }
-  const usePassword = targetEnvironment !== undefined || !token
   return {
     endpoint,
-    environment: targetEnvironment ?? environment,
-    username,
-    role,
-    ...(usePassword ? { password } : { token }),
+    username: targetSetting(env, 'USERNAME') || base.username,
+    password: targetPassword(env) || base.password,
+    role: targetSetting(env, 'ROLE') || base.role,
+  }
+}
+
+function liveOptions(request: OpenStudioRequest): ConnectLiveTargetEnvOptions {
+  const { targetEnvironment, targetEndpoint, redactor, runtime } = request
+  redactor.add(rawPassword(runtime.env))
+  redactor.add(targetPassword(runtime.env))
+  redactor.add(setting(runtime.env, 'TOKEN'))
+  const base = readLiveSettings(runtime)
+  const isTarget = targetEnvironment !== undefined || targetEndpoint !== undefined
+  const resolved = isTarget ? resolveTargetOverrides(runtime.env, targetEndpoint, base) : base
+  if (isTarget && !resolved.password) {
+    throw new Error(
+      `A pre-issued token only works in one environment. Set E1_STUDIO_PASSWORD (or E1_STUDIO_TARGET_PASSWORD) to read ${targetEnvironment ?? resolved.endpoint}.`,
+    )
+  }
+  const usePassword = isTarget || !base.token
+  return {
+    endpoint: resolved.endpoint,
+    environment: targetEnvironment ?? base.environment,
+    username: resolved.username,
+    role: resolved.role,
+    ...(usePassword ? { password: resolved.password } : { token: base.token }),
     // Cleartext is for this machine only, matched on the whole host name.
-    allowInsecureHttp: isLocalhostHttpUrl(endpoint),
+    allowInsecureHttp: isLocalhostHttpUrl(resolved.endpoint),
   }
 }
 

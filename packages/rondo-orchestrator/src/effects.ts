@@ -302,13 +302,85 @@ function service(r: Row, label: string, f?: StudioComponentId): Effect {
   }
   return fallbackService(r, key, kind, label)
 }
+const firstStr = (r: Row, keys: string) =>
+  words(keys)
+    .map((k) => str(r[k]))
+    .find(Boolean) ?? ''
+
+function linkedEdge(
+  label: string,
+  udoType: StudioUdoType,
+  omwObjectName: string,
+  componentId: StudioComponentId,
+  reason: EffectEdgeReason,
+  requiresResolution: boolean,
+): Effect[] {
+  if (!omwObjectName) {
+    return []
+  }
+  const edge: EffectDependencyEdge = {
+    udoType,
+    omwObjectName,
+    componentId,
+    reason,
+    requiresResolution,
+  }
+  return [{ kind: 'dependency-edge', label, detail: omwObjectName, edge }]
+}
+
+function workflowTaskEffects(task: Row, parentLabel: string): Effect[] {
+  const taskLabel = firstStr(task, 'name taskName') || parentLabel
+  const appId = firstStr(task, 'appOID application formName')
+  const reportId = firstStr(task, 'reportName ubeName')
+  return [
+    ...linkedEdge(taskLabel, 'ORCH', str(task.orchestrationName), 'orchestration', 'step', true),
+    ...(appId ? [effect(write, taskLabel, 'workflow-task', target('application', appId))] : []),
+    ...(reportId ? [effect(write, taskLabel, 'workflow-task', target('report', reportId))] : []),
+    ...(firstStr(task, 'messageSubject notificationName')
+      ? [effect('notification', taskLabel, 'workflow-task')]
+      : []),
+    ...bsfnCall(task, taskLabel),
+  ]
+}
+
+function familyExtraEffects(r: Row, label: string, f?: StudioComponentId): Effect[] {
+  const nestedOrch =
+    token(r.connectorType) === 'orchestration'
+      ? firstStr(r, 'endpointOMWObjectName orchestrationName')
+      : ''
+  const wlRec = record(r.watchlistRequest) ? r.watchlistRequest : {}
+  const watchlist =
+    firstStr(r, 'watchlistUDOName watchlistName watchlist') || firstStr(wlRec, 'omwObjectName name')
+  const rawTasks = r.workflowTasks ?? (f === 'workflow' ? r.tasks : undefined)
+  const taskEffects = Array.isArray(rawTasks)
+    ? rawTasks.flatMap((item) => (record(item) ? workflowTaskEffects(item, label) : []))
+    : []
+  return [
+    ...linkedEdge(label, 'CONNECTIONS', str(r.connectionName), 'connection', 'step', false),
+    ...linkedEdge(label, 'ORCH', nestedOrch, 'orchestration', 'nested-orchestration', true),
+    ...linkedEdge(
+      label,
+      'SCHEDULE',
+      firstStr(r, 'scheduleUDOName scheduleName'),
+      'schedule',
+      'step',
+      false,
+    ),
+    ...linkedEdge(label, 'SREQ', watchlist, 'watchlist_request', 'step', false),
+    ...linkedEdge(label, 'ORCH', str(r.inputOrchestration), 'orchestration', 'step', true),
+    ...taskEffects,
+  ]
+}
+
 /** A plain write row is the call itself. Any other row keeps its own effect beside the call. */
 function services(r: Row, label: string, f?: StudioComponentId): Effect[] {
   const own = service(r, label, f)
   const call = bsfnCall(r, label)
-  return call.length && own.kind === write && !own.target
-    ? [{ ...own, target: call[0]?.target }]
-    : [own, ...call]
+  const extra = familyExtraEffects(r, label, f)
+  if (call.length && own.kind === write && !own.target) {
+    return [{ ...own, target: call[0]?.target }, ...extra]
+  }
+  return [own, ...call, ...extra]
 }
 function orchestration(view: Row, label: string) {
   const raw = 'orchestrationSteps' in view ? view.orchestrationSteps : view.steps

@@ -1,14 +1,20 @@
 import { assert } from '@tamesystems/rondo-host'
 
 import {
+  extractJdeFootprint,
   extractStepFootprint,
   type JdeObjectTouchpoint,
   type ResolvedComponentLookup,
 } from './explorer.ts'
-import type { OrchestrationDocument, OrchestrationStepNode } from './graph-ir.ts'
+import type {
+  OrchestrationDocument,
+  OrchestrationStepNode,
+  OrchestrationStepType,
+} from './graph-ir.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
 import type { StepKey } from './step-index.ts'
-import type { UdoDependencyRef } from './udo-catalog.ts'
+import type { StudioReadCoverage } from './studio-client.ts'
+import type { StudioComponentId, UdoDependencyRef } from './udo-catalog.ts'
 
 // Pure answer to "What breaks if I change this step?": the later steps, JD Edwards objects and
 // callers that a change reaches, and every place where the trail cannot be followed.
@@ -29,9 +35,20 @@ export interface ImpactObjectNode extends JdeObjectTouchpoint {
   readonly state: 'affected' | 'unsure' | 'calm'
 }
 
+export type ImpactTrailStopReason =
+  | 'opaque-code'
+  | 'read-denied'
+  | 'truncated'
+  | 'depth-cap'
+  | 'unresolved'
+  | 'cycle'
+  | 'incomplete-callers'
+
 export interface ImpactTrailStop {
   readonly stepKey: StepKey
   readonly label: string
+  readonly reason?: ImpactTrailStopReason | undefined
+  readonly detail?: string | undefined
 }
 
 export interface ImpactCaller {
@@ -58,6 +75,16 @@ export interface ImpactMapOptions {
   readonly focusKey?: StepKey | undefined
   /** Metadata of called components, keyed by object name or component name. */
   readonly resolvedComponents?: ResolvedComponentLookup | undefined
+  /** Non-orchestration component family, enabling visual impact maps for every UDO family. */
+  readonly componentId?: StudioComponentId | undefined
+  /** Optional real read-coverage evidence so trail stops reflect actual denials and truncations. */
+  readonly coverage?: readonly StudioReadCoverage[] | undefined
+  /** Unresolved dependency refs from the live deployment graph. */
+  readonly unresolvedRefs?: readonly string[] | undefined
+  /** Whether a cycle was detected while traversing the deployment graph. */
+  readonly hasCycle?: boolean | undefined
+  /** Incomplete catalog families from estate reverse-caller indexing. */
+  readonly incompleteFamilies?: readonly string[] | undefined
 }
 
 interface FlatStep {
@@ -249,7 +276,72 @@ const TRAIL_STOPS: Partial<Record<OrchestrationStepNode['type'], TrailStopNamer>
   Unknown: () => 'Unrecognized step',
 }
 
-function collectTrailStops(all: readonly FlatStep[]): readonly ImpactTrailStop[] {
+function coverageStopReason(status: StudioReadCoverage['status']): ImpactTrailStopReason {
+  if (status === 'denied') {
+    return 'read-denied'
+  }
+  return status === 'truncated' ? 'truncated' : 'unresolved'
+}
+
+function appendCoverageStops(
+  coverage: readonly StudioReadCoverage[] | undefined,
+  push: (label: string, reason: ImpactTrailStopReason, detail: string) => void,
+): void {
+  for (const cov of coverage ?? []) {
+    if (cov.status === 'ok' || cov.status === 'empty') {
+      continue
+    }
+    push(
+      `${cov.scope}: ${cov.status}`,
+      coverageStopReason(cov.status),
+      cov.diagnostic || `Read status was ${cov.status}.`,
+    )
+  }
+}
+
+function collectDynamicEvidenceStops(
+  anchorKey: StepKey,
+  options: ImpactMapOptions,
+): readonly ImpactTrailStop[] {
+  const out: ImpactTrailStop[] = []
+  const seen = new Set<string>()
+  const push = (label: string, reason: ImpactTrailStopReason, detail: string): void => {
+    const key = `${reason}:${label}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push({ stepKey: anchorKey, label, reason, detail })
+    }
+  }
+  for (const ref of options.unresolvedRefs ?? []) {
+    push(
+      `Unresolved dependency: ${ref}`,
+      'unresolved',
+      `Studio could not read ${ref}. Verify it manually before changing this UDO.`,
+    )
+  }
+  if (options.hasCycle) {
+    push(
+      'Cyclic dependency graph',
+      'cycle',
+      'A dependency cycle prevented full static expansion. Review recursive calls manually.',
+    )
+  }
+  appendCoverageStops(options.coverage, push)
+  const incomplete = options.incompleteFamilies ?? []
+  if (incomplete.length > 0) {
+    push(
+      `Incomplete caller scan (${incomplete.length} families)`,
+      'incomplete-callers',
+      `Could not scan all UDO families for callers: ${incomplete.join(', ')}.`,
+    )
+  }
+  return out
+}
+
+function collectTrailStops(
+  all: readonly FlatStep[],
+  options: ImpactMapOptions,
+): readonly ImpactTrailStop[] {
   const out: ImpactTrailStop[] = []
   for (const entry of all) {
     const label = TRAIL_STOPS[entry.step.type]?.(entry)
@@ -257,7 +349,81 @@ function collectTrailStops(all: readonly FlatStep[]): readonly ImpactTrailStop[]
       out.push({ stepKey: entry.key, label })
     }
   }
+  const anchor = options.focusKey ?? all[0]?.key
+  if (anchor !== undefined) {
+    out.push(...collectDynamicEvidenceStops(anchor, options))
+  }
   return out
+}
+
+const COMPONENT_STEP_TYPE: Readonly<Partial<Record<StudioComponentId, OrchestrationStepType>>> = {
+  form_request: 'FormRequest',
+  data_request: 'DataRequest',
+  rule: 'Rule',
+  notification: 'Notification',
+  message: 'Message',
+  connector: 'Connector',
+  custom_request: 'Custom',
+  logic_extension: 'LogicExtension',
+  report: 'Report',
+  cross_reference: 'CrossReference',
+  whitelist: 'WhiteList',
+  watchlist_request: 'Watchlist',
+  attachment_request: 'Attachment',
+  orchestration: 'Orchestration',
+}
+
+function synthesizeComponentFlatStep(
+  options: ImpactMapOptions,
+  componentId: StudioComponentId,
+): FlatStep {
+  const step: OrchestrationStepNode = {
+    id: options.doc.omwObjectName,
+    name: options.doc.name,
+    type: COMPONENT_STEP_TYPE[componentId] ?? 'ServiceRequest',
+    udoName: options.doc.omwObjectName,
+    description: options.doc.description,
+    transformations: [],
+    trueActions: [],
+    falseActions: [],
+    extra: options.doc.rawSnapshot,
+  }
+  const key = (options.stepKeyOf(step) ?? `component:${options.doc.omwObjectName}`) as StepKey
+  const footprint = extractJdeFootprint(
+    options.doc,
+    options.dependencies,
+    options.resolvedComponents,
+  )
+  return { key, step, parent: null, depth: 0, arm: null, footprint }
+}
+
+/** Formats every evidence-backed trail stop in an `ImpactMap` into a Markdown manual-check checklist. */
+export function formatImpactManualChecklistMarkdown(map: ImpactMap): string {
+  const lines = [
+    `# Manual Impact Verification Checklist — ${map.name}`,
+    '',
+    `- **Scope:** ${map.focus ? `Step "${map.focus.step.name}"` : 'Whole component'}`,
+    `- **Observed JDE objects:** ${map.objects.length}`,
+    `- **Known callers:** ${map.callers.length}`,
+    `- **Trail stops requiring manual check:** ${map.trailStops.length}`,
+    '',
+    '## Items to verify manually',
+  ]
+  if (map.trailStops.length === 0) {
+    lines.push(
+      '- [x] No static trail stops detected in this scope (still check outside callers in E1).',
+    )
+  } else {
+    for (const stop of map.trailStops) {
+      const reason = stop.reason ? ` (${stop.reason})` : ''
+      const detail = stop.detail ? ` — ${stop.detail}` : ''
+      lines.push(`- [ ] **${stop.label}**${reason}${detail}`)
+    }
+  }
+  lines.push(
+    '- [ ] **Outside callers** — Confirm external REST/SOAP/Scheduler/CaféOne callers outside Orchestrator Studio.',
+  )
+  return lines.join('\n')
 }
 
 export function stackKind(targets: StackOrchestrationUsage['targets']): string {
@@ -295,9 +461,12 @@ function collectCallers(options: ImpactMapOptions): readonly ImpactCaller[] {
   return [...callers.values()]
 }
 
-/** Maps what a change to the step at `focusKey` reaches. Returns `undefined` when there are no steps. */
+/** Maps what a change to the step at `focusKey` reaches. Supports orchestrations and standalone component families. */
 export function buildImpactMap(options: ImpactMapOptions): ImpactMap | undefined {
-  const all = flattenSteps(options)
+  let all = flattenSteps(options)
+  if (all.length === 0 && options.componentId && options.componentId !== 'orchestration') {
+    all = [synthesizeComponentFlatStep(options, options.componentId)]
+  }
   if (all.length === 0) {
     return undefined
   }
@@ -314,7 +483,7 @@ export function buildImpactMap(options: ImpactMapOptions): ImpactMap | undefined
     focus: steps.find((node) => node.key === focus?.key) ?? null,
     steps,
     objects: collectObjects(all, states),
-    trailStops: collectTrailStops(all),
+    trailStops: collectTrailStops(all, options),
     callers: collectCallers(options),
   }
 }

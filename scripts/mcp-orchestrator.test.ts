@@ -93,6 +93,10 @@ async function call(
 
 const STUDIO_TOOLS = [
   ['orch_list_catalog', {}],
+  ['orch_inventory', {}],
+  ['orch_callers', { omwObjectName: 'ORCH_LIVE_1' }],
+  ['orch_footprint', { omwObjectName: 'ORCH_LIVE_1' }],
+  ['orch_impact', { omwObjectName: 'ORCH_LIVE_1' }],
   ['orch_compare_envs', { rootOmwObjectName: 'ORCH_LIVE_1' }],
   ['orch_synthesize_blueprint', { prompt: 'Check F41021 stock' }],
   ['orch_verify_workspace', {}],
@@ -289,7 +293,7 @@ describe('orchestrator MCP live mode', () => {
 
   it.each([
     [{ targetEnv: 'JPY920' }, 'rootOmwObjectName'],
-    [{ rootOmwObjectName: 'ORCH_LIVE_1', targetEnv: 'JPS920' }, 'targetEnv'],
+    [{ rootOmwObjectName: 'ORCH_LIVE_1', targetEnv: 'bad env!' }, 'targetEnv'],
   ])('refuses compare arguments %o', async (args, named) => {
     const { body, isError } = await call('orch_compare_envs', args, LIVE_ENV)
     expect(isError).toBe(true)

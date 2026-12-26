@@ -401,6 +401,7 @@ export {
 } from './impact.ts'
 export {
   buildImpactMap,
+  formatImpactManualChecklistMarkdown,
   type ImpactCaller,
   type ImpactMap,
   type ImpactMapOptions,
@@ -408,6 +409,7 @@ export {
   type ImpactState,
   type ImpactStepNode,
   type ImpactTrailStop,
+  type ImpactTrailStopReason,
 } from './impact-map.ts'
 export {
   rehydrateUdoFromGitFiles,
@@ -509,11 +511,16 @@ export {
   type StudioWriteResult,
 } from './studio-write-client.ts'
 export {
+  compareEnvironmentChain,
   compareEnvironmentClosure,
   connectLiveTargetEnvClient,
   createOfflineTargetEnvClient,
   createSnapshotTargetEnvClient,
+  formatCncCompareReportMarkdown,
+  type CompareEnvironmentChainOptions,
   type ConnectLiveTargetEnvOptions,
+  type EnvChainComparisonReport,
+  type EnvChainMatrixRow,
   type EnvClosureDiffEntry,
   type EnvCompareProvenance,
   type EnvCompareSource,

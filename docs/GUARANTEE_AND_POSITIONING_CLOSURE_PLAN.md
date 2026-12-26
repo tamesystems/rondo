@@ -79,27 +79,27 @@ Goal: Make M1, M2, and M3 airtight across bare-`SUCCESS` replies, crash/clear wi
 
 Goal: Make production publishing, rollback, entitlement gating, and pre-publish static stack verification genuinely trustworthy end-to-end.
 
-- [x] **GC-3.1 — Fix PD Second-Publish/Rollback Review, Version Immutability & Server-Side CAS (M7)**
+- [x] **GC-3.1 — Fix PD Second-Publish/Rollback Review, Version Immutability & Server-Side CAS (M7)** (`a518a762`)
   - **Target:** `apps/studio/app/stacks/PublishPlayerModal.tsx`, `apps/studio/app/stacks/PromotionWizardModal.tsx`, `packages/rondo-stacks/src/jde-catalog.ts`, `packages/e2e-world/src/state.ts`, `docs/jde-setup-kit/CATALOG_ORCHESTRATIONS.md`, `e2e/journeys/j3-publish-rollback.spec.ts`.
   - **Problem:** Studio reads live PD revisions without pinned public keys, causing PD second-publish and rollback review to fail; `publish` overwrites `${id}_v${version}` unconditionally instead of enforcing version immutability; `verifyReviewedLiveOrFail` is client-side TOCTOU with no server-side conditional update/CAS in `F55STACKS` contracts; rollback checks existence only without verifying target signature/eligibility; blank `VER` skips version binding.
   - **Acceptance:** Supply/verify configured trust pins during PD live-revision review; refuse overwriting an existing version archive; specify and enforce server-side conditional update (`expectedRevision` / CAS) in `F55STACKS` publish/rollback contracts + `e2e-world`; verify target archive signature/integrity before rollback and require non-empty `VER`; extend J3 to cover PD republish, duplicate-version refusal, and concurrent-publish conflict.
 
-- [x] **GC-3.2 — Wire JDE Entitlements (`F00950`) Before Stack Calls & Add Key Lifecycle Tooling (M6)**
+- [x] **GC-3.2 — Wire JDE Entitlements (`F00950`) Before Stack Calls & Add Key Lifecycle Tooling (M6)** (`a518a762`)
   - **Target:** `packages/rondo-host/src/trust-manifest.ts`, `packages/rondo-stacks/src/spec-signing.ts`, `packages/rondo-stacks/src/host-controller.ts`, `packages/rondo-stacks/src/stack-session.ts`, `apps/player/app/main.tsx`, `apps/player-android/src/catalog.ts`, `packages/rondo-ignition-web/src/IgnitionStackHost.tsx`, `scripts/` (CLI keygen/pin helper).
   - **Problem:** `requiredEntitlements` has no JDE `F00950` / role sourcing in Classic/Android/Ignition boot and is not enforced before query calls; trust manifest v1 has no key expiry or revocation mechanism; no CLI keygen or multi-key rotation tooling exists; Mode A Classic Player pin packaging is absent from Studio export.
   - **Acceptance:** Source and enforce `requiredEntitlements` before both query and mutation dispatch across Classic, Android, and Ignition (with M6 evidence tests); extend trust manifest with key `notAfter`/revocation list support + multi-key rotation docs and a `pnpm run trust:keygen` CLI helper.
 
-- [x] **GC-3.3 — Unify M11 Async Deep Publish Gate Across All Publish & Bake Paths (M11)**
+- [x] **GC-3.3 — Unify M11 Async Deep Publish Gate Across All Publish & Bake Paths (M11)** (`a518a762`)
   - **Target:** `packages/rondo-stacks/src/jde-catalog.ts`, `apps/studio/app/stacks/PublishPlayerModal.tsx`, `apps/studio/app/stacks/PromotionWizardModal.tsx`, `scripts/bake-stack.ts`, `scripts/eject-stack.ts`, `scripts/stacks-mcp.ts`.
   - **Problem:** Quick Publish, Promotion Wizard, `publishJdeStackSpec`, `eject-stack`, and MCP run sync lint only, whereas `stack:bake` and Studio export run `lintStackSpecDeep` — allowing broken Psychoscript syntax through Publish. `publishJdeStackSpec` also skips `parseStackSpec`.
   - **Acceptance:** Route every publish, promote, bake, eject, and catalog-load path through one shared async preflight (`parseStackSpec` + `lintStackSpecDeep`), with regression tests proving script syntax errors block Quick Publish, Promotion Wizard, and `publishJdeStackSpec`.
 
-- [x] **GC-3.4 — Enforce R13.B3 Mutation Safety, Unreachable Cards & Full Approval Gating (M11)**
+- [x] **GC-3.4 — Enforce R13.B3 Mutation Safety, Unreachable Cards & Full Approval Gating (M11)** (`a518a762`)
   - **Target:** `packages/rondo-stacks/src/lint.ts`, `packages/rondo-stacks/src/stack-ir.ts`, `packages/rondo-stacks/src/approvals.ts`, `packages/rondo-stacks/src/spec.ts`.
   - **Problem:** Mutations can publish without `onFailure` or `reconcileBinding`; `unreachableCardIds` is computed in IR but not a lint error; `MISSING_REQUIRED_INPUT` and `MUTATION_WITHOUT_CONFIRM` are warnings; `APPROVAL_MUTATION_NOT_GATED` misses `attachments.uploadBinding`, `writeTag`, `printLabel`, and `runUbe`; script `call()` targets and approval SLA/escalation fields are not statically checked.
   - **Acceptance:** Emit publish-blocking errors for mutations missing `onFailure`/`reconcileBinding` (with explicit schema opt-out), `UNREACHABLE_CARD`, `MISSING_REQUIRED_INPUT`, `MUTATION_WITHOUT_CONFIRM`, invalid approval SLA/bindings, invalid script `call()` targets, and all ungated effect actions reachable from approval cards.
 
-- [x] **GC-3.5 — Implement R13.B4 Static Field-Path & Expression Type Checking (M11)**
+- [x] **GC-3.5 — Implement R13.B4 Static Field-Path & Expression Type Checking (M11)** (`a518a762`)
   - **Target:** `packages/rondo-stacks/src/lint.ts`, `packages/rondo-stacks/src/eval.ts`, `packages/rondo-stacks/src/spec.ts`, `packages/rondo-stacks/src/jde-metadata-facade.ts`.
   - **Problem:** Nothing statically checks field paths, step outputs, or expression operand types before publish (`UNKNOWN_FIELD_PATH`, `UNKNOWN_STEP_OUTPUT`, `TYPE_MISMATCH` are completely missing).
   - **Acceptance:** Add a static type environment to `walkBindingExpr` / `walkPredicateExpr` fed by state declarations, binding outputs, transaction steps, and JDE metadata, refusing unknown paths, unknown step outputs, and type mismatches before publish with plain-English diagnostics and comprehensive unit/property tests.
@@ -110,17 +110,17 @@ Goal: Make production publishing, rollback, entitlement gating, and pre-publish 
 
 Goal: Make the #1 and #2 Sales Safari hooks — read-only estate understanding and pre-promotion DV→PY→PD comparison — genuinely unmistakable on real 200+ orchestration JDE estates.
 
-- [ ] **GC-4.1 — Wire Estate-Wide Reverse Dependency Index & Fix `componentView` Root-Object Loss (L1)**
+- [x] **GC-4.1 — Wire Estate-Wide Reverse Dependency Index & Fix `componentView` Root-Object Loss (L1)**
   - **Target:** `packages/rondo-orchestrator/src/explorer.ts`, `packages/rondo-orchestrator/src/effects.ts`, `packages/rondo-orchestrator/src/OrchestratorStudio.tsx`, `packages/jde-orchestrator/src/studio.ts`.
   - **Problem:** `buildCatalogReverseDependencyIndex` is implemented and tested but never called in production; `componentView` strips empty `orchestrationSteps`/`steps` arrays only during snapshot creation and not in `dependencyEffects`/resolved step effects, causing standalone Data/Form Requests to lose observed root objects; global search drops `incompleteFamilies`; live tree parsing only recurses 1 `children` level.
   - **Acceptance:** Wire `buildCatalogReverseDependencyIndex` into Studio (estate inventory + "Who calls this?" view), CLI, and MCP; apply `componentView` uniformly before `effectsOf`; recurse nested folder trees cleanly; surface `incompleteFamilies` coverage banner in global search and estate views.
 
-- [ ] **GC-4.2 — Complete Multi-Family Impact Map, Lineage Edges & Evidence-Backed Trail Stops (L1)**
+- [x] **GC-4.2 — Complete Multi-Family Impact Map, Lineage Edges & Evidence-Backed Trail Stops (L1)**
   - **Target:** `packages/rondo-orchestrator/src/impact-map.ts`, `packages/rondo-orchestrator/src/ImpactMapView.tsx`, `packages/rondo-orchestrator/src/explorer.ts`, `packages/rondo-orchestrator/src/OrchestratorStudio.tsx`, `scripts/orch-cli.ts`, `scripts/mcp-orchestrator.ts`.
   - **Problem:** Visual Impact Map returns `undefined` for non-orchestration families; Workflow tasks, Notification→Watchlist/Schedule, and Connector→Connection edges are missing; `TRAIL_STOPS` is a static per-step-type dictionary rather than reflecting real read denials/truncations/depth caps; MCP and CLI lack `inventory`, `callers`, `impact`, and `footprint` commands/tools.
   - **Acceptance:** Render visual Impact Maps for all component families; traverse Workflow, Notification, and Connector edges; generate trail-stop items dynamically from real coverage/denial/depth outcomes with an exportable manual-check checklist; add CLI + MCP parity commands (`inventory`, `callers`, `impact`, `footprint`, `catalog --all`).
 
-- [ ] **GC-4.3 — Fail-Closed Compare Readiness, 3-Way DV→PY→PD Chain & CNC Diff Report (L1.5)**
+- [x] **GC-4.3 — Fail-Closed Compare Readiness, 3-Way DV→PY→PD Chain & CNC Diff Report (L1.5)**
   - **Target:** `packages/jde-orchestrator/src/env-compare.ts`, `packages/rondo-orchestrator/src/env-compare.ts`, `packages/rondo-orchestrator/src/LifecycleModal.tsx`, `packages/rondo-orchestrator/src/omw-handoff.ts`, `scripts/orch-cli.ts`, `scripts/mcp-orchestrator.ts`.
   - **Problem:** Compare is strictly pairwise (no 3-way DV→PY→PD matrix despite README/homepage graphics); missing-in-target components are only `warning` so readiness reports green; target lifecycle mismatches (Personal/Reserved/Pending/inactive schedules) are ignored; Studio Compare skips server-confirmed env validation on token sessions and hardcodes depth cap 4; CLI has no compare command; MCP compare is locked to `ORCH` + `JPY920/JPD920` + same host; no exportable change-control diff report exists; OMW handoff checklist filters raw reverse-only `uses` edges.
   - **Acceptance:** Fail closed on missing-in-target components, unshared/personal/inactive target UDOs, and disabled schedules; enforce server-confirmed environment checks in Studio Compare; expose configurable depth cap; add 3-way DV→PY→PD chain report and exportable Markdown/JSON CNC change-control diff report; add CLI `orch compare` and unlock multi-host/multi-family MCP compare; align OMW checklist with live dependency direction.

@@ -1,6 +1,8 @@
 import {
   diffOrchestrationDocuments,
+  getStepKindSpec,
   lintOrchestrationDocument,
+  walkOrchestrationSteps,
   type OrchestrationDiffEntry,
   type OrchestrationDocument,
   type OrchestrationLintIssue,
@@ -9,6 +11,7 @@ import { stackKind } from './impact-map.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
 import type { StudioReadClient } from './studio-client.ts'
 import {
+  findComponentDescriptor,
   formatLifecycleLabel,
   type UdoDependencyRef,
   type UdoLifecycleState,
@@ -211,6 +214,31 @@ function buildApprovalChecks(input: {
   ]
 }
 
+function deriveForwardStepDeps(draft: OrchestrationDocument): readonly UdoDependencyRef[] {
+  const out: UdoDependencyRef[] = []
+  const seen = new Set<string>()
+  walkOrchestrationSteps(draft.steps, (step) => {
+    const id = step.udoName?.trim() ?? ''
+    if (id === '' || seen.has(id)) {
+      return
+    }
+    const spec = getStepKindSpec(step.type)
+    if (!spec?.componentId) {
+      return
+    }
+    const desc = findComponentDescriptor(spec.componentId)
+    seen.add(id)
+    out.push({
+      direction: 'uses',
+      omwObjectName: id,
+      name: step.name || id,
+      udoType: desc.udoType,
+      ...(desc.udoSubtype ? { udoSubtype: desc.udoSubtype } : {}),
+    })
+  })
+  return out
+}
+
 export function buildOmwPromotionChecklist(options: {
   readonly draft: OrchestrationDocument
   readonly original: OrchestrationDocument
@@ -230,18 +258,21 @@ export function buildOmwPromotionChecklist(options: {
   const lintIssues = lintOrchestrationDocument(draft, dependencies)
   const lintErrors = lintIssues.filter((i) => i.severity === 'error')
   const lintWarnings = lintIssues.filter((i) => i.severity === 'warning')
-  const depItems: OmwDependencyCheckItem[] = dependencies
-    .filter((d) => d.direction === 'uses')
-    .map((d) => {
-      const lc = d.lifecycle ?? 'unknown'
-      return {
-        omwObjectName: d.omwObjectName,
-        name: d.name,
-        udoType: d.udoSubtype ? `${d.udoType}/${d.udoSubtype}` : d.udoType,
-        lifecycle: lc,
-        requiresJointApproval: lc !== 'shared',
-      }
-    })
+  const explicitUses = dependencies.filter((d) => d.direction === 'uses')
+  const isReverseOnly =
+    explicitUses.length === 0 && dependencies.some((d) => d.direction === 'usedBy')
+  // Live Studio dependency reads may return reverse-only `usedBy` rows; fall back to forward step refs.
+  const effectiveUses = isReverseOnly ? deriveForwardStepDeps(draft) : explicitUses
+  const depItems: OmwDependencyCheckItem[] = effectiveUses.map((d) => {
+    const lc = d.lifecycle ?? 'unknown'
+    return {
+      omwObjectName: d.omwObjectName,
+      name: d.name,
+      udoType: d.udoSubtype ? `${d.udoType}/${d.udoSubtype}` : d.udoType,
+      lifecycle: lc,
+      requiresJointApproval: lc !== 'shared',
+    }
+  })
   const changeSummary =
     diffs.length > 0 ? diffs.map((d) => d.summary) : ['No local metadata changes vs snapshot.']
   const approvalChecks = buildApprovalChecks({

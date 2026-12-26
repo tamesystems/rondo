@@ -713,37 +713,69 @@ class ReadAudit {
   }
 }
 
+const MAX_TREE_DEPTH = 16
+
+function collectLeafAttr(
+  audit: ReadAudit,
+  attr: Record<string, unknown>,
+  componentId: StudioComponentId,
+  groupName: string,
+): readonly UdoCatalogItem[] {
+  if (isTreeFolder(attr)) {
+    return []
+  }
+  const parsed = parseTreeAttrNode(attr, componentId, groupName)
+  if (parsed === undefined) {
+    audit.skipped += 1
+    return []
+  }
+  return [parsed]
+}
+
+function collectChildNode(
+  audit: ReadAudit,
+  child: unknown,
+  componentId: StudioComponentId,
+  groupName: string,
+  depth: number,
+): readonly UdoCatalogItem[] {
+  if (!isPlainRecord(child)) {
+    audit.skipped += 1
+    return []
+  }
+  audit.malformed ||= 'children' in child && !Array.isArray(child['children'])
+  audit.inspect(child)
+  if (Array.isArray(child['children']) && child['children'].length > 0) {
+    return collectEntryItems(audit, child, componentId, groupName, depth + 1)
+  }
+  const childAttr = isPlainRecord(child['attr']) ? child['attr'] : child
+  audit.inspect(childAttr)
+  return collectLeafAttr(audit, childAttr, componentId, groupName)
+}
+
 function collectEntryItems(
   audit: ReadAudit,
   entry: Record<string, unknown>,
   componentId: StudioComponentId,
+  inheritedGroup = '',
+  depth = 0,
 ): readonly UdoCatalogItem[] {
   const groupAttr = isPlainRecord(entry['attr']) ? entry['attr'] : entry
   audit.inspect(groupAttr)
-  const groupName = readGroupOrStatusValue(groupAttr) || readGroupOrStatusValue(entry)
+  const groupName =
+    readGroupOrStatusValue(groupAttr) || readGroupOrStatusValue(entry) || inheritedGroup
   const children = Array.isArray(entry['children']) ? entry['children'] : []
   if (children.length === 0) {
-    if (isTreeFolder(groupAttr)) {
-      return []
-    }
-    const direct = parseTreeAttrNode(groupAttr, componentId, groupName)
-    audit.skipped += Number(!direct)
-    return direct ? [direct] : []
+    return collectLeafAttr(audit, groupAttr, componentId, groupName)
+  }
+  if (depth >= MAX_TREE_DEPTH) {
+    audit.partial = true
+    return []
   }
   const items: UdoCatalogItem[] = []
   for (const child of children) {
-    if (!isPlainRecord(child)) {
-      continue
-    }
-    const childAttr = isPlainRecord(child['attr']) ? child['attr'] : child
-    audit.inspect(child)
-    audit.inspect(childAttr)
-    const parsed = parseTreeAttrNode(childAttr, componentId, groupName)
-    if (parsed !== undefined) {
-      items.push(parsed)
-    }
+    items.push(...collectChildNode(audit, child, componentId, groupName, depth))
   }
-  audit.skipped += children.length - items.length
   return items
 }
 

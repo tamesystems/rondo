@@ -99,6 +99,7 @@ import {
 } from './end-extra-sections.tsx'
 import { deploymentScopeKey } from './effects.ts'
 import {
+  buildCatalogReverseDependencyIndex,
   buildDeploymentGraphSnapshot,
   extractJdeFootprint,
   filterCatalogFaceted,
@@ -106,6 +107,7 @@ import {
   searchAcrossStudioCatalogWithCoverage,
   summarizeOrchestrationNarrative,
   type CatalogLifecycleFilter,
+  type CatalogReverseDependencyIndex,
   type DeploymentGraphSnapshot,
   type ExecutionRiskAssessment,
   type JdeObjectTouchpoint,
@@ -349,6 +351,9 @@ interface StudioWorkbenchState extends ConnectionScope {
 
 interface ConnectionScope {
   globalSearchMode: boolean
+  globalSearchIncompleteFamilies: readonly StudioComponentId[]
+  reverseDepIndex?: CatalogReverseDependencyIndex | undefined
+  reverseDepIndexLoading?: boolean | undefined
   search: string
   lifecycleFilter: CatalogLifecycleFilter
   productFilter: string
@@ -1325,9 +1330,18 @@ async function loadComponentCatalog(
   onRender()
   try {
     const reader = catalogReader(st, client)
-    const items = st.globalSearchMode
-      ? (await searchAcrossStudioCatalogWithCoverage(reader, st.search)).items
-      : await reader.listComponentTree(componentId)
+    let items: readonly UdoCatalogItem[]
+    if (st.globalSearchMode) {
+      const searchResult = await searchAcrossStudioCatalogWithCoverage(reader, st.search)
+      if (!isCurrent()) {
+        return
+      }
+      st.globalSearchIncompleteFamilies = searchResult.incompleteFamilies
+      items = searchResult.items
+    } else {
+      st.globalSearchIncompleteFamilies = []
+      items = await reader.listComponentTree(componentId)
+    }
     if (!isCurrent()) {
       return
     }
@@ -2381,6 +2395,13 @@ function renderCatalogSidebar(options: {
           />
         </div>
         {renderCatalogFacets(st, faceted, onRender)}
+        {st.globalSearchMode && st.globalSearchIncompleteFamilies.length > 0 ? (
+          <Banner
+            tone="warning"
+            headline="Partial catalog coverage"
+            guidance={`Could not read all component families: ${st.globalSearchIncompleteFamilies.join(', ')}.`}
+          />
+        ) : null}
       </div>
       <div mix={catalogList}>{renderCatalogItemsList(st, client, faceted.items, onRender)}</div>
     </aside>
@@ -2862,6 +2883,98 @@ function studioCanvasAttention(
   return canvasAttentionLines(viewOrchestrationDraft(doc), doc.stepIndex, counts)
 }
 
+function mergeEstateReverseCallers(
+  st: StudioWorkbenchState,
+  id: ReturnType<typeof workbenchDocumentIdentity>,
+  deps: readonly UdoDependencyRef[],
+): readonly UdoDependencyRef[] {
+  const index = st.reverseDepIndex
+  if (index === undefined) {
+    return deps
+  }
+  const callers = index.getCallersOf({ udoType: id.udoType, omwObjectName: id.omwObjectName })
+  if (callers.length === 0) {
+    return deps
+  }
+  const seen = new Set(
+    deps.filter((d) => d.direction === 'usedBy').map((d) => `${d.udoType}:${d.omwObjectName}`),
+  )
+  const merged = [...deps]
+  for (const caller of callers) {
+    const key = `${caller.udoType}:${caller.omwObjectName}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      merged.push({
+        direction: 'usedBy',
+        omwObjectName: caller.omwObjectName,
+        name: caller.name,
+        udoType: caller.udoType,
+      })
+    }
+  }
+  return merged
+}
+
+function scanEstateReverseCallers(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  onRender: () => void,
+): void {
+  if (st.reverseDepIndexLoading) {
+    return
+  }
+  const sessionId = st.sessionId
+  st.reverseDepIndexLoading = true
+  onRender()
+  void buildCatalogReverseDependencyIndex(catalogReader(st, client))
+    .then((index) => {
+      if (st.sessionId === sessionId && st.isAlive()) {
+        st.reverseDepIndex = index
+      }
+    })
+    .finally(() => {
+      if (st.sessionId === sessionId && st.isAlive()) {
+        st.reverseDepIndexLoading = false
+        onRender()
+      }
+    })
+}
+
+function estateScanButtonLabel(st: StudioWorkbenchState): string {
+  if (st.reverseDepIndexLoading) {
+    return 'Scanning estate callers…'
+  }
+  return st.reverseDepIndex ? 'Refresh estate callers' : 'Scan estate callers'
+}
+
+function renderEstateCallerStrip(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  onRender: () => void,
+): RemixNode {
+  const idx = st.reverseDepIndex
+  const isPartial =
+    idx !== undefined &&
+    (idx.incompleteFamilies.length > 0 || idx.incompleteDependencies.length > 0)
+  return (
+    <div mix={inlineDrawerStrip}>
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={st.reverseDepIndexLoading === true}
+        onPress={() => scanEstateReverseCallers(st, client, onRender)}
+      >
+        {estateScanButtonLabel(st)}
+      </Button>
+      {isPartial ? (
+        <span mix={mutedSmall}>
+          {`Partial estate scan: ${idx.incompleteFamilies.length} incomplete family(ies), ${idx.incompleteDependencies.length} unreadable UDO(s).`}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
 function renderImpactStudioTab(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
@@ -2873,7 +2986,8 @@ function renderImpactStudioTab(options: {
   const id = workbenchDocumentIdentity(doc)
   const orchDraft = doc.family === 'orchestration' ? viewOrchestrationDraft(doc) : undefined
   const snapshot = currentDeploymentGraph(st, doc)
-  const effectiveDeps = deriveGraphUsesDependencies(snapshot, st.dependencies)
+  const graphDeps = deriveGraphUsesDependencies(snapshot, st.dependencies)
+  const effectiveDeps = mergeEstateReverseCallers(st, id, graphDeps)
   const depAnalysis = analyzeDependencyGraph(id.omwObjectName, id.name, effectiveDeps)
   const allStacks = props.stacks ?? []
   const usages = orchDraft ? traceOrchestrationImpact(orchDraft, allStacks) : []
@@ -2942,6 +3056,7 @@ function renderImpactStudioTab(options: {
   })
   return (
     <div mix={impactStack}>
+      {renderEstateCallerStrip(st, client, onRender)}
       {map
         ? renderImpactMap({
             map,
@@ -3013,8 +3128,27 @@ function studioImpactMap(
   dependencies: readonly UdoDependencyRef[],
   usages: readonly StackOrchestrationUsage[],
 ) {
+  const snapshot = currentDeploymentGraph(st, doc)
+  const coverage = [
+    ...st.catalogCoverage.values(),
+    ...(st.dependencyCoverage ? [st.dependencyCoverage] : []),
+  ]
+  const commonEvidence = {
+    coverage,
+    unresolvedRefs: snapshot.risk.unresolvedRefs,
+    hasCycle: snapshot.risk.hasCycle,
+    incompleteFamilies: st.reverseDepIndex?.incompleteFamilies,
+    resolvedComponents: resolvedComponentsByName(snapshot),
+  }
   if (doc.family !== 'orchestration') {
-    return undefined
+    return buildImpactMap({
+      doc: toLifecycleEnvelope(doc),
+      dependencies,
+      usages,
+      componentId: doc.family,
+      stepKeyOf: () => undefined,
+      ...commonEvidence,
+    })
   }
   const draft = viewOrchestrationDraft(doc)
   const keyMap = stepNodeKeyMap(draft, doc.stepIndex)
@@ -3024,7 +3158,7 @@ function studioImpactMap(
     usages,
     stepKeyOf: (step) => keyMap.get(step),
     focusKey: selectedStepKeyOf(doc.selection),
-    resolvedComponents: resolvedComponentsByName(currentDeploymentGraph(st, doc)),
+    ...commonEvidence,
   })
 }
 
@@ -5265,6 +5399,7 @@ function createConnectionScope(
     unreadableDrafts: [],
     deploymentGraphGeneration: 1,
     globalSearchMode: false,
+    globalSearchIncompleteFamilies: [],
     search: '',
     lifecycleFilter: 'all',
     productFilter: 'all',

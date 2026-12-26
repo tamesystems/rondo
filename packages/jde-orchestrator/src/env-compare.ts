@@ -166,6 +166,8 @@ export interface CompareEnvironmentClosureOptions {
   readonly rootOmwObjectName: string
   readonly maxDepth?: number | undefined
   readonly generatedAt?: string | undefined
+  /** When true, missing-in-target objects and unshared PD sources fail `readyToPromote` closed. */
+  readonly strictReadiness?: boolean | undefined
 }
 
 const DV_HOST_RE = /\b(dv920|jdv920|localhost|127\.0\.0\.1|dev-ais|dev\.internal)\b/i
@@ -322,6 +324,51 @@ function metadataDiffs(
   }))
 }
 
+const BLOCKED_TARGET_LIFECYCLES: ReadonlySet<UdoLifecycleState> = new Set([
+  'personal',
+  'reserved',
+  'pendingApproval',
+])
+
+function isScheduleInactive(meta: Readonly<Record<string, unknown>>): boolean {
+  if (meta['active'] === false || meta['enabled'] === false || meta['autoStart'] === false) {
+    return true
+  }
+  const status = typeof meta['status'] === 'string' ? meta['status'].trim().toLowerCase() : ''
+  return (
+    status === 'paused' || status === 'stopped' || status === 'inactive' || status === 'disabled'
+  )
+}
+
+function scanTargetReadinessHazards(
+  source: UdoSnapshotRecord,
+  target: UdoSnapshotRecord,
+  targetEnv: string,
+  hazards: EnvDriftHazard[],
+): void {
+  const isHigherEnv = /py|pd|prod|qa|ua/i.test(targetEnv)
+  if (isHigherEnv && BLOCKED_TARGET_LIFECYCLES.has(target.lifecycle)) {
+    hazards.push({
+      severity: 'error',
+      code: 'ENV_TARGET_LIFECYCLE_BLOCKED',
+      udoName: target.name,
+      message: `${target.omwObjectName} has lifecycle "${target.lifecycle}" in ${targetEnv}; resolve or share it before promotion.`,
+    })
+  }
+  if (
+    target.udoType === 'SCHEDULE' &&
+    isScheduleInactive(target.metaData) &&
+    !isScheduleInactive(source.metaData)
+  ) {
+    hazards.push({
+      severity: 'error',
+      code: 'ENV_TARGET_SCHEDULE_INACTIVE',
+      udoName: target.name,
+      message: `Schedule ${target.omwObjectName} is inactive or disabled in ${targetEnv}.`,
+    })
+  }
+}
+
 /**
  * Synchronously compares a single source UDO snapshot against an optional target snapshot,
  * returning both the structural diff entry and any promotion hazards detected.
@@ -367,6 +414,7 @@ export function compareUdoSnapshotPair(
   if (!sameIdentity(source, target)) {
     throw new TypeError('The object type and ID must match for comparison.')
   }
+  scanTargetReadinessHazards(source, target, targetEnv, hazards)
 
   const targetFp = computeSourceFingerprint(target.metaData)
   let fieldDiffs = envelopeDiffs(source, target)
@@ -566,6 +614,36 @@ function deriveOrchestrationForwardDeps(
   return opaque ? undefined : edges
 }
 
+function readOptionalMetaString(
+  meta: Readonly<Record<string, unknown>>,
+  keys: readonly string[],
+): string | undefined {
+  for (const key of keys) {
+    if (typeof meta[key] === 'string' && meta[key].trim() !== '') {
+      return meta[key]
+    }
+  }
+  return undefined
+}
+
+function deriveWorkflowForwardDeps(
+  meta: Readonly<Record<string, unknown>>,
+): readonly UdoDependencyRef[] | undefined {
+  const rawTasks = meta['workflowTasks'] ?? meta['tasks']
+  if (!Array.isArray(rawTasks)) {
+    return undefined
+  }
+  const edges: UdoDependencyRef[] = []
+  const seen = new Set<string>()
+  for (const task of rawTasks) {
+    if (task !== null && typeof task === 'object') {
+      const orch = readOptionalMetaString(task as Record<string, unknown>, ['orchestrationName'])
+      addForwardEdge(edges, seen, orch, 'ORCH')
+    }
+  }
+  return edges
+}
+
 function deriveForwardDependenciesFromUdo(
   record: UdoSnapshotRecord,
   hintSubtype?: string,
@@ -580,6 +658,9 @@ function deriveForwardDependenciesFromUdo(
   if (LEAF_FAMILIES.has(family)) {
     return []
   }
+  if (family === 'workflow') {
+    return deriveWorkflowForwardDeps(record.metaData)
+  }
   const edges: UdoDependencyRef[] = []
   const seen = new Set<string>()
   const doc = parseComponentDocument(family, record.metaData, record.name)
@@ -592,6 +673,8 @@ function deriveForwardDependenciesFromUdo(
   }
   if (doc.kind === 'notification') {
     addForwardEdge(edges, seen, doc.scheduleUDOName, 'SCHEDULE')
+    const wl = readOptionalMetaString(record.metaData, ['watchlistUDOName', 'watchlistName'])
+    addForwardEdge(edges, seen, wl, 'SREQ', 'WATCHLIST_REQUEST')
     return edges
   }
   if (doc.kind === 'schedule') {
@@ -786,6 +869,41 @@ function checkReads(
   }
 }
 
+function applyStrictHazards(
+  comparedHazards: readonly EnvDriftHazard[],
+  strictReadiness: boolean | undefined,
+  hazards: EnvDriftHazard[],
+): void {
+  for (const hazard of comparedHazards) {
+    const shouldFailClosed =
+      strictReadiness === true &&
+      (hazard.code === 'ENV_MISSING_IN_TARGET' || hazard.code === 'ENV_UNSHARED_FOR_PROD')
+    hazards.push(shouldFailClosed ? { ...hazard, severity: 'error' } : hazard)
+  }
+}
+
+function buildPromotionObjectsAndRollbacks(entries: readonly EnvClosureDiffEntry[]) {
+  const rollbackSnapshots: Record<string, Readonly<Record<string, unknown>>> = {}
+  const objectsToPromote: OmwPromotionObject[] = entries.map((e) => {
+    if (e.targetRollbackSnapshot) {
+      rollbackSnapshots[objectKey(e)] = e.targetRollbackSnapshot
+    }
+    let action: 'create' | 'update' | 'skip' = 'skip'
+    if (e.status === 'missing_in_target') {
+      action = 'create'
+    } else if (e.status === 'modified') {
+      action = 'update'
+    }
+    return {
+      omwObjectName: e.omwObjectName,
+      name: e.name,
+      udoType: e.udoType,
+      action,
+    }
+  })
+  return { rollbackSnapshots, objectsToPromote }
+}
+
 /**
  * Compares a UDO and its entire recursive dependency closure across two environments
  * (e.g., `JDV920` vs `JPY920` or `JPD920`) and builds an `OmwPromotionManifest` with rollback snapshots.
@@ -842,27 +960,10 @@ export async function compareEnvironmentClosure(
       targetClient.environment,
     )
     entries.push(compared.entry)
-    hazards.push(...compared.hazards)
+    applyStrictHazards(compared.hazards, options.strictReadiness, hazards)
   }
 
-  const rollbackSnapshots: Record<string, Readonly<Record<string, unknown>>> = {}
-  const objectsToPromote: OmwPromotionObject[] = entries.map((e) => {
-    if (e.targetRollbackSnapshot) {
-      rollbackSnapshots[objectKey(e)] = e.targetRollbackSnapshot
-    }
-    let action: 'create' | 'update' | 'skip' = 'skip'
-    if (e.status === 'missing_in_target') {
-      action = 'create'
-    } else if (e.status === 'modified') {
-      action = 'update'
-    }
-    return {
-      omwObjectName: e.omwObjectName,
-      name: e.name,
-      udoType: e.udoType,
-      action,
-    }
-  })
+  const { rollbackSnapshots, objectsToPromote } = buildPromotionObjectsAndRollbacks(entries)
 
   return {
     sourceEnv: sourceClient.environment,

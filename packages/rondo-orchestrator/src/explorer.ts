@@ -593,7 +593,8 @@ function dependencyBody(dep: UdoDependencyRef, resolved?: ResolvedComponentLooku
 }
 
 function dependencyEffects(dep: UdoDependencyRef, body: DeploymentView): readonly Effect[] {
-  return effectsOf(matchComponentByUdo(dep.udoType, dep.udoSubtype)?.id, body, dep.name)
+  const family = matchComponentByUdo(dep.udoType, dep.udoSubtype)?.id
+  return effectsOf(family, componentView(body, family), dep.name)
 }
 
 function recordStepTouchpoints(
@@ -614,7 +615,7 @@ function recordStepTouchpoints(
   if (called.length === 0 && ref) {
     const component = resolved?.get(ref)
     if (component) {
-      effects.push(...effectsOf(family, component, step.name))
+      effects.push(...effectsOf(family, componentView(component, family), step.name))
       bodies.push(component)
     }
   }
@@ -676,7 +677,12 @@ export function extractJdeFootprint(
   }
   const docText = `${doc.name} ${doc.description} ${JSON.stringify(doc.rawSnapshot)}`
   scanTextForJdeObjects(docText, 'read', doc.name, map)
-  recordEffects(effectsOf(undefined, doc.rawSnapshot, doc.name), map)
+  const rawUdoType = nonEmptyString(doc.rawSnapshot['udoType'])
+  const rawUdoSubtype = nonEmptyString(doc.rawSnapshot['udoSubtype'])
+  const rootFamily =
+    (rawUdoType !== undefined ? matchComponentByUdo(rawUdoType, rawUdoSubtype)?.id : undefined) ??
+    (doc.steps.length > 0 ? 'orchestration' : undefined)
+  recordEffects(effectsOf(rootFamily, componentView(doc.rawSnapshot, rootFamily), doc.name), map)
   const remaining = new Set(dependencies)
   walkOrchestrationSteps(doc.steps, (step) => {
     for (const dep of recordStepTouchpoints(step, map, dependencies, resolvedComponents)) {

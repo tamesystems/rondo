@@ -173,7 +173,7 @@ describe('AT2 lifecycle and environment compare', () => {
     await press('Compare with JPD920')
     const header = report().querySelector('header')!
     expect(header.textContent).toBe(
-      'Sample comparison — not promotion evidenceDownload promotion manifest + rollback',
+      'Sample comparison — not promotion evidenceDownload CNC diff (.md)Download promotion manifest + rollback',
     )
     expect(report().textContent).toContain('SANDBOX → JPD920 · 3 changed')
     expect(report().textContent).not.toContain('Offline sample')

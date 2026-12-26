@@ -1,8 +1,13 @@
 import { createAisTokenAuthClient, type AisSessionExpiredError } from '@tamesystems/rondo-host'
-import type {
-  EnvCompareSource,
-  OmwPromotionManifest,
-  UdoSnapshotRecord,
+import {
+  compareEnvironmentClosure,
+  type EnvClosureDiffEntry,
+  type EnvCompareSource,
+  type EnvComparisonReport,
+  type EnvDriftHazard,
+  type EnvUdoDiffStatus,
+  type OmwPromotionManifest,
+  type UdoSnapshotRecord,
 } from '@tamesystems/jde-orchestrator'
 
 import { createOfflineStudioClient } from './sample-studio.ts'
@@ -353,12 +358,10 @@ export function createSnapshotTargetEnvClient(
 }
 
 /**
- * Offline simulated target environment (`JPY920` or `JPD920`) with realistic baseline drift so
+ * Offline simulated target environment (`JPY920`, `JPD920`, or custom env code) with realistic baseline drift so
  * teams can preview DV ↔ PY ↔ PD promotion diffs without connecting to two live AIS servers.
  */
-export function createOfflineTargetEnvClient(
-  targetEnv: 'JPY920' | 'JPD920' = 'JPY920',
-): StudioReadClient {
+export function createOfflineTargetEnvClient(targetEnv = 'JPY920'): StudioReadClient {
   const base = createOfflineStudioClient()
   return {
     ...base,
@@ -390,5 +393,172 @@ export function createOfflineTargetEnvClient(
       }
       return orig
     },
+  }
+}
+
+export interface CompareEnvironmentChainOptions {
+  readonly stages: readonly EnvCompareSource[]
+  readonly rootUdoType: StudioUdoType
+  readonly rootOmwObjectName: string
+  readonly maxDepth?: number | undefined
+  readonly strictReadiness?: boolean | undefined
+  readonly generatedAt?: string | undefined
+}
+
+export interface EnvChainMatrixRow {
+  readonly omwObjectName: string
+  readonly name: string
+  readonly udoType: string
+  readonly byHop: Readonly<Record<string, EnvUdoDiffStatus>>
+}
+
+export interface EnvChainComparisonReport {
+  readonly kind: 'chain'
+  readonly rootOmwObjectName: string
+  readonly stages: readonly string[]
+  readonly hops: readonly EnvComparisonReport[]
+  readonly matrix: readonly EnvChainMatrixRow[]
+  readonly hazards: readonly EnvDriftHazard[]
+  readonly readyToPromote: boolean
+  readonly markdownReport: string
+}
+
+function isChainReport(
+  report: EnvComparisonReport | EnvChainComparisonReport,
+): report is EnvChainComparisonReport {
+  return 'kind' in report && report.kind === 'chain'
+}
+
+function formatPairCncMarkdown(report: EnvComparisonReport): string {
+  const lines = [
+    `# CNC Environment Comparison Report — ${report.manifest.rootName} (${report.rootOmwObjectName})`,
+    '',
+    `- **Route:** \`${report.sourceEnv}\` → \`${report.targetEnv}\``,
+    `- **Generated:** \`${report.manifest.generatedAt}\``,
+    `- **Promotion readiness:** ${report.readyToPromote ? 'READY' : 'BLOCKED'}`,
+    `- **Truncated:** ${report.truncated ? 'YES' : 'NO'}`,
+    `- **Total objects compared:** ${report.entries.length}`,
+    '',
+    '## Hazards',
+    ...(report.hazards.length === 0
+      ? ['- None']
+      : report.hazards.map(
+          (h) => `- **[${h.severity.toUpperCase()}] ${h.code}** (\`${h.udoName}\`): ${h.message}`,
+        )),
+    '',
+    '## Object Diff Summary',
+    '| OMW ID | Name | Type | Status | OMW Action | Changes |',
+    '|---|---|---|---|---|---|',
+    ...report.entries.map((e) => {
+      const action =
+        report.manifest.objectsToPromote.find((o) => o.omwObjectName === e.omwObjectName)?.action ??
+        'skip'
+      const changes = e.fieldDiffs.map((d) => d.summary).join('; ') || 'None'
+      return `| \`${e.omwObjectName}\` | ${e.name} | ${e.udoType} | ${e.status} | ${action} | ${changes.replaceAll('|', '\\|')} |`
+    }),
+  ]
+  return lines.join('\n')
+}
+
+/** Formats either a pairwise or multi-stage (DV → PY → PD) comparison report as a CNC Markdown change-control document. */
+export function formatCncCompareReportMarkdown(
+  report: EnvComparisonReport | EnvChainComparisonReport,
+): string {
+  if (!isChainReport(report)) {
+    return formatPairCncMarkdown(report)
+  }
+  const hopKeys = report.hops.map((h) => `${h.sourceEnv}->${h.targetEnv}`)
+  const lines = [
+    `# CNC Multi-Environment Chain Report — ${report.rootOmwObjectName}`,
+    '',
+    `- **Promotion chain:** \`${report.stages.join('` → `')}\``,
+    `- **Chain readiness:** ${report.readyToPromote ? 'READY' : 'BLOCKED'}`,
+    `- **Total hazards:** ${report.hazards.length}`,
+    '',
+    '## Stage Matrix',
+    `| OMW ID | Name | Type | ${hopKeys.join(' | ')} |`,
+    `|---|---|---|${hopKeys.map(() => '---').join('|')}|`,
+    ...report.matrix.map(
+      (row) =>
+        `| \`${row.omwObjectName}\` | ${row.name} | ${row.udoType} | ${hopKeys.map((k) => row.byHop[k] ?? '—').join(' | ')} |`,
+    ),
+    '',
+    '## Hazards Across Chain',
+    ...(report.hazards.length === 0
+      ? ['- None']
+      : report.hazards.map(
+          (h) => `- **[${h.severity.toUpperCase()}] ${h.code}** (\`${h.udoName}\`): ${h.message}`,
+        )),
+  ]
+  return lines.join('\n')
+}
+
+function buildChainMatrix(hops: readonly EnvComparisonReport[]): readonly EnvChainMatrixRow[] {
+  const byKey = new Map<
+    string,
+    {
+      omwObjectName: string
+      name: string
+      udoType: string
+      byHop: Record<string, EnvUdoDiffStatus>
+    }
+  >()
+  for (const hop of hops) {
+    const hopKey = `${hop.sourceEnv}->${hop.targetEnv}`
+    for (const entry of hop.entries as readonly EnvClosureDiffEntry[]) {
+      const key = `${entry.udoType}:${entry.omwObjectName}`
+      const existing = byKey.get(key) ?? {
+        omwObjectName: entry.omwObjectName,
+        name: entry.name,
+        udoType: entry.udoType,
+        byHop: {},
+      }
+      existing.byHop[hopKey] = entry.status
+      byKey.set(key, existing)
+    }
+  }
+  return [...byKey.values()].sort((a, b) => a.omwObjectName.localeCompare(b.omwObjectName))
+}
+
+/** Compares a UDO closure across an ordered environment chain (e.g. DV → PY → PD) and builds a unified stage matrix and CNC report. */
+export async function compareEnvironmentChain(
+  options: CompareEnvironmentChainOptions,
+): Promise<EnvChainComparisonReport> {
+  req(options.stages.length >= 2, 'Chain comparison requires at least 2 environments.')
+  const hops: EnvComparisonReport[] = []
+  for (let i = 0; i < options.stages.length - 1; i++) {
+    const sourceClient = options.stages[i]
+    const targetClient = options.stages[i + 1]
+    if (!sourceClient || !targetClient) {
+      continue
+    }
+    hops.push(
+      await compareEnvironmentClosure({
+        sourceClient,
+        targetClient,
+        rootUdoType: options.rootUdoType,
+        rootOmwObjectName: options.rootOmwObjectName,
+        maxDepth: options.maxDepth,
+        strictReadiness: options.strictReadiness,
+        generatedAt: options.generatedAt,
+      }),
+    )
+  }
+  const matrix = buildChainMatrix(hops)
+  const hazards = hops.flatMap((h) => h.hazards)
+  const stages = options.stages.map((s) => s.environment)
+  const readyToPromote = hops.every((h) => h.readyToPromote)
+  const base: Omit<EnvChainComparisonReport, 'markdownReport'> = {
+    kind: 'chain',
+    rootOmwObjectName: options.rootOmwObjectName,
+    stages,
+    hops,
+    matrix,
+    hazards,
+    readyToPromote,
+  }
+  return {
+    ...base,
+    markdownReport: formatCncCompareReportMarkdown({ ...base, markdownReport: '' }),
   }
 }

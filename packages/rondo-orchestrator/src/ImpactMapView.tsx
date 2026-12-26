@@ -12,12 +12,13 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import { stepKindBadge } from './FlowCanvas.tsx'
-import type {
-  ImpactCaller,
-  ImpactMap,
-  ImpactObjectNode,
-  ImpactState,
-  ImpactStepNode,
+import {
+  formatImpactManualChecklistMarkdown,
+  type ImpactCaller,
+  type ImpactMap,
+  type ImpactObjectNode,
+  type ImpactState,
+  type ImpactStepNode,
 } from './impact-map.ts'
 import type { StepKey } from './step-index.ts'
 
@@ -620,7 +621,9 @@ function auditCsv(map: ImpactMap): string {
     .join('\r\n')
 }
 
-function ImpactExport(handle: Handle<{ readonly csv: string; readonly fileName: string }>) {
+function ImpactExport(
+  handle: Handle<{ readonly csv: string; readonly checklistMd: string; readonly fileName: string }>,
+) {
   let status = ''
   const copy = async () => {
     // Pages served without HTTPS have no clipboard.
@@ -647,6 +650,13 @@ function ImpactExport(handle: Handle<{ readonly csv: string; readonly fileName: 
       >
         Download CSV
       </a>
+      <a
+        mix={[button.secondary, button.small]}
+        download={handle.props.fileName.replace(/\.csv$/, '-checklist.md')}
+        href={`data:text/markdown;charset=utf-8,${encodeURIComponent(handle.props.checklistMd)}`}
+      >
+        Download checklist
+      </a>
     </div>
   )
 }
@@ -667,7 +677,11 @@ export function renderImpactMap(props: ImpactMapViewProps): RemixNode {
           <strong mix={summaryName}>{map.focus?.step.name ?? map.name}</strong>
           <span>{summaryOf(map)}</span>
         </p>
-        <ImpactExport csv={auditCsv(map)} fileName={`${map.name}-impact.csv`} />
+        <ImpactExport
+          csv={auditCsv(map)}
+          checklistMd={formatImpactManualChecklistMarkdown(map)}
+          fileName={`${map.name}-impact.csv`}
+        />
       </div>
       {renderWideMap(props)}
       {renderNarrowMap(props)}

@@ -95,6 +95,7 @@ export interface CompareEnvironmentClosureOptions {
     readonly rootUdoType: StudioUdoType;
     // (undocumented)
     readonly sourceClient: EnvCompareSource;
+    readonly strictReadiness?: boolean | undefined;
     // (undocumented)
     readonly targetClient: EnvCompareSource;
 }

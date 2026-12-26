@@ -73,7 +73,7 @@ describe('World-Class Orchestrator Studio — Env Compare, AI Architect & MCP Se
 
     const list = await handleOrchestratorMcpRequest({ id: 2, method: 'tools/list' })
     const tools = (list.result as { tools: readonly { name: string }[] }).tools
-    expect(tools.length).toBe(7)
+    expect(tools.length).toBe(11)
     expect(tools.map((t) => t.name)).toContain('orch_synthesize_blueprint')
 
     const lint = await handleOrchestratorMcpRequest({

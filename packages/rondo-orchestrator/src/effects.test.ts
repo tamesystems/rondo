@@ -684,3 +684,129 @@ it('preserves deep-frozen inputs across interleaved calls to every export', () =
   expect(first).not.toEqual(second)
   expect([run(a), run(b), run(a)]).toEqual([first, second, first])
 })
+
+describe('Connector, Notification, and Workflow lineage edges (GC-4.2)', () => {
+  it('emits Connector -> Connection and nested Orchestration edges only when configured', () => {
+    const restConn = effectsOf('connector', {
+      name: 'CONN_REST',
+      connectionName: 'CONN_EXT_API',
+      connectorType: 'rest',
+      endpointOMWObjectName: 'ORCH_IGNORED',
+    })
+    expect(edges(restConn)).toEqual([
+      {
+        udoType: 'CONNECTIONS',
+        omwObjectName: 'CONN_EXT_API',
+        componentId: 'connection',
+        reason: 'step',
+        requiresResolution: false,
+      },
+    ])
+    expect(restConn.find((e) => e.edge)?.kind).toBe('dependency-edge')
+
+    const orchConn = effectsOf('connector', {
+      name: 'CONN_ORCH',
+      connectionName: 'CONN_E1_LOOP',
+      connectorType: 'orchestration',
+      endpointOMWObjectName: 'ORCH_CHILD',
+    })
+    expect(edges(orchConn)).toEqual([
+      {
+        udoType: 'CONNECTIONS',
+        omwObjectName: 'CONN_E1_LOOP',
+        componentId: 'connection',
+        reason: 'step',
+        requiresResolution: false,
+      },
+      {
+        udoType: 'ORCH',
+        omwObjectName: 'ORCH_CHILD',
+        componentId: 'orchestration',
+        reason: 'nested-orchestration',
+        requiresResolution: true,
+      },
+    ])
+  })
+
+  it('emits Notification -> Schedule, Watchlist, and input Orchestration edges', () => {
+    const ntf = effectsOf('notification', {
+      name: 'NTF_HOLD',
+      scheduleUDOName: 'SCHED_1',
+      watchlistRequest: { omwObjectName: 'WL_1' },
+      inputOrchestration: 'ORCH_IN',
+    })
+    expect(edges(ntf)).toEqual([
+      {
+        udoType: 'SCHEDULE',
+        omwObjectName: 'SCHED_1',
+        componentId: 'schedule',
+        reason: 'step',
+        requiresResolution: false,
+      },
+      {
+        udoType: 'SREQ',
+        omwObjectName: 'WL_1',
+        componentId: 'watchlist_request',
+        reason: 'step',
+        requiresResolution: false,
+      },
+      {
+        udoType: 'ORCH',
+        omwObjectName: 'ORCH_IN',
+        componentId: 'orchestration',
+        reason: 'step',
+        requiresResolution: true,
+      },
+    ])
+  })
+
+  it('extracts Workflow task orchestration, form, report, notification, and BSFN effects', () => {
+    const wf = effectsOf('workflow', {
+      name: 'WF_APPROVAL',
+      tasks: [
+        null,
+        {
+          orchestrationName: 'ORCH_STEP',
+          application: 'P4310',
+          reportName: 'R43500',
+          notificationName: 'NTF_APPR',
+          bfnName: 'B4300130',
+        },
+      ],
+    })
+    expect(edges(wf)).toEqual([
+      {
+        udoType: 'ORCH',
+        omwObjectName: 'ORCH_STEP',
+        componentId: 'orchestration',
+        reason: 'step',
+        requiresResolution: true,
+      },
+    ])
+    expect(wf.some((e) => e.label === 'WF_APPROVAL' && e.target?.objectId === 'P4310')).toBe(true)
+    expect(wf.some((e) => e.target?.objectId === 'R43500')).toBe(true)
+    expect(wf.some((e) => e.target?.objectId === 'B4300130')).toBe(true)
+    expect(wf.some((e) => e.kind === 'notification' && e.detail === 'workflow-task')).toBe(true)
+
+    const nonWf = effectsOf('data_request', {
+      name: 'DR_NO_TASKS',
+      tasks: [{ orchestrationName: 'ORCH_SHOULD_IGNORE' }],
+    })
+    expect(edges(nonWf)).toEqual([])
+
+    const explicitWfTasks = effectsOf('data_request', {
+      name: 'DR_WITH_WF_TASKS',
+      workflowTasks: [{ name: 'SubTask', orchestrationName: 'ORCH_SUB' }],
+    })
+    expect(edges(explicitWfTasks)).toEqual([
+      {
+        udoType: 'ORCH',
+        omwObjectName: 'ORCH_SUB',
+        componentId: 'orchestration',
+        reason: 'step',
+        requiresResolution: true,
+      },
+    ])
+    expect(explicitWfTasks.find((e) => e.edge)?.label).toBe('SubTask')
+  })
+})
