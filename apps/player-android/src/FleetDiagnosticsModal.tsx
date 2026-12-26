@@ -49,11 +49,11 @@ export function instrumentEnterpriseOneTelemetry(
   const env = enterpriseOne.user.environment
   const client: OrchestrationClient = {
     ...inner,
-    supportsOrchestrationVersion: undefined,
-    async invoke(orchestration, payload) {
+    supportsOrchestrationVersion: inner.supportsOrchestrationVersion,
+    async invoke(orchestration, payload, dispatchOptions) {
       const started = Date.now()
       try {
-        const reply = await inner.invoke(orchestration, payload)
+        const reply = await inner.invoke(orchestration, payload, dispatchOptions)
         const outcome = classifyJdeOutcome(reply).status
         collector.record({
           orchestration,

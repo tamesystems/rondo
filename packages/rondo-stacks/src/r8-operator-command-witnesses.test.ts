@@ -773,11 +773,26 @@ describe('R8 P2 SessionOperatorCommand black-box witnesses', () => {
     expect(await readOfflineQueueAsync(spec.meta.id, env)).toEqual([])
   })
 
+  function makePublishableWitnessSpec(): StackSpec {
+    const base = makeWitnessSpec()
+    return {
+      ...base,
+      orchestrations: Object.fromEntries(
+        Object.entries(base.orchestrations).map(([key, binding]) => [
+          key,
+          binding.mode === 'mutation'
+            ? { ...binding, confirmationEvidence: { requiredKeys: ['orderId'] } }
+            : binding,
+        ]),
+      ),
+    }
+  }
+
   // 5. publish
   it('command:publish durably publishes a signed Stack revision to the E1 catalog and verifies readback', async () => {
     const tracked = createTrackedStrictJournalStore()
     const env = makeEnv(tracked)
-    const spec = makeWitnessSpec()
+    const spec = makePublishableWitnessSpec()
     const keys = generateEd25519SigningKeyPair()
     const catalog = createFakeCatalogDestination({})
     const session = new StackSession(() => {}, env)
@@ -832,7 +847,7 @@ describe('R8 P2 SessionOperatorCommand black-box witnesses', () => {
   it('command:publish negative control refuses mismatched expectedEnvelope with zero storage writes and zero E1 calls', async () => {
     const tracked = createTrackedStrictJournalStore()
     const env = makeEnv(tracked)
-    const spec = makeWitnessSpec()
+    const spec = makePublishableWitnessSpec()
     const keys = generateEd25519SigningKeyPair()
     const catalog = createFakeCatalogDestination({})
     const session = new StackSession(() => {}, env)

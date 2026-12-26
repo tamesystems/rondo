@@ -1358,6 +1358,9 @@ export async function runSessionTransactionAction(
     if (ok && action.onSuccess) {
       return (await host.runActions(action.onSuccess, item)) === 'completed'
     }
+    if (result?.status === 'paused_failed' && action.onFailure && action.onFailure.length > 0) {
+      await host.runActions(action.onFailure, item)
+    }
     return ok
   }
   if (needsConfirm) {

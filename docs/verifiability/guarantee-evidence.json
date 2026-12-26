@@ -7,6 +7,24 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/gc9-m1-m11-gates.test.ts",
+            "name": "GC-9.3: settles JDE error replies to unknown when binding.containsContinueOnError is true",
+            "entrypoint": "StackSession",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-print-ack.test.ts",
+            "name": "halts a live transaction print step as failed when no physical printer driver is configured",
+            "entrypoint": "StackSession",
+            "forbidDevMock": true
+          },
+          {
+            "file": "apps/player-android/src/phase17-bridges-fleet.test.tsx",
+            "name": "GC-9.3: instrumentEnterpriseOneTelemetry forwards dispatchOptions (beforeSend, fence, mode) and preserves supportsOrchestrationVersion",
+            "entrypoint": "instrumentEnterpriseOneTelemetry",
+            "forbidDevMock": true
+          },
+          {
             "file": "packages/rondo-stacks/src/pr3-3-mutation-evidence.test.ts",
             "name": "never uses readback to override missing reply evidence"
           },
@@ -3586,6 +3604,24 @@
       "title": "A published stack can't fail on its own structure",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-stacks/src/gc9-m1-m11-gates.test.ts",
+            "name": "GC-9.2: compiles valid specs into an unforgeable CompiledExecutablePlan and rejects forged or non-compliant specs",
+            "entrypoint": "compileExecutablePlanAsync",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc9-m1-m11-gates.test.ts",
+            "name": "GC-9.2: executes runTransaction.onFailure on paused_failed and skips it on paused_unconfirmed",
+            "entrypoint": "StackSession",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc9-m1-m11-gates.test.ts",
+            "name": "GC-9.2: fails closed in checkScriptRuntimeSupport for unrecognized browser user agents",
+            "entrypoint": "checkScriptRuntimeSupport",
+            "forbidDevMock": true
+          },
           {
             "file": "packages/rondo-stacks/src/r13-b1-total-spec.test.ts",
             "name": "rejects the original malformed-expression crash before compileStackIR can reach assertNever"

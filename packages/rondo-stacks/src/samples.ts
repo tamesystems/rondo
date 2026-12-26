@@ -26,6 +26,7 @@ export const HELD_ORDERS_STACK: StackSpec = {
       mode: 'mutation',
       inputFormat: 'inputs',
       touches: { program: 'P4210', reads: ['F4201'], writes: ['F4201', 'F4211'] },
+      confirmationEvidence: { requiredKeys: ['jde__simpleMessage'] },
       confirmTitle: 'Release sales order hold?',
       confirmMessage:
         'EnterpriseOne will release the hold immediately under your user ID. This action cannot be undone automatically.',
@@ -242,6 +243,17 @@ export const HELD_ORDERS_STACK: StackSpec = {
                         Release_Reason: { $state: 'releaseReason' },
                       },
                       targetStateKey: 'releaseReply',
+                      onFailure: [
+                        {
+                          type: 'callOrchestration',
+                          binding: 'listHeldOrders',
+                          inputs: {
+                            Branch_Plant: { $state: 'branchPlant' },
+                            Hold_Code: { $state: 'holdCode' },
+                          },
+                          targetStateKey: 'orders',
+                        },
+                      ],
                     },
                   ],
                 },
@@ -282,6 +294,7 @@ export const ADDRESS_BOOK_STACK: StackSpec = {
       mode: 'mutation',
       inputFormat: 'inputs',
       touches: { program: 'P01012', writes: ['F0101'] },
+      confirmationEvidence: { requiredKeys: ['jde__simpleMessage'] },
       confirmTitle: 'Update Address Book record?',
       confirmMessage: 'This updates the alpha name in EnterpriseOne immediately.',
       confirmActionLabel: 'Update record',
@@ -348,6 +361,7 @@ export const ADDRESS_BOOK_STACK: StackSpec = {
                         Name: { $state: 'alphaName' },
                       },
                       targetStateKey: 'lastReply',
+                      onFailure: [{ type: 'setState', key: 'lastReply', value: null }],
                     },
                   ],
                 },
@@ -390,6 +404,7 @@ export const LOT_TRANSFER_STACK: StackSpec = {
       mode: 'mutation',
       inputFormat: 'inputs',
       touches: { program: 'P4113', writes: ['F4111'] },
+      confirmationEvidence: { requiredKeys: ['jde__simpleMessage'] },
       confirmTitle: 'Post this transfer?',
       confirmMessage:
         'Move {{state.quantity}} of lot {{state.lotNumber}} from {{state.fromLocation}} to {{state.toLocation}}?',
@@ -482,6 +497,7 @@ export const LOT_TRANSFER_STACK: StackSpec = {
                     Quantity: { $state: 'quantity' },
                   },
                   targetStateKey: 'lastReply',
+                  onFailure: [{ type: 'setState', key: 'lastReply', value: null }],
                 },
               ],
             },
@@ -518,6 +534,7 @@ export const LINE_STAGING_STACK: StackSpec = {
       mode: 'mutation',
       inputFormat: 'inputs',
       touches: { program: 'P4113', writes: ['F4111'] },
+      confirmationEvidence: { requiredKeys: ['jde__simpleMessage'] },
       confirmTitle: 'Post this transfer?',
       confirmMessage:
         'Move {{state.quantity}} of lot {{state.lotNumber}} from {{state.fromLocation}} to {{state.toLocation}}?',
@@ -616,6 +633,7 @@ export const LINE_STAGING_STACK: StackSpec = {
                     Quantity: { $state: 'quantity' },
                   },
                   targetStateKey: 'lastReply',
+                  onFailure: [{ type: 'setState', key: 'lastReply', value: null }],
                 },
               ],
             },

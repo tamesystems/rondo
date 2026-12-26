@@ -150,17 +150,32 @@ describe('R9 item 24 — truthful label print status', () => {
     session.dispose()
   })
 
-  it('records the inline transaction quantity in the preview output and message', async () => {
+  it('blocks a preview-mode print transaction before execution with a simulated-blocked notice', async () => {
     const session = new StackSession(
       () => {},
-      createMemoryStackRuntimeEnv('tx-preview', { effectMode: 'live' }),
+      createMemoryStackRuntimeEnv('tx-preview', { effectMode: 'preview' }),
     )
     session.sync(buildPrintSpec(true, { zplTemplate: '^XA^PQ2^XZ', copies: 5 }), makeE1())
     const run = await session.runTransaction('printTx')
-    expect(run?.stepOutputs['printStep']).toEqual({ printed: false, copies: 2, zpl: '^XA^PQ2^XZ' })
-    expect(run?.steps[0]?.message).toBe(
-      'Rendered 2 ZPL label preview copy/copies for "Pallet Tag".',
+    expect(run).toBeUndefined()
+    expect(session.snapshot.notice?.status).toBe('failure')
+    expect(session.snapshot.notice?.headline).toContain('Blocked (simulated)')
+    session.dispose()
+  })
+
+  it('halts a live transaction print step as failed when no physical printer driver is configured', async () => {
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv('tx-live-no-printer', { effectMode: 'live' }),
     )
+    session.sync(buildPrintSpec(true, { zplTemplate: '^XA^PQ2^XZ', copies: 5 }), makeE1())
+    const run = await session.runTransaction('printTx')
+    expect(run?.status).toBe('paused_failed')
+    expect(run?.steps[0]?.status).toBe('rejected')
+    expect(run?.steps[0]?.message).toContain(
+      'No physical label printer is connected for live print step "Pallet Tag".',
+    )
+    expect(run?.stepOutputs['printStep']).toBeUndefined()
     session.dispose()
   })
 

@@ -7,8 +7,11 @@ import {
   type OrchestrationStepNode,
 } from '@tamesystems/rondo-orchestrator/core'
 import {
+  classifyJdeMutationOutcome,
+  compileExecutablePlanAsync,
   hasLintErrors,
-  lintStackSpec,
+  isCompiledExecutablePlan,
+  lintStackSpecForPublish,
   parseStackSpec,
   StackSession,
 } from '@tamesystems/rondo-stacks'
@@ -38,15 +41,77 @@ describe('Studio template & mock JDE contract guard', () => {
     }
   })
 
-  it('every shipped template passes safety preflight lint with zero errors', () => {
+  it('every shipped template compiles cleanly through the strict M11 publish gate with zero errors', async () => {
+    const failures: string[] = []
     for (const template of STACK_TEMPLATES) {
       const spec = template.build(new Set())
-      const findings = lintStackSpec(spec)
-      expect(
-        hasLintErrors(findings),
-        `Template "${template.id}" had lint errors: ${JSON.stringify(findings)}`,
-      ).toBe(false)
+      const findings = lintStackSpecForPublish(spec)
+      if (hasLintErrors(findings)) {
+        failures.push(
+          `Template "${template.id}":\n${findings
+            .filter((f) => f.severity === 'error')
+            .map((f) => `  - [${f.code}] ${f.location}: ${f.message}`)
+            .join('\n')}`,
+        )
+        continue
+      }
+      const compiled = await compileExecutablePlanAsync(spec)
+      if (!compiled.ok) {
+        failures.push(
+          `Template "${template.id}" failed compileExecutablePlanAsync: ${compiled.message}`,
+        )
+        continue
+      }
+      expect(isCompiledExecutablePlan(compiled.plan)).toBe(true)
     }
+    expect(failures, failures.join('\n\n')).toEqual([])
+  })
+
+  it('GC-9.3: every mutation binding across all 23 shipped templates rejects bare SUCCESS and rowsUpdated: 0 to unknown and confirms on offline mock proof', async () => {
+    const e1 = createOfflineEnterpriseOne('CONTRACT_USER')
+    let mutationCount = 0
+    for (const template of STACK_TEMPLATES) {
+      const spec = template.build(new Set())
+      for (const [key, binding] of Object.entries(spec.orchestrations)) {
+        if (binding.mode !== 'mutation') {
+          continue
+        }
+        mutationCount += 1
+        expect(
+          binding.confirmationEvidence,
+          `Template "${template.id}" mutation "${key}" must declare confirmationEvidence`,
+        ).toBeDefined()
+        const bareSuccess = classifyJdeMutationOutcome(
+          { jde__status: 'SUCCESS' },
+          false,
+          binding.confirmationEvidence,
+        )
+        expect(
+          bareSuccess.status,
+          `Template "${template.id}" mutation "${key}" must NOT confirm bare SUCCESS`,
+        ).toBe('unknown')
+        const zeroRows = classifyJdeMutationOutcome(
+          { jde__status: 'SUCCESS', rowsUpdated: 0, affectedRows: 0 },
+          false,
+          binding.confirmationEvidence,
+        )
+        expect(
+          zeroRows.status,
+          `Template "${template.id}" mutation "${key}" must NOT confirm rowsUpdated: 0`,
+        ).toBe('unknown')
+        const mockReply = await e1.client.invoke(binding.name, { inputs: [] })
+        const mockOutcome = classifyJdeMutationOutcome(
+          mockReply,
+          false,
+          binding.confirmationEvidence,
+        )
+        expect(
+          mockOutcome.status,
+          `Template "${template.id}" mutation "${key}" (${binding.name}) offline mock reply must satisfy its confirmationEvidence`,
+        ).toBe('success')
+      }
+    }
+    expect(mutationCount).toBeGreaterThanOrEqual(28)
   })
 
   it('every dataService template returns non-empty matching rows in Offline Sandbox and wires queryConditions', async () => {

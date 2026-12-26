@@ -140,7 +140,7 @@ export const STACK_ACTION_DESCRIPTORS: Readonly<
   },
   runTransaction: {
     type: 'runTransaction',
-    childSlots: ['onSuccess'],
+    childSlots: ['onSuccess', 'onFailure'],
     baseEffect: 'mutation',
     validatesForm: true,
     intentKinds: ['orchestration', 'formService', 'moUpload', 'print'],

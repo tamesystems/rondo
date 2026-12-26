@@ -52,8 +52,18 @@ function isBelowVersion(major: number, minor: number, minMajor: number, minMinor
   return major < minMajor || (major === minMajor && minor < minMinor)
 }
 
-function checkBrowserFloor(ua: string): string | undefined {
-  if (ua === '' || /happy-dom|jsdom|node\.js/i.test(ua)) {
+function isSyntheticTestRuntime(override?: ScriptSupportEnv): boolean {
+  if (override?.userAgent !== undefined) {
+    return /happy-?dom|jsdom|node\.js/i.test(override.userAgent)
+  }
+  return (
+    typeof (globalThis as { readonly happyDOM?: unknown }).happyDOM !== 'undefined' ||
+    (typeof navigator !== 'undefined' && /happy-?dom|jsdom|node\.js/i.test(navigator.userAgent))
+  )
+}
+
+function checkBrowserFloor(ua: string, allowSyntheticRuntime: boolean): string | undefined {
+  if (ua === '' || allowSyntheticRuntime) {
     return undefined
   }
   for (const rule of BROWSER_RULES) {
@@ -72,7 +82,7 @@ function checkBrowserFloor(ua: string): string | undefined {
     }
     return undefined
   }
-  return undefined
+  return 'Unrecognized browser runtime; Stack scripts require Chrome/Edge 140+, Firefox 134+, or Safari 18.2+.'
 }
 
 /** Checks whether the current browser context can safely run confined `psychoscript` scripts. */
@@ -85,7 +95,7 @@ export function checkScriptRuntimeSupport(override?: ScriptSupportEnv): ScriptSu
         'Stack scripts require HTTPS (a secure browser context with crypto.randomUUID). Declarative cards and lookups remain available.',
     }
   }
-  const browserProblem = checkBrowserFloor(env.userAgent)
+  const browserProblem = checkBrowserFloor(env.userAgent, isSyntheticTestRuntime(override))
   if (browserProblem !== undefined) {
     return {
       supported: false,

@@ -205,4 +205,22 @@ export function workflowBypass(wf: any) { return wf.dispatchWorkflowAction({}) }
     expect(failures.some((f) => f.includes('invoke in aliasBypass'))).toBe(true)
     expect(failures.some((f) => f.includes('dispatchWorkflowAction in workflowBypass'))).toBe(true)
   })
+
+  it('GC-9.1: catches unallowlisted effect transport bypasses inside scripts/', () => {
+    const root = makeTempWorkspace()
+    writeRel(
+      root,
+      'scripts/live-bypass.ts',
+      `export async function runLive(client: { saveUdo(payload: unknown): Promise<unknown> }) {
+  return client.saveUdo({ name: 'ORCH_LIVE' })
+}
+`,
+    )
+    writeAllowlist(root, [])
+    const failures = checkEffectGateway({ rootDir: root })
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toContain(
+      'scripts/live-bypass.ts:2: unallowlisted effect transport saveUdo in runLive',
+    )
+  })
 })

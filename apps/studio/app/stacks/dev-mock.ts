@@ -295,6 +295,7 @@ const MOCK_LIGHTHOUSE_REPLIES: Readonly<Record<string, unknown>> = {
   },
   ORCH_SETUP_CUSTOMER_CREDIT: {
     jde__status: 'SUCCESS',
+    creditConfigured: true,
     jde__simpleMessage: 'Configured Customer Master (P03013) credit and billing defaults.',
   },
   ORCH_UPLOAD_CUSTOMER_W9: {
@@ -323,6 +324,7 @@ const MOCK_LIGHTHOUSE_REPLIES: Readonly<Record<string, unknown>> = {
   ORCH_SUBMIT_CYCLE_COUNT: { jde__status: 'SUCCESS', countSubmitted: true },
   ORCH_AP_VOUCHER_DECISION: {
     jde__status: 'SUCCESS',
+    decisionRecorded: true,
     jde__simpleMessage: 'Updated AP voucher approval status in EnterpriseOne.',
   },
   ORCH_GET_CYCLE_COUNT_VARIANCES: {
@@ -357,14 +359,17 @@ const MOCK_LIGHTHOUSE_REPLIES: Readonly<Record<string, unknown>> = {
   },
   ORCH_LAUNCH_CYCLE_COUNT: {
     jde__status: 'SUCCESS',
+    cycleNumber: '260412',
     jde__simpleMessage: 'Launched cycle count batch 260412 in P41240.',
   },
   ORCH_APPROVE_COUNT_VARIANCE: {
     jde__status: 'SUCCESS',
+    adjustmentDocumentNumber: 'IA-4114-01',
     jde__simpleMessage: 'Posted P4114 inventory adjustment for approved cycle count variance.',
   },
   ORCH_REQUEST_RECOUNT: {
     jde__status: 'SUCCESS',
+    recountRequested: true,
     jde__simpleMessage: 'Flagged cycle count line for floor recount.',
   },
   ORCH_GET_SHIPMENT_LINES: {
@@ -401,11 +406,48 @@ const MOCK_LIGHTHOUSE_REPLIES: Readonly<Record<string, unknown>> = {
 const STATIC_DEMO_REPLIES: Readonly<Record<string, unknown>> = {
   DEMO_ORCH_RELEASE_HOLD: {
     jde__status: 'SUCCESS',
+    holdReleased: true,
     jde__simpleMessage: 'Hold released in EnterpriseOne.',
   },
   DEMO_ORCH_ADDRESSBOOKUPDATE: {
     jde__status: 'SUCCESS',
+    addressUpdated: true,
     jde__simpleMessage: 'Address Book record updated.',
+  },
+  ORCH_UPDATE_RECORD: {
+    jde__status: 'SUCCESS',
+    recordUpdated: true,
+    jde__simpleMessage: 'Record updated in EnterpriseOne.',
+  },
+  ORCH_POST_GRID_LINES: {
+    jde__status: 'SUCCESS',
+    linesPosted: 1,
+    jde__simpleMessage: 'Posted detail grid lines to EnterpriseOne.',
+  },
+  ORCH_INVENTORY_TRANSFER: {
+    jde__status: 'SUCCESS',
+    transferDocumentNumber: 'IT-90412',
+    jde__simpleMessage: 'Posted inventory transfer IT-90412 in P4113.',
+  },
+  ORCH_InventoryTransfer: {
+    jde__status: 'SUCCESS',
+    transferDocumentNumber: 'IT-90412',
+    jde__simpleMessage: 'Completed ORCH_InventoryTransfer.',
+  },
+  ORCH_P31114_WO_Complete: {
+    jde__status: 'SUCCESS',
+    completionDocumentNumber: 'IC-31114-01',
+    jde__simpleMessage: 'Posted Work Order completion IC-31114-01 in P31114.',
+  },
+  ORCH_P31114_Report_Scrap: {
+    jde__status: 'SUCCESS',
+    scrapDocumentNumber: 'IS-31114-01',
+    jde__simpleMessage: 'Posted production scrap IS-31114-01 in P31114.',
+  },
+  ORCH_P31113_Material_Issue: {
+    jde__status: 'SUCCESS',
+    issueDocumentNumber: 'IM-31113-01',
+    jde__simpleMessage: 'Posted material issue IM-31113-01 in P31113.',
   },
   E1STACKS_ORCH_PUBLISH: {
     jde__status: 'SUCCESS',

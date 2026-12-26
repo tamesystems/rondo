@@ -23,7 +23,6 @@ export const GUARANTEE_EVIDENCE_PATH = 'docs/verifiability/guarantee-evidence.js
 export const GUARANTEE_EVIDENCE_RATCHET_PATH = 'docs/verifiability/guarantee-evidence-ratchet.json'
 
 const TEST_CALLEE_NAMES: ReadonlySet<string> = new Set(['describe', 'it', 'test'])
-const TEST_TITLE_CACHE = new Map<string, ReadonlySet<string>>()
 
 export type DeclaredItemKind = 'guarantee' | 'rule' | 'package'
 
@@ -36,7 +35,25 @@ export interface DeclaredItem {
 export interface GuaranteeTestRef {
   readonly file: string
   readonly name: string
+  readonly entrypoint?: string | undefined
+  readonly forbidDevMock?: boolean | undefined
+  readonly requiresBrowserHost?: boolean | undefined
 }
+
+const BANNED_TEST_ONLY_SAFETY_FLAGS: ReadonlySet<string> = new Set([
+  'publishGate',
+  'unsafeBypassPublishGate',
+])
+
+interface ParsedTestFileInfo {
+  readonly titles: ReadonlySet<string>
+  readonly invokedIdentifiers: ReadonlySet<string>
+  readonly importsDevMock: boolean
+  readonly usesHappyDom: boolean
+  readonly testOnlySafetyFlags: readonly string[]
+}
+
+const TEST_FILE_INFO_CACHE = new Map<string, ParsedTestFileInfo>()
 
 export interface GuaranteeEvidence {
   readonly tests: readonly GuaranteeTestRef[]
@@ -154,46 +171,86 @@ function callArguments(node: EstreeNode): readonly unknown[] {
   return Array.isArray(raw) ? raw : []
 }
 
-function collectTestTitles(filePath: string, sourceText: string): ReadonlySet<string> {
+function inspectTestFile(filePath: string, sourceText: string): ParsedTestFileInfo {
   const titles = new Set<string>()
+  const invokedIdentifiers = new Set<string>()
+  const testOnlySafetyFlags = new Set<string>()
+  let importsDevMock = false
+  const usesHappyDom = /@vitest-environment\s+happy-dom/.test(sourceText)
   const parsed = parseModuleAst(filePath, sourceText)
   if (parsed.program === undefined) {
-    return titles
+    return {
+      titles,
+      invokedIdentifiers,
+      importsDevMock,
+      usesHappyDom,
+      testOnlySafetyFlags: [],
+    }
   }
-  walkAstNodes(parsed.program, (node) => {
-    if (node.type !== 'CallExpression') {
+  function recordCallExpression(node: EstreeNode): void {
+    const callee = isEstreeNode(node.callee) ? unwrapExpression(node.callee) : undefined
+    if (callee === undefined) {
       return
     }
-    const callee = isEstreeNode(node.callee) ? node.callee : undefined
-    if (callee === undefined || !isTestCalleeRoot(callee)) {
+    const directName = readIdentifierName(callee)
+    if (directName !== undefined) {
+      invokedIdentifiers.add(directName)
+    } else if (callee.type === 'MemberExpression' && isEstreeNode(callee.property)) {
+      const propName = readIdentifierName(callee.property)
+      if (propName !== undefined) {
+        invokedIdentifiers.add(propName)
+      }
+    }
+    if (!isTestCalleeRoot(callee)) {
       return
     }
-    const args = callArguments(node)
-    const first: unknown = args[0]
-    if (!isEstreeNode(first)) {
-      return
-    }
-    const title = staticStringValue(first)
+    const first: unknown = callArguments(node)[0]
+    const title = isEstreeNode(first) ? staticStringValue(first) : undefined
     if (title !== undefined) {
       titles.add(title)
     }
+  }
+
+  walkAstNodes(parsed.program, (node) => {
+    if (node.type === 'ImportDeclaration' && isEstreeNode(node.source)) {
+      const spec = staticStringValue(node.source)
+      if (spec !== undefined && /(?:^|\/)dev-mock(?:\.ts)?$/.test(spec)) {
+        importsDevMock = true
+      }
+      return
+    }
+    if (node.type === 'Property' && isEstreeNode(node.key)) {
+      const keyName = readIdentifierName(node.key) ?? staticStringValue(node.key)
+      if (keyName !== undefined && BANNED_TEST_ONLY_SAFETY_FLAGS.has(keyName)) {
+        testOnlySafetyFlags.add(keyName)
+      }
+      return
+    }
+    if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+      recordCallExpression(node)
+    }
   })
-  return titles
+  return {
+    titles,
+    invokedIdentifiers,
+    importsDevMock,
+    usesHappyDom,
+    testOnlySafetyFlags: [...testOnlySafetyFlags].sort(),
+  }
 }
 
-function testTitlesForFile(rootDir: string, relativePath: string): ReadonlySet<string> | undefined {
+function testInfoForFile(rootDir: string, relativePath: string): ParsedTestFileInfo | undefined {
   const absolutePath = resolve(rootDir, relativePath)
-  const cacheKey = absolutePath
-  const cached = TEST_TITLE_CACHE.get(cacheKey)
+  const cached = TEST_FILE_INFO_CACHE.get(absolutePath)
   if (cached !== undefined) {
     return cached
   }
   if (!existsSync(absolutePath) || !statSync(absolutePath).isFile()) {
     return undefined
   }
-  const titles = collectTestTitles(relativePath, readFileSync(absolutePath, 'utf8'))
-  TEST_TITLE_CACHE.set(cacheKey, titles)
-  return titles
+  const info = inspectTestFile(relativePath, readFileSync(absolutePath, 'utf8'))
+  TEST_FILE_INFO_CACHE.set(absolutePath, info)
+  return info
 }
 
 function readStringList(
@@ -245,7 +302,16 @@ function readTestRefs(
       failures.push(`Entry "${entryId}" has a malformed test reference.`)
       continue
     }
-    refs.push({ file, name })
+    const entrypoint = nonEmptyString(item['entrypoint'])
+    const forbidDevMock = item['forbidDevMock'] === true
+    const requiresBrowserHost = item['requiresBrowserHost'] === true
+    refs.push({
+      file,
+      name,
+      ...(entrypoint !== undefined ? { entrypoint } : {}),
+      ...(forbidDevMock ? { forbidDevMock: true } : {}),
+      ...(requiresBrowserHost ? { requiresBrowserHost: true } : {}),
+    })
   }
   return refs
 }
@@ -256,13 +322,38 @@ function validateTestRef(
   ref: GuaranteeTestRef,
   failures: string[],
 ): void {
-  const titles = testTitlesForFile(rootDir, ref.file)
-  if (titles === undefined) {
+  const info = testInfoForFile(rootDir, ref.file)
+  if (info === undefined) {
     failures.push(`Entry "${entryId}" references missing test file "${ref.file}".`)
     return
   }
-  if (!titles.has(ref.name)) {
+  if (!info.titles.has(ref.name)) {
     failures.push(`Entry "${entryId}" references missing test name "${ref.name}" in "${ref.file}".`)
+    return
+  }
+  if (ref.entrypoint !== undefined) {
+    if (!info.invokedIdentifiers.has(ref.entrypoint)) {
+      failures.push(
+        `Entry "${entryId}" entrypoint witness "${ref.file}" does not invoke declared entrypoint "${ref.entrypoint}".`,
+      )
+    }
+    if (info.testOnlySafetyFlags.length > 0) {
+      failures.push(
+        `Entry "${entryId}" entrypoint witness "${ref.file}" passes banned test-only safety flag(s): ${info.testOnlySafetyFlags.join(', ')}.`,
+      )
+    }
+  }
+  if (ref.forbidDevMock === true && info.importsDevMock) {
+    failures.push(
+      `Entry "${entryId}" witness "${ref.file}" imports dev-mock (forbidDevMock: true).`,
+    )
+  }
+  if (ref.requiresBrowserHost === true) {
+    if (!/\.browser\.test\.tsx?$/.test(ref.file) || info.usesHappyDom) {
+      failures.push(
+        `Entry "${entryId}" browser-host witness "${ref.file}" must be a real *.browser.test.ts(x) suite without happy-dom.`,
+      )
+    }
   }
 }
 

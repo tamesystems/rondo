@@ -2,7 +2,7 @@ import { parseAisEndpoint } from '@tamesystems/rondo-host'
 
 import { diffStackSpecs, type StackDiffSummary } from './diff.ts'
 import type { CanaryRolloutPolicy } from './fleet-telemetry.ts'
-import { hasLintErrors, lintStackSpecDeep, type LintFinding } from './lint.ts'
+import { hasLintErrors, lintStackSpecForPublishAsync, type LintFinding } from './lint.ts'
 import {
   buildCncRunbookMarkdown,
   buildOmwTransferManifest,
@@ -225,7 +225,7 @@ export async function buildPromotionPlan(
   options: BuildPromotionPlanOptions,
 ): Promise<PromotionPlan> {
   const now = options.now ?? new Date()
-  const findings = await lintStackSpecDeep(options.spec)
+  const findings = await lintStackSpecForPublishAsync(options.spec)
   const diff = diffStackSpecs(options.previousSpec, options.spec)
   const manifest = buildOmwTransferManifest(options.spec, options.version, now)
   const runbookMarkdown = buildCncRunbookMarkdown(options.spec, options.version, now)

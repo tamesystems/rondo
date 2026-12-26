@@ -623,6 +623,7 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
           mode: 'mutation',
           inputFormat: 'inputs',
           confirmMessage: 'Post inventory transfer immediately?',
+          confirmationEvidence: { requiredKeys: ['transferId'] },
         },
       },
       cards: [{ id: 'main', title: 'Updated Card', blocks: [] }],

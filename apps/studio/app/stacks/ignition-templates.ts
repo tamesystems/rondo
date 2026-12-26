@@ -75,6 +75,17 @@ function buildWoCompletionFormBlock(): StackSpec['cards'][number]['blocks'][numb
             },
             confirm: true,
             onSuccess: [{ type: 'writeTag', tag: 'completeAck', value: true }],
+            onFailure: [
+              {
+                type: 'callOrchestration',
+                binding: 'lookupWo',
+                inputs: {
+                  BranchPlant: { $state: 'branchPlant' },
+                  WorkOrder: { $state: 'workOrder' },
+                },
+                targetStateKey: 'woDetail',
+              },
+            ],
           },
         ],
       },
@@ -133,6 +144,7 @@ export function buildIgnitionWoCompletionStack(existingIds: ReadonlySet<string>)
         label: 'Post Work Order Completion',
         mode: 'mutation',
         inputFormat: 'inputs',
+        confirmationEvidence: { requiredKeys: ['completionDocumentNumber'] },
         confirmTitle: 'Confirm Work Order Completion?',
         confirmMessage:
           'Complete Work Order {{state.workOrder}} for {{tag.scaleWeight}} {{state.uom}} in JD Edwards and signal the PLC?',
@@ -207,6 +219,7 @@ export function buildIgnitionScrapReportingStack(existingIds: ReadonlySet<string
         label: 'Post Scrap Entry',
         mode: 'mutation',
         inputFormat: 'inputs',
+        confirmationEvidence: { requiredKeys: ['scrapDocumentNumber'] },
         confirmTitle: 'Submit production scrap?',
         confirmMessage:
           'Post scrap quantity {{state.scrapQty}} (reason {{state.reasonCode}}) for Work Order {{state.workOrder}}?',
@@ -219,6 +232,7 @@ export function buildIgnitionScrapReportingStack(existingIds: ReadonlySet<string
       reasonCode: '',
       scrapQty: '0',
       comment: '',
+      lastScrapStatus: '',
     },
     initialCard: 'scrap',
     cards: [
@@ -306,6 +320,7 @@ export function buildIgnitionScrapReportingStack(existingIds: ReadonlySet<string
                       Comment: { $state: 'comment' },
                     },
                     confirm: true,
+                    onFailure: [{ type: 'setState', key: 'lastScrapStatus', value: 'failed' }],
                   },
                 ],
               },
@@ -426,6 +441,17 @@ function buildMaterialIssueFormBlock(): StackSpec['cards'][number]['blocks'][num
             },
             confirm: true,
             onSuccess: [{ type: 'writeTag', tag: 'materialIssuedAck', value: true }],
+            onFailure: [
+              {
+                type: 'callOrchestration',
+                binding: 'lookupLots',
+                inputs: {
+                  BranchPlant: { $state: 'branchPlant' },
+                  ItemNumber: { $state: 'itemNumber' },
+                },
+                targetStateKey: 'rows',
+              },
+            ],
           },
         ],
       },
@@ -478,6 +504,7 @@ export function buildIgnitionMaterialIssueStack(existingIds: ReadonlySet<string>
         label: 'Post Material Issue',
         mode: 'mutation',
         inputFormat: 'inputs',
+        confirmationEvidence: { requiredKeys: ['issueDocumentNumber'] },
         confirmTitle: 'Issue material to work order?',
         confirmMessage:
           'Issue {{state.issueQty}} of {{state.itemNumber}} (Lot {{state.lotNumber}}) to Work Order {{state.workOrder}}?',

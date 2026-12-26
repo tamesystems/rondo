@@ -59,6 +59,7 @@ const WRITE_SPEC: StackSpec = {
       mode: 'mutation',
       inputFormat: 'inputs',
       confirmMessage: 'Release this hold?',
+      confirmationEvidence: { requiredKeys: ['holdReleased'] },
     },
   },
 }
@@ -1204,7 +1205,26 @@ describe('Wave R3-4: Promote, Quick Publish and Export certify', () => {
   const DRAFT: StackSpec = {
     ...SPEC,
     cards: [
-      { id: 'main', title: 'Main', blocks: [{ kind: 'section', id: 's', title: 'S', blocks: [] }] },
+      {
+        id: 'main',
+        title: 'Main',
+        blocks: [
+          {
+            kind: 'section',
+            id: 's',
+            title: 'S',
+            blocks: [
+              {
+                kind: 'actions',
+                id: 'go-new',
+                buttons: [
+                  { id: 'b-new', label: 'New', actions: [{ type: 'navigate', cardId: 'new' }] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
       card('new'),
     ],
   }

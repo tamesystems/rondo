@@ -3,6 +3,7 @@ import {
   classifyMutationOutcome,
   classifyReadOutcome,
   isJdeError,
+  isMutationAck,
   isSensitiveFieldKey,
   REDACTED_VALUE,
   redactInlineSecrets,
@@ -127,7 +128,12 @@ function classifyWithEffect(
       ? classifyMutationOutcome(response, { confirmationEvidence }, partialCommit)
       : classifyReadOutcome(response)
   const rawBody = serializeDiagnostics(response, wire.rawSummary)
-  if (confirmationEvidence && wire.outcome === 'uncertain' && wire.replyStatus === 'ok') {
+  if (
+    confirmationEvidence &&
+    wire.outcome === 'uncertain' &&
+    wire.replyStatus === 'ok' &&
+    isMutationAck(response)
+  ) {
     return { status: 'unknown', message: MISSING_ACK_MESSAGE, rawBody }
   }
   return mapWireOutcome(wire, effect, rawBody)

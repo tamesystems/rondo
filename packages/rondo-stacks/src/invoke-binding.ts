@@ -306,6 +306,19 @@ function repeatingWriteMayPartiallyCommit(payload: OrchestrationPayload): boolea
   )
 }
 
+function resolveMutationPartialCommit(
+  binding: MutationBinding,
+  payload: OrchestrationPayload,
+): { readonly partial: boolean; readonly cause?: unknown } | undefined {
+  if (binding.containsContinueOnError === true) {
+    return { partial: true }
+  }
+  if (binding.inputFormat === 'repeating' || 'detailInputs' in payload) {
+    return evaluatePartialCommit(repeatingWriteMayPartiallyCommit, payload)
+  }
+  return undefined
+}
+
 async function executeValidatedMutation(
   e1: EnterpriseOne,
   binding: MutationBinding,
@@ -336,10 +349,7 @@ async function executeValidatedMutation(
       }
     }
     if (executed.kind === 'orchestration') {
-      const partialCommit =
-        binding.inputFormat === 'repeating' || 'detailInputs' in executed.payload
-          ? evaluatePartialCommit(repeatingWriteMayPartiallyCommit, executed.payload)
-          : undefined
+      const partialCommit = resolveMutationPartialCommit(binding, executed.payload)
       const outcome = classifyJdeMutationOutcome(
         executed.reply,
         partialCommit?.partial,

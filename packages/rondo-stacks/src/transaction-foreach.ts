@@ -898,10 +898,19 @@ export async function executePrintLabelStep(
   const endpoint = step.printerEndpoint ? evaluateText(step.printerEndpoint, ctx).trim() : undefined
   const printer = hooks.env.labelPrinter
   if (printer === undefined) {
+    if (hooks.env.effectMode === 'live') {
+      return haltStep(
+        run,
+        stepIndex,
+        false,
+        `No physical label printer is connected for live print step "${step.label}". Connect a printer before retrying.`,
+        hooks,
+      )
+    }
     const outcome = {
       status: 'confirmed' as const,
       output: { printed: false, copies, zpl },
-      message: `Rendered ${copies} ZPL label preview copy/copies for "${step.label}".`,
+      message: `Rendered ${copies} ZPL label preview copy/copies for "${step.label}" (simulated).`,
     }
     await putLoc(journalRunEffectScope(run), run.runId, step.id, outcome, hooks.env)
     return { run: await syncProjectedRunUpdate(run, hooks), ok: true }

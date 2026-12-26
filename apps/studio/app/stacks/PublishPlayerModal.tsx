@@ -9,7 +9,7 @@ import {
   generateEd25519SigningKeyPair,
   hasLintErrors,
   isNonProductionJdeEnvironment,
-  lintStackSpec,
+  lintStackSpecForPublish,
   loadJdeStackRevision,
   resolveHostTrustPolicy,
   stackSignatureRequired,
@@ -724,7 +724,7 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
   let copiedRunbook = false
   return () => {
     const { spec, enterpriseOne, onClose } = handle.props
-    const findings = lintStackSpec(spec)
+    const findings = lintStackSpecForPublish(spec)
     const blocked = hasLintErrors(findings)
     const errorCount = findings.filter((f) => f.severity === 'error').length
     const baseline = listSnapshots(spec.meta.id)[0]

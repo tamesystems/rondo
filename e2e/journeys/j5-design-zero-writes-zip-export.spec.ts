@@ -41,6 +41,7 @@ function buildJ5OrderStackSpec(): Record<string, unknown> {
         label: 'Add order line',
         mode: 'mutation',
         inputFormat: 'inputs',
+        confirmationEvidence: { requiredKeys: ['F4211_LNID'] },
         confirmTitle: 'Confirm J5 F4211 write',
         confirmMessage: 'Write this sales order line into JD Edwards F4211?',
         confirmActionLabel: 'Confirm J5 write',
@@ -106,6 +107,16 @@ function buildJ5OrderStackSpec(): Record<string, unknown> {
                           F4211_MCU: '00030',
                           F4211_UORG: { $state: 'quantity' },
                         },
+                        onFailure: [
+                          {
+                            type: 'callOrchestration',
+                            binding: 'getOrderLines',
+                            inputs: {
+                              F4211_DOCO: { $state: 'orderNumber' },
+                            },
+                            targetStateKey: 'orderLines',
+                          },
+                        ],
                       },
                     ],
                   },

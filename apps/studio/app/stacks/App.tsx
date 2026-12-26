@@ -31,8 +31,8 @@ import {
   createUniqueId,
   generateCardFromOrchestration,
   hasLintErrors,
-  lintStackSpec,
-  lintStackSpecDeep,
+  lintStackSpecForPublish,
+  lintStackSpecForPublishAsync,
   loadJdeUserEntitlements,
   parseStackSpec,
   resolveStackTargets,
@@ -1385,7 +1385,7 @@ async function exportStackArchive(
   trustManifest?: StackTrustManifest,
 ): Promise<ExportArchiveOutcome> {
   try {
-    const deepFindings = await lintStackSpecDeep(spec)
+    const deepFindings = await lintStackSpecForPublishAsync(spec)
     if (hasLintErrors(deepFindings)) {
       const firstErr = deepFindings.find((f) => f.severity === 'error')
       return {
@@ -2365,7 +2365,7 @@ async function openWorkbenchExportModal(
   st.exporting = true
   st.exportNotice = undefined
   onRender()
-  const deepFindings = await lintStackSpecDeep(spec)
+  const deepFindings = await lintStackSpecForPublishAsync(spec)
   st.exporting = false
   if (hasLintErrors(deepFindings)) {
     const firstErr = deepFindings.find((f) => f.severity === 'error')
@@ -3196,7 +3196,8 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
     const conn = resolveConnection()
     const e1 = conn.enterpriseOne
     const activeStack = st.catalog.find((item) => item.meta.id === st.selectedId) ?? st.catalog[0]
-    const canExport = activeStack !== undefined && !hasLintErrors(lintStackSpec(activeStack))
+    const canExport =
+      activeStack !== undefined && !hasLintErrors(lintStackSpecForPublish(activeStack))
     const stackActions = buildLifecycleActions(st, activeStack, e1, onRender)
     const shellPrefs = studioShellPrefs(e1)
     const pageHeader = handle.props.header ?? (

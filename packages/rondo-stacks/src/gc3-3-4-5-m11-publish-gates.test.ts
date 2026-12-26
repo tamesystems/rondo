@@ -2,7 +2,10 @@ import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
+  compileExecutablePlanAsync,
+  isCompiledExecutablePlan,
   lintStackSpec,
+  lintStackSpecForPublish,
   preflightStackSpecForPublishAsync,
   publishJdeStackSpec,
   type StackSpec,
@@ -161,7 +164,7 @@ describe('GC-3.3 / GC-3.4 / GC-3.5: M11 unified async publish gate, R13.B3 rules
     expect(
       findings.some((f) => f.code === 'UNREACHABLE_CARD' && f.location === 'cards.deadDrawer'),
     ).toBe(true)
-    const strictFindings = lintStackSpec(spec, { publishGate: true })
+    const strictFindings = lintStackSpecForPublish(spec)
     expect(
       strictFindings.some(
         (f) => f.code === 'UNREACHABLE_CARD' && f.location === 'cards.orphanCaller',
@@ -169,7 +172,7 @@ describe('GC-3.3 / GC-3.4 / GC-3.5: M11 unified async publish gate, R13.B3 rules
     ).toBe(true)
   })
 
-  it('GC-3.4: publishGate mode enforces mutation reconcileBinding, onFailure, confirmation, and required inputs as errors', () => {
+  it('GC-3.4: strict publish policy enforces confirmationEvidence, reconcileBinding, onFailure, confirmation, and required inputs as errors by default', async () => {
     const spec = baseSpec({
       orchestrations: {
         postItem: {
@@ -202,14 +205,19 @@ describe('GC-3.3 / GC-3.4 / GC-3.5: M11 unified async publish gate, R13.B3 rules
       ],
     })
 
-    const gateFindings = lintStackSpec(spec, { publishGate: true }).filter(
-      (f) => f.severity === 'error',
-    )
+    const preflight = await preflightStackSpecForPublishAsync(spec)
+    expect(preflight.ok).toBe(false)
+    const gateFindings = preflight.findings.filter((f) => f.severity === 'error')
     const codes = new Set(gateFindings.map((f) => f.code))
+    expect(codes.has('MUTATION_MISSING_CONFIRMATION_EVIDENCE')).toBe(true)
     expect(codes.has('MUTATION_MISSING_RECONCILE')).toBe(true)
     expect(codes.has('MUTATION_MISSING_ON_FAILURE')).toBe(true)
     expect(codes.has('MUTATION_WITHOUT_CONFIRM')).toBe(true)
     expect(codes.has('MISSING_REQUIRED_INPUT')).toBe(true)
+
+    const compiled = await compileExecutablePlanAsync(spec)
+    expect(compiled.ok).toBe(false)
+    expect(isCompiledExecutablePlan({ spec })).toBe(false)
   })
 
   it('GC-3.5: catches UNKNOWN_STEP_OUTPUT, UNKNOWN_FIELD_PATH, and TYPE_MISMATCH statically', () => {
@@ -259,7 +267,7 @@ describe('GC-3.3 / GC-3.4 / GC-3.5: M11 unified async publish gate, R13.B3 rules
       ],
     })
 
-    const findings = lintStackSpec(spec, { publishGate: true })
+    const findings = lintStackSpecForPublish(spec)
     const codes = new Set(findings.map((f) => f.code))
     expect(codes.has('UNKNOWN_STEP_OUTPUT')).toBe(true)
     expect(codes.has('UNKNOWN_FIELD_PATH')).toBe(true)

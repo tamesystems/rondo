@@ -164,6 +164,9 @@ interface ScanResult {
 }
 
 function isExcludedSource(file: string): boolean {
+  if (file === 'scripts/effect-gateway.ts' || file === 'scripts/verify-orchestrator-gate3.ts') {
+    return true
+  }
   if (/(?:\.test|\.spec|\.fixture)\.tsx?$/.test(file) || /\/testing\.tsx?$/.test(file)) {
     return true
   }
@@ -215,6 +218,9 @@ function workspaceSourceFiles(rootDir: string): readonly string[] {
         found.push(file)
       }
     }
+  }
+  for (const file of sourceFiles(join(rootDir, 'scripts'))) {
+    found.push(file)
   }
   return found.sort(compareCodePoints)
 }
@@ -363,7 +369,8 @@ function skipMemberCall(
 ): boolean {
   if (symbol === 'invoke' || symbol === 'invokeWithFiles') {
     const receiver = callee.type === 'MemberExpression' ? callee.object : undefined
-    if (readIdentifierName(receiver) === 'options') {
+    const receiverName = readIdentifierName(receiver)
+    if (receiverName === 'options' || receiverName === 'Extractor') {
       return true
     }
   }

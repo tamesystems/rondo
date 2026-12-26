@@ -508,7 +508,18 @@ describe('R6.4d-2: target envelope verification, ticket-bound operator commands,
 
   it('routes publish through ticket-bound executeOperatorCommand, rejects mismatched expectedEnvelope, and suppresses stale commits', async () => {
     const { env } = makeEnv('studio-target-1')
-    const spec = makeReconcileSpec()
+    const baseSpec = makeReconcileSpec()
+    const spec: StackSpec = {
+      ...baseSpec,
+      orchestrations: Object.fromEntries(
+        Object.entries(baseSpec.orchestrations).map(([key, binding]) => [
+          key,
+          binding.mode === 'mutation'
+            ? { ...binding, confirmationEvidence: { requiredKeys: ['orderId'] } }
+            : binding,
+        ]),
+      ),
+    }
     let resolvePublish: ((value: unknown) => void) | undefined
     let publishedSpecJson = ''
     let publishedRow: { id: string; version: string } | undefined

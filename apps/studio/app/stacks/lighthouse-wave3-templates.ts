@@ -127,7 +127,21 @@ function buildLotCustomDispositionCard(): StackCard {
             id: 'btn-run-lot-tx',
             label: 'Update Lot Status & Attach Note',
             variant: 'secondary',
-            actions: [{ type: 'runTransaction', transactionId: 'disposeLot', confirm: true }],
+            actions: [
+              {
+                type: 'runTransaction',
+                transactionId: 'disposeLot',
+                confirm: true,
+                onFailure: [
+                  {
+                    type: 'callOrchestration',
+                    binding: 'loadExpiringLots',
+                    inputs: { BranchPlant: { $state: 'branchPlant' } },
+                    targetStateKey: 'lots',
+                  },
+                ],
+              },
+            ],
           },
           {
             id: 'btn-back-lot-queue',
@@ -288,6 +302,49 @@ function buildLotQaQueueCard(): StackCard {
   }
 }
 
+const LOT_QA_APPROVALS: NonNullable<StackSpec['approvals']> = {
+  lotReleasePolicy: {
+    label: 'QA Lot Release Authority',
+    amountExpr: {
+      $cond: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_VAL' } },
+      whenTrue: { $state: 'selectedLot.F4108_VAL' },
+      whenFalse: 0,
+    },
+    tiers: [
+      {
+        id: 'qa-specialist',
+        label: 'QA Specialist',
+        maxAmount: 25000,
+        role: 'QA_SPEC',
+        slaHours: 12,
+        escalateToRole: 'QA_MGR',
+      },
+      {
+        id: 'qa-manager',
+        label: 'QA Manager',
+        role: 'QA_MGR',
+        slaHours: 24,
+      },
+    ],
+    approveBinding: 'updateLotStatus',
+    approveInputs: {
+      BranchPlant: { $state: 'branchPlant' },
+      LotNumber: { $state: 'selectedLot.F4108_LOTN' },
+      LotStatus: ' ',
+      Reason: { $state: 'qaDecisionNote' },
+    },
+    rejectBinding: 'updateLotStatus',
+    rejectInputs: {
+      BranchPlant: { $state: 'branchPlant' },
+      LotNumber: { $state: 'selectedLot.F4108_LOTN' },
+      LotStatus: 'Q',
+      Reason: { $state: 'qaDecisionNote' },
+    },
+    reasonStateKey: 'qaDecisionNote',
+    requireReasonOnReject: true,
+  },
+}
+
 /** Workflow 8: Lot Expiration & Quality Hold Workbench (P4108 / F4108). */
 export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
@@ -328,6 +385,7 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
         label: 'Update Lot Status (P4108)',
         mode: 'mutation',
         inputFormat: 'inputs',
+        confirmationEvidence: { expectFields: { updated: true } },
         confirmTitle: 'Update JDE Lot Status?',
         confirmMessage: 'Post the new 41/L Lot Status code to P4108?',
         confirmActionLabel: 'Update Lot',
@@ -343,6 +401,7 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
         label: 'Append QA Audit Note (GT4108)',
         mode: 'mutation',
         inputFormat: 'inputs',
+        confirmationEvidence: { expectFields: { addTextStatus: 'Success' } },
         confirmTitle: 'Save QA Audit Note?',
         confirmMessage: 'Attach the QA inspection note to GT4108?',
         confirmActionLabel: 'Save Note',
@@ -385,48 +444,7 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
         ],
       },
     },
-    approvals: {
-      lotReleasePolicy: {
-        label: 'QA Lot Release Authority',
-        amountExpr: {
-          $cond: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_VAL' } },
-          whenTrue: { $state: 'selectedLot.F4108_VAL' },
-          whenFalse: 0,
-        },
-        tiers: [
-          {
-            id: 'qa-specialist',
-            label: 'QA Specialist',
-            maxAmount: 25000,
-            role: 'QA_SPEC',
-            slaHours: 12,
-            escalateToRole: 'QA_MGR',
-          },
-          {
-            id: 'qa-manager',
-            label: 'QA Manager',
-            role: 'QA_MGR',
-            slaHours: 24,
-          },
-        ],
-        approveBinding: 'updateLotStatus',
-        approveInputs: {
-          BranchPlant: { $state: 'branchPlant' },
-          LotNumber: { $state: 'selectedLot.F4108_LOTN' },
-          LotStatus: ' ',
-          Reason: { $state: 'qaDecisionNote' },
-        },
-        rejectBinding: 'updateLotStatus',
-        rejectInputs: {
-          BranchPlant: { $state: 'branchPlant' },
-          LotNumber: { $state: 'selectedLot.F4108_LOTN' },
-          LotStatus: 'Q',
-          Reason: { $state: 'qaDecisionNote' },
-        },
-        reasonStateKey: 'qaDecisionNote',
-        requireReasonOnReject: true,
-      },
-    },
+    approvals: LOT_QA_APPROVALS,
     initialState: {
       branchPlant: '',
       lotStatusFilter: '',
@@ -496,6 +514,14 @@ function buildCheckweigherSpcCard(): StackCard {
                 },
                 confirm: true,
                 onSuccess: [{ type: 'writeTag', tag: 'plcRejectDiverter', value: true }],
+                onFailure: [
+                  {
+                    type: 'callOrchestration',
+                    binding: 'loadLineExceptions',
+                    inputs: { BranchPlant: { $state: 'branchPlant' } },
+                    targetStateKey: 'openExceptions',
+                  },
+                ],
               },
             ],
           },
@@ -552,6 +578,7 @@ export function buildCheckweigherSpcMonitorStack(existingIds: ReadonlySet<string
         label: 'Log Overpack / Checkweigher Exception (P3711)',
         mode: 'mutation',
         inputFormat: 'inputs',
+        confirmationEvidence: { requiredKeys: ['testId'] },
         confirmTitle: 'Log Quality Exception in JDE?',
         confirmMessage: 'Create a P3711 quality test exception and pulse the line reject diverter?',
         confirmActionLabel: 'Log Exception',
@@ -738,6 +765,7 @@ export function buildSupplyChainCafeOneStack(existingIds: ReadonlySet<string>): 
         label: 'Sync Sales Order Promise Date (P4210)',
         mode: 'mutation',
         inputFormat: 'inputs',
+        confirmationEvidence: { expectFields: { updated: true } },
         confirmTitle: 'Update Sales Order Promise Dates?',
         confirmMessage:
           'Propagate the revised work order completion date to impacted P4210 orders?',
@@ -748,6 +776,7 @@ export function buildSupplyChainCafeOneStack(existingIds: ReadonlySet<string>): 
         label: 'Place Sales Order on CSR Review Hold (P42070)',
         mode: 'mutation',
         inputFormat: 'inputs',
+        confirmationEvidence: { requiredKeys: ['holdCode'] },
         confirmTitle: 'Hold Order for CSR Outreach?',
         confirmMessage: 'Place the selected order on CSR hold and log escalation rationale?',
         confirmActionLabel: 'Place Hold',

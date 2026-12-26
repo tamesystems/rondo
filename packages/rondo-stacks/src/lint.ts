@@ -88,21 +88,13 @@ export interface LintFinding {
     | 'INVALID_APPROVAL_SLA'
     | 'SCRIPT_READONLY_MUTATION_CALL'
     | 'MUTATION_MISSING_RECONCILE'
+    | 'MUTATION_MISSING_CONFIRMATION_EVIDENCE'
     | 'MUTATION_MISSING_ON_FAILURE'
     | 'UNKNOWN_FIELD_PATH'
     | 'UNKNOWN_STEP_OUTPUT'
     | 'TYPE_MISMATCH'
   readonly message: string
   readonly location: string
-}
-
-export interface LintStackSpecOptions {
-  /**
-   * When true (M11 / R13.B3/B4 strict publish gate), elevates required-input, confirmation,
-   * unreachable-card, mutation safety (`reconcileBinding`/`onFailure`), and unknown field-path
-   * findings to publish-blocking errors.
-   */
-  readonly publishGate?: boolean | undefined
 }
 
 export type PublishPreflightResult =
@@ -361,23 +353,32 @@ export async function lintStackScripts(spec: StackSpec): Promise<LintFinding[]> 
   return findings
 }
 
-/** Runs both synchronous structural safety checks and async Psychoscript compilation checks. */
-export async function lintStackSpecDeep(
-  spec: StackSpec,
-  options?: LintStackSpecOptions,
-): Promise<LintFinding[]> {
-  const syncFindings = lintStackSpec(spec, options)
+/** Runs draft-mode synchronous structural checks plus async Psychoscript compilation checks. */
+export async function lintStackSpecDeep(spec: StackSpec): Promise<LintFinding[]> {
+  const syncFindings = lintStackSpec(spec)
+  const scriptFindings = await lintStackScripts(spec)
+  return [...syncFindings, ...scriptFindings]
+}
+
+/** Runs strict M11 publish-gate checks (sync) unconditionally — no opt-in flag. */
+export function lintStackSpecForPublish(spec: StackSpec): LintFinding[] {
+  return runLintStackSpec(spec, true)
+}
+
+/** Runs strict M11 publish-gate checks + async Psychoscript compilation unconditionally. */
+export async function lintStackSpecForPublishAsync(spec: StackSpec): Promise<LintFinding[]> {
+  const syncFindings = lintStackSpecForPublish(spec)
   const scriptFindings = await lintStackScripts(spec)
   return [...syncFindings, ...scriptFindings]
 }
 
 /**
- * Unified M11 async preflight gate (`parseStackSpec` + `lintStackSpecDeep`) shared across
- * Quick Publish, Promotion Wizard, `publishJdeStackSpec`, `stack:bake`, `stack:eject`, and MCP.
+ * Unified strict M11 async preflight gate (`parseStackSpec` + `lintStackSpecForPublishAsync`)
+ * shared across Quick Publish, Promotion Wizard, `publishJdeStackSpec`, `stack:bake`,
+ * `stack:eject`, and MCP. Strict publish policy is always enforced with zero opt-out flags.
  */
 export async function preflightStackSpecForPublishAsync(
   rawSpec: unknown,
-  options?: LintStackSpecOptions,
 ): Promise<PublishPreflightResult> {
   const parsed = parseStackSpec(rawSpec)
   if (!parsed.ok) {
@@ -388,7 +389,7 @@ export async function preflightStackSpecForPublishAsync(
       message: `Fix preflight errors before publishing: ${parsed.errors[0] ?? 'invalid StackSpec.'}`,
     }
   }
-  const findings = await lintStackSpecDeep(parsed.spec, options)
+  const findings = await lintStackSpecForPublishAsync(parsed.spec)
   if (hasLintErrors(findings)) {
     const first = findings.find((finding) => finding.severity === 'error')
     return {
@@ -1922,11 +1923,18 @@ function lintUnreachableCards(
 
 function lintPublishGateMutationSafety(spec: StackSpec, findings: LintFinding[]): void {
   for (const [key, binding] of Object.entries(spec.orchestrations)) {
-    if (
-      binding.mode === 'mutation' &&
-      binding.reconcileBinding === undefined &&
-      binding.confirmationEvidence === undefined
-    ) {
+    if (binding.mode !== 'mutation') {
+      continue
+    }
+    if (binding.confirmationEvidence === undefined) {
+      findings.push({
+        severity: 'error',
+        code: 'MUTATION_MISSING_CONFIRMATION_EVIDENCE',
+        message: `Mutation orchestration "${binding.name}" must declare confirmationEvidence before publish so bare SUCCESS replies cannot confirm without business proof.`,
+        location: `orchestrations.${key}`,
+      })
+    }
+    if (binding.reconcileBinding === undefined && binding.confirmationEvidence === undefined) {
       findings.push({
         severity: 'error',
         code: 'MUTATION_MISSING_RECONCILE',
@@ -1939,7 +1947,11 @@ function lintPublishGateMutationSafety(spec: StackSpec, findings: LintFinding[])
     onAction(action, _trigger, ctx) {
       if (action.type === 'callOrchestration') {
         const binding = spec.orchestrations[action.binding]
-        if (binding?.mode === 'mutation' && (action.onFailure?.length ?? 0) === 0) {
+        if (
+          binding?.mode === 'mutation' &&
+          !ctx.location.endsWith('.bulkAction') &&
+          (action.onFailure?.length ?? 0) === 0
+        ) {
           findings.push({
             severity: 'error',
             code: 'MUTATION_MISSING_ON_FAILURE',
@@ -2019,9 +2031,7 @@ function lintCardIdsAndMeta(spec: StackSpec, findings: LintFinding[]): ReadonlyS
   return cardIds
 }
 
-/** Runs safety and referential-integrity checks on a StackSpec before run or export. */
-export function lintStackSpec(spec: StackSpec, options?: LintStackSpecOptions): LintFinding[] {
-  const publishGate = options?.publishGate === true
+function runLintStackSpec(spec: StackSpec, strictPublishPolicy: boolean): LintFinding[] {
   const findings: LintFinding[] = []
   const cardIds = lintCardIdsAndMeta(spec, findings)
   const targets = new Set<StackTarget>(resolveStackTargets(spec))
@@ -2039,9 +2049,9 @@ export function lintStackSpec(spec: StackSpec, options?: LintStackSpecOptions): 
   }
   lintDerivedDefinitions(spec, findings)
   lintNumericPredicatesOnBlankableFields(spec, findings)
-  lintUnreachableCards(spec, publishGate, findings)
-  findings.push(...lintStackStaticTypes(spec, { checkUnknownFieldPaths: publishGate }))
-  if (publishGate) {
+  lintUnreachableCards(spec, strictPublishPolicy, findings)
+  findings.push(...lintStackStaticTypes(spec, { checkUnknownFieldPaths: strictPublishPolicy }))
+  if (strictPublishPolicy) {
     applyPublishGateUpgrades(findings)
     lintPublishGateMutationSafety(spec, findings)
   }
@@ -2054,6 +2064,11 @@ export function lintStackSpec(spec: StackSpec, options?: LintStackSpecOptions): 
     })
   }
   return findings
+}
+
+/** Runs draft-mode safety and referential-integrity diagnostics while authoring a StackSpec. */
+export function lintStackSpec(spec: StackSpec): LintFinding[] {
+  return runLintStackSpec(spec, false)
 }
 
 export function hasLintErrors(findings: readonly LintFinding[]): boolean {

@@ -348,6 +348,51 @@ describe('R10.5 guarantee evidence gate', () => {
     expect(failed.stdout).toContain('guarantee evidence: 3 guarantees, 1 rules, 9 checks, 1 gaps')
   })
 
+  it('GC-9.1: rejects entrypoint witnesses that omit the entrypoint, pass banned safety flags, import dev-mock, or use happy-dom for browser-host claims', () => {
+    const root = makeFixture()
+    writeRel(
+      root,
+      'bad-witness.test.ts',
+      `// @vitest-environment happy-dom\n` +
+        `import { describe, expect, it } from 'vite-plus/test'\n` +
+        `import { createOfflineEnterpriseOne } from './dev-mock.ts'\n` +
+        `describe('bad witness', () => {\n` +
+        `  it('helper only with banned flag', () => {\n` +
+        `    const opts = { publishGate: true }\n` +
+        `    expect(createOfflineEnterpriseOne).toBeDefined()\n` +
+        `    expect(opts.publishGate).toBe(true)\n` +
+        `  })\n` +
+        `})\n`,
+    )
+    const evidence = baseEvidence()
+    writeEvidence(root, {
+      ...evidence,
+      entries: evidence.entries.map((entry) =>
+        entry.id === 'M2'
+          ? {
+              ...entry,
+              evidence: {
+                tests: [
+                  {
+                    file: 'bad-witness.test.ts',
+                    name: 'helper only with banned flag',
+                    entrypoint: 'publishJdeStackSpec',
+                    forbidDevMock: true,
+                    requiresBrowserHost: true,
+                  },
+                ],
+              },
+            }
+          : entry,
+      ),
+    })
+    const summary = runGuaranteeEvidence(root)
+    expectFailure(summary, /does not invoke declared entrypoint "publishJdeStackSpec"/)
+    expectFailure(summary, /passes banned test-only safety flag\(s\): publishGate/)
+    expectFailure(summary, /imports dev-mock \(forbidDevMock: true\)/)
+    expectFailure(summary, /must be a real \*\.browser\.test\.ts\(x\) suite without happy-dom/)
+  })
+
   it('passes against the repository guarantee evidence map with every M-item and E-rule covered', () => {
     const summary = runGuaranteeEvidence(ROOT)
     expect(summary.failures).toEqual([])

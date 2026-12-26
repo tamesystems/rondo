@@ -5628,3 +5628,75 @@ describe('Studio placeholder ratchet', () => {
     }
   })
 })
+
+const MONOLITH_LOC_CEILINGS: ReadonlyMap<string, number> = new Map([
+  ['apps/studio/app/stacks/studio/VisualStudio.tsx', 4890],
+  ['packages/rondo-orchestrator/src/OrchestratorStudio.tsx', 6773],
+  ['packages/rondo-stacks/src/stack-session.ts', 6502],
+  ['packages/rondo-orchestrator/src/FlowCanvas.tsx', 3564],
+])
+
+const STRICT_PUBLISH_CALL_SITES: readonly string[] = [
+  'packages/rondo-stacks/src/jde-catalog.ts',
+  'packages/rondo-stacks/src/promotion.ts',
+  'apps/studio/app/stacks/App.tsx',
+  'apps/studio/app/stacks/PublishPlayerModal.tsx',
+  'scripts/bake-stack.ts',
+  'scripts/eject-stack.ts',
+  'scripts/stacks-mcp.ts',
+]
+
+describe('GC-9.1 Pit-of-Success & Monolith LOC ratchet', () => {
+  it('freezes the 4 monolith files at or below their GC-9 LOC ceilings', () => {
+    const violations: string[] = []
+    for (const [file, ceiling] of MONOLITH_LOC_CEILINGS) {
+      const lines = readFileSync(file, 'utf8').split(/\r?\n/).length - 1
+      if (lines > ceiling) {
+        violations.push(`${file}: ${lines} LOC exceeds monolith ceiling ${ceiling}`)
+      }
+    }
+    expect(violations).toEqual([])
+  })
+
+  it('bans dormant optional publishGate boolean flags in stacks lint & compiler', () => {
+    for (const file of [
+      'packages/rondo-stacks/src/lint.ts',
+      'packages/rondo-stacks/src/compiled-plan.ts',
+    ]) {
+      const source = readFileSync(file, 'utf8')
+      expect(source, `${file} must not declare optional publishGate flag`).not.toMatch(
+        /\bpublishGate\s*\?:/,
+      )
+    }
+  })
+
+  it('enforces strict publish preflight across all production publish, promotion, bake, eject, and MCP entrypoints', () => {
+    const violations: string[] = []
+    for (const file of STRICT_PUBLISH_CALL_SITES) {
+      const source = readFileSync(file, 'utf8')
+      const usesStrict =
+        /\b(?:preflightStackSpecForPublishAsync|lintStackSpecForPublishAsync|lintStackSpecForPublish|compileExecutablePlanAsync)\s*\(/.test(
+          source,
+        )
+      if (!usesStrict) {
+        violations.push(`${file}: missing strict M11 publish preflight call`)
+      }
+      if (
+        /\blintStackSpecDeep\s*\(/.test(source) &&
+        file !== 'packages/rondo-stacks/src/jde-catalog.ts'
+      ) {
+        violations.push(`${file}: uses draft lintStackSpecDeep instead of strict publish preflight`)
+      }
+    }
+    expect(violations).toEqual([])
+  })
+
+  it('verifies every FIELD_DISPOSITION_LEDGER entry is wired in action/step descriptors', async () => {
+    const { FIELD_DISPOSITION_LEDGER } =
+      await import('../packages/rondo-stacks/src/compiled-plan.ts')
+    for (const [field, entry] of Object.entries(FIELD_DISPOSITION_LEDGER)) {
+      expect(entry.descriptorSlot, `${field} missing descriptor slot`).toBe(true)
+      expect(entry.executor.trim().length, `${field} missing runtime executor`).toBeGreaterThan(0)
+    }
+  })
+})

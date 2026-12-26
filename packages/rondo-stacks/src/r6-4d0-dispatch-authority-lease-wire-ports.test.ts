@@ -48,7 +48,10 @@ const SAMPLE_SPEC: StackSpec = {
   version: 1,
   meta: { id: 'r64d0-catalog-spec', title: 'R6.4d-0 Catalog Spec' },
   orchestrations: {
-    releaseWo: SAMPLE_MUTATION_BINDING,
+    releaseWo: {
+      ...SAMPLE_MUTATION_BINDING,
+      confirmationEvidence: { requiredKeys: ['workOrderNumber'] },
+    },
   },
   initialState: {},
   initialCard: 'main',

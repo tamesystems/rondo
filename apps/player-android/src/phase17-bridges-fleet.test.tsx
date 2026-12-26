@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
   computeRolloutBucket,
+  createFleetTelemetryCollector,
   encodeSignatureRasterPng,
   lintStackSpec,
   type StackSpec,
@@ -25,6 +26,7 @@ import {
 
 import { AndroidPlayerApp } from './App.tsx'
 import { filterAndroidCatalogStacks } from './catalog.ts'
+import { instrumentEnterpriseOneTelemetry } from './FleetDiagnosticsModal.tsx'
 import {
   authenticateExpoBiometric,
   captureExpoLocation,
@@ -406,5 +408,35 @@ describe('Phase 17 — Native Device Bridges, Canvas Signature, UBE PDF, Alerts 
     expect(parsedBundle.deviceId).not.toBe(inDevice)
     expect(parsedBundle.environment).toBe('JPD920')
     expect(parsedBundle.fleetHealth.totalCalls).toBe(0)
+  })
+
+  it('GC-9.3: instrumentEnterpriseOneTelemetry forwards dispatchOptions (beforeSend, fence, mode) and preserves supportsOrchestrationVersion', async () => {
+    const receivedOptions: unknown[] = []
+    const baseClient: EnterpriseOne['client'] = {
+      supportsDispatchBarrier: true,
+      supportsOrchestrationVersion: true,
+      invoke: vi.fn(async (_name, _payload, options) => {
+        receivedOptions.push(options)
+        return { jde__status: 'SUCCESS', ok: true }
+      }),
+    }
+    const baseE1: EnterpriseOne = {
+      user: { userId: 'OP_FLOOR', environment: 'JPD920' },
+      client: baseClient,
+    }
+    const collector = createFleetTelemetryCollector()
+    const instrumented = instrumentEnterpriseOneTelemetry(baseE1, collector)
+    expect(instrumented.client.supportsDispatchBarrier).toBe(true)
+    expect(instrumented.client.supportsOrchestrationVersion).toBe(true)
+
+    const beforeSend = vi.fn(() => true)
+    const dispatchOptions = {
+      beforeSend,
+      mode: 'mutation' as const,
+      version: 'v3' as const,
+    }
+    await instrumented.client.invoke('ORCH_POST_TRANSFER', { inputs: [] }, dispatchOptions)
+    expect(receivedOptions).toEqual([dispatchOptions])
+    expect(collector.summarize().totalCalls).toBe(1)
   })
 })

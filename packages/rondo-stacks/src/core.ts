@@ -609,12 +609,29 @@ export {
   lintStackScripts,
   lintStackSpec,
   lintStackSpecDeep,
+  lintStackSpecForPublish,
+  lintStackSpecForPublishAsync,
   preflightStackSpecForPublishAsync,
   type LintFinding,
   type LintSeverity,
-  type LintStackSpecOptions,
   type PublishPreflightResult,
 } from './lint.ts'
+export {
+  checkStackSource,
+  compileExecutablePlan,
+  compileExecutablePlanAsync,
+  enforcePublishPolicy,
+  enforcePublishPolicyAsync,
+  FIELD_DISPOSITION_LEDGER,
+  isCompiledExecutablePlan,
+  lowerToExecutablePlan,
+  parseStackSource,
+  type CheckedStack,
+  type CompiledExecutablePlan,
+  type CompileExecutablePlanResult,
+  type PublishedStack,
+  type StackSource,
+} from './compiled-plan.ts'
 export { lintStackStaticTypes, type StaticValueType } from './static-typecheck.ts'
 export {
   compareRows,

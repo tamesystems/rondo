@@ -107,6 +107,17 @@ function buildPoReceivingFormBlock(): StackSpec['cards'][number]['blocks'][numbe
               LotNumber: { $state: 'lotNumber' },
               Quantity: { $state: 'receiveQty' },
             },
+            onFailure: [
+              {
+                type: 'callOrchestration',
+                binding: 'lookupPoLines',
+                inputs: {
+                  BranchPlant: { $state: 'branchPlant' },
+                  OrderNumber: { $state: 'orderNumber' },
+                },
+                targetStateKey: 'poLines',
+              },
+            ],
           },
         ],
       },
@@ -139,6 +150,7 @@ export function buildHandheldPoReceivingStack(existingIds: ReadonlySet<string>):
         label: 'Post PO Receipt',
         mode: 'mutation',
         inputFormat: 'inputs',
+        confirmationEvidence: { requiredKeys: ['receiptNumber'] },
         confirmTitle: 'Post purchase order receipt?',
         confirmMessage: 'Record this received quantity in JD Edwards EnterpriseOne?',
         confirmActionLabel: 'Post Receipt',
@@ -278,6 +290,17 @@ function buildCycleCountFormBlock(): StackSpec['cards'][number]['blocks'][number
               LotNumber: { $state: 'lotNumber' },
               CountedQuantity: { $state: 'countedQty' },
             },
+            onFailure: [
+              {
+                type: 'callOrchestration',
+                binding: 'lookupCountLines',
+                inputs: {
+                  BranchPlant: { $state: 'branchPlant' },
+                  CycleNumber: { $state: 'cycleNumber' },
+                },
+                targetStateKey: 'countLines',
+              },
+            ],
           },
         ],
       },
@@ -311,6 +334,7 @@ export function buildHandheldCycleCountStack(existingIds: ReadonlySet<string>): 
         mode: 'mutation',
         inputFormat: 'inputs',
         offlineQueueable: true,
+        confirmationEvidence: { expectFields: { countSubmitted: true } },
         confirmTitle: 'Submit cycle count?',
         confirmMessage: 'Record this physical count in JD Edwards EnterpriseOne?',
         confirmActionLabel: 'Submit Count',
