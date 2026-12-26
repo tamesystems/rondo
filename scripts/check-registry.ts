@@ -795,6 +795,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'effect-gateway',
     'ecosystem-build',
     'ecosystem-api',
+    'ecosystem-verify-tarballs',
     'unit-tests',
     'browser-tests',
     'contracts-check',

@@ -34,14 +34,28 @@ export function evaluateScanSubmission(rawText: string, accumulateSuffix?: strin
   return { kind: 'scan', value }
 }
 
+const SCAN_INPUT_MAX_CHARS = 4096
+
+// Conservative static ReDoS detector: rejects nested quantifiers (e.g. `(a+)+`, `(.*)*`,
+// `([a-z]+){2,}`), backreferences (`\1`), and lookarounds that can trigger exponential backtracking.
+const NESTED_QUANTIFIER_RE = /\([^()]*[+*][^()]*\)\s*[+*{]|\([^()]*\{[0-9]+,\}[^()]*\)\s*[+*{]/
+const BACKREFERENCE_OR_LOOKAROUND_RE = /\\[1-9]|\(\?[=!<]/
+
 /**
  * Validates a declarative scan rule regular expression pattern before linting or matching.
+ * Rejects oversized patterns, catastrophic backtracking shapes (ReDoS), and syntax errors.
  * Returns `undefined` when valid or a human-readable error message when invalid.
  * @public
  */
 export function validateScanRulePattern(pattern: string): string | undefined {
   if (pattern.length > SCAN_PATTERN_MAX_CHARS) {
     return `Scan rule regex exceeds ${SCAN_PATTERN_MAX_CHARS} characters.`
+  }
+  if (NESTED_QUANTIFIER_RE.test(pattern)) {
+    return 'Scan rule regex contains nested quantifiers that risk catastrophic backtracking.'
+  }
+  if (BACKREFERENCE_OR_LOOKAROUND_RE.test(pattern)) {
+    return 'Scan rule regex may not use backreferences or lookarounds.'
   }
   try {
     new RegExp(pattern)
@@ -96,7 +110,7 @@ function matchedPrefixLength(value: string, prefix: string): number | undefined 
 }
 
 function matchesPattern(value: string, pattern: string): boolean {
-  if (validateScanRulePattern(pattern) !== undefined) {
+  if (value.length > SCAN_INPUT_MAX_CHARS || validateScanRulePattern(pattern) !== undefined) {
     return false
   }
   return new RegExp(pattern).test(value)

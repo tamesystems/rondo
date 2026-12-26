@@ -356,6 +356,7 @@ interface RecorderLocalState {
   sessionGeneration: number
   loading: boolean
   draggingActionId: string | undefined
+  disposeDrag?: (() => void) | undefined
   previewSession: FormRecorderSession | undefined
   tapeHostEl: HTMLElement | undefined
   openMenu?: { readonly actionId: string; readonly ticket: RecorderMoveTicket } | undefined
@@ -723,7 +724,8 @@ function beginRecorderActionDrag(
   })
   local.openMenu = undefined
   local.notice = undefined
-  startDeclarativeDrag({
+  local.disposeDrag?.()
+  local.disposeDrag = startDeclarativeDrag({
     event,
     sourceEl,
     hostEl,
@@ -745,15 +747,25 @@ function beginRecorderActionDrag(
       onRender()
     },
     onCommit: (_next, move) => {
+      local.disposeDrag = undefined
       applyRecorderMove(local, actionId, move.toIndex, dragTicket, onRender)
     },
     onCancel: () => {
+      local.disposeDrag = undefined
       local.draggingActionId = undefined
       local.previewSession = undefined
       if (!isRecorderMoveTicketCurrent(local.session, dragTicket)) {
         showRecorderStaleNotice(local)
       }
       onRender()
+    },
+    onEnd: () => {
+      local.disposeDrag = undefined
+      if (local.draggingActionId !== undefined || local.previewSession !== undefined) {
+        local.draggingActionId = undefined
+        local.previewSession = undefined
+        onRender()
+      }
     },
   })
 }
@@ -818,6 +830,11 @@ export function FormRecorderPanel(handle: Handle<FormRecorderPanelProps>) {
               onRender,
             ),
           onStop: () => {
+            local.disposeDrag?.()
+            local.disposeDrag = undefined
+            local.draggingActionId = undefined
+            local.previewSession = undefined
+            local.openMenu = undefined
             local.sessionGeneration += 1
             local.session = {
               ...createIdleRecorderSession(),

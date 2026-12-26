@@ -510,6 +510,96 @@ function copyAll(tools: Tools, zip: string, directory: string): number {
   }
 }
 
+export interface ReleaseEvidenceArtifact {
+  readonly path: string
+  readonly kind:
+    | 'classic-page-zip'
+    | 'player-zip'
+    | 'ignition-modl'
+    | 'android-apk'
+    | 'npm-tarball'
+    | 'other'
+  readonly sha256: string
+  readonly bytes: number
+}
+
+export interface ReleaseEvidenceManifest {
+  readonly schema: 'rondo-release-evidence-v1'
+  readonly version: string
+  readonly commit: string
+  readonly generatedAt: string
+  readonly artifacts: readonly ReleaseEvidenceArtifact[]
+  readonly releaseChecks: readonly string[]
+  readonly guaranteesCovered: readonly string[]
+  readonly guaranteeEvidenceSha256?: string | undefined
+}
+
+function classifyReleaseArtifact(filePath: string): ReleaseEvidenceArtifact['kind'] {
+  const name = basename(filePath).toLowerCase()
+  if (name.endsWith('.modl')) {
+    return 'ignition-modl'
+  }
+  if (name.endsWith('.apk') || name.endsWith('.aab')) {
+    return 'android-apk'
+  }
+  if (name.endsWith('.tgz')) {
+    return 'npm-tarball'
+  }
+  if (name.includes('player') && name.endsWith('.zip')) {
+    return 'player-zip'
+  }
+  if (name.endsWith('.zip')) {
+    return 'classic-page-zip'
+  }
+  return 'other'
+}
+
+/** Builds a verifiable artifact-SHA256 → M1–M11 evidence manifest for a release (R13.C1). */
+export function buildReleaseEvidenceManifest(options: {
+  readonly root: string
+  readonly version: string
+  readonly commit: string
+  readonly artifactPaths: readonly string[]
+  readonly generatedAt?: string | undefined
+}): ReleaseEvidenceManifest {
+  const artifacts: ReleaseEvidenceArtifact[] = options.artifactPaths
+    .filter((p) => existsSync(p))
+    .map((p) => ({
+      path: relative(options.root, p).replaceAll('\\', '/'),
+      kind: classifyReleaseArtifact(p),
+      sha256: sha256(p),
+      bytes: statSync(p).size,
+    }))
+  const evidencePath = join(options.root, 'docs', 'verifiability', 'guarantee-evidence.json')
+  let guaranteesCovered: string[] = []
+  let guaranteeEvidenceSha256: string | undefined
+  if (existsSync(evidencePath)) {
+    guaranteeEvidenceSha256 = sha256(evidencePath)
+    const parsed = JSON.parse(readFileSync(evidencePath, 'utf8')) as {
+      readonly guarantees?: readonly { readonly id: string }[]
+    }
+    guaranteesCovered = (parsed.guarantees ?? []).map((g) => g.id)
+  }
+  return {
+    schema: 'rondo-release-evidence-v1',
+    version: options.version,
+    commit: options.commit,
+    generatedAt: options.generatedAt ?? new Date().toISOString(),
+    artifacts,
+    releaseChecks: getReleaseSteps(options.root).checks.map((step) => step.id),
+    guaranteesCovered,
+    ...(guaranteeEvidenceSha256 !== undefined ? { guaranteeEvidenceSha256 } : {}),
+  }
+}
+
+/** Writes `release-evidence-manifest.json` beside the packaged release artifacts. */
+export function writeReleaseEvidenceManifest(
+  manifest: ReleaseEvidenceManifest,
+  outputPath: string,
+): void {
+  writeFileSync(outputPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+}
+
 function copyAndAdvise(
   tools: Tools,
   version: string,
@@ -519,6 +609,17 @@ function copyAndAdvise(
   const name = relative(tools.root, zip)
   try {
     writeChecksum(zip)
+    const commit = headCommit(tools) ?? 'unknown'
+    const manifest = buildReleaseEvidenceManifest({
+      root: tools.root,
+      version,
+      commit,
+      artifactPaths: [zip],
+    })
+    writeReleaseEvidenceManifest(
+      manifest,
+      join(tools.root, 'release', 'release-evidence-manifest.json'),
+    )
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error)
     tools.write(

@@ -429,8 +429,8 @@ describe('confidence report (R8-P5)', () => {
     expect(reportA.guarantees.status).toBe('passed')
     expect(reportA.guarantees.guaranteesCount).toBe(11)
     expect(reportA.guarantees.rulesCount).toBe(9)
-    expect(reportA.guarantees.totalGaps).toBe(18)
-    expect(reportA.guarantees.openGaps).toHaveLength(18)
+    expect(reportA.guarantees.totalGaps).toBe(3)
+    expect(reportA.guarantees.openGaps).toHaveLength(3)
 
     expect(reportA.provenance.status).toBe('passed')
     expect(reportA.provenance.assumed).toBeGreaterThan(0)

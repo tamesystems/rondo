@@ -2020,6 +2020,19 @@ function launchD2Drag(options: {
       clearActiveDrag(options.st)
       options.onRender()
     },
+    onEnd: () => {
+      if (!isCurrent()) {
+        return
+      }
+      if (
+        options.st.activeDragId !== undefined ||
+        options.st.dragPreviewSpec !== undefined ||
+        options.st.disposeActiveDrag !== undefined
+      ) {
+        clearActiveDrag(options.st)
+        options.onRender()
+      }
+    },
   })
 }
 

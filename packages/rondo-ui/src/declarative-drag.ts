@@ -447,8 +447,9 @@ class DragRuntime<S, M> {
     window.addEventListener('blur', this.onCancelEvent, { signal })
     window.addEventListener('resize', this.onCancelEvent, { signal })
     this.captureTarget.addEventListener('lostpointercapture', this.onPointerCancel, { signal })
+    window.addEventListener('scroll', this.onScroll, { capture: true, passive: true, signal })
     if (this.config.scrollEl !== undefined) {
-      this.config.scrollEl.addEventListener('scroll', this.onScroll, { signal })
+      this.config.scrollEl.addEventListener('scroll', this.onScroll, { passive: true, signal })
     }
     document.addEventListener(
       'visibilitychange',
@@ -827,6 +828,11 @@ class DragRuntime<S, M> {
     }
     const wasStarted = this.started
     if (wasStarted) {
+      const target =
+        this.config.event.target instanceof HTMLElement
+          ? this.config.event.target
+          : this.config.sourceEl
+      suppressSyntheticClickOn(target)
       this.send({ type: 'CANCEL' })
     }
     this.cleanup()
@@ -899,16 +905,14 @@ class DragRuntime<S, M> {
 
   private completeRelease(
     wasStarted: boolean,
-    inside: boolean,
+    _inside: boolean,
     published: boolean,
     commit: ReleaseCommit<S, M> | undefined,
   ): void {
     if (!wasStarted) {
       return
     }
-    if (inside && commit !== undefined) {
-      suppressSyntheticClickOn(this.config.sourceEl)
-    }
+    suppressSyntheticClickOn(this.config.sourceEl)
     const allowed = commit !== undefined && this.config.validateCommit?.() !== false
     if (allowed && commit !== undefined) {
       this.config.onCommit(commit.state, commit.move)

@@ -84,7 +84,10 @@ const DESKTOP: readonly Fact[] = [
 ]
 
 const SCANNER: readonly Fact[] = [
-  { title: '4-inch scanners, offline SQLite', detail: 'Each scan is saved on the device first' },
+  {
+    title: '4-inch scanners, offline SQLite',
+    detail: 'Saved on device first; writes opt in via MDM',
+  },
   { title: 'Zebra ZPL over port 9100', detail: 'Labels print only after JD Edwards confirms' },
   { title: 'F00165 Media Object photos', detail: 'Attached natively, with no shared folder' },
   { title: 'F4111 stays clean', detail: 'A dropped connection is held for review, never re-sent' },

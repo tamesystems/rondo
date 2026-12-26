@@ -292,6 +292,7 @@ describe('a release, against a real repository', () => {
       'One effect gateway ratchet',
       'Ecosystem SDK build',
       'Ecosystem API reports',
+      'Ecosystem packed tarball smokes',
       'Tests',
       'Browser component tests',
       'Cross-component producer/consumer contract matrix',

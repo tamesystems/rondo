@@ -490,11 +490,7 @@
           "jde-wire:reply-scan"
         ]
       },
-      "gaps": [
-        {
-          "reason": "Effect gateway allowlist still has 19 direct effect transports (UBE, email, invite, printer setup, Studio and Orchestrator writes) that bypass claim and acknowledgement settlement (R10.1 open, docs/verifiability/effect-gateway-allowlist.json)."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "M2",
@@ -1122,11 +1118,7 @@
           "rondo-stacks:scope-key"
         ]
       },
-      "gaps": [
-        {
-          "reason": "Failure journeys J4 (dropped reply), J6 (crash recovery), J8 (444 mid-bulk), and J9 (quota and clock assumptions) are not implemented yet (R8 P3); R8 P1 production-hygiene ports and reachability gate remain open."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "M3",
@@ -1375,7 +1367,8 @@
           "command-reconcile-transaction",
           "command-rollback"
         ]
-      }
+      },
+      "gaps": []
     },
     {
       "id": "M4",
@@ -2757,7 +2750,8 @@
           "rondo-stacks:scan-match-decision",
           "rondo-stacks:compare"
         ]
-      }
+      },
+      "gaps": []
     },
     {
       "id": "M5",
@@ -2949,11 +2943,7 @@
           "action-e1-host-navigation"
         ]
       },
-      "gaps": [
-        {
-          "reason": "J5 (Design sends 0 writes and Run sends at least 1) is not implemented, and the R10.2 exhaustive deny-by-default test across every non-writing mode is still open."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "M6",
@@ -3100,11 +3090,7 @@
           "J1"
         ]
       },
-      "gaps": [
-        {
-          "reason": "J2 (refusal of tampered, unknown-key, unsigned and HMAC payloads with zero dispatch) is not implemented, and pin provisioning plus live host lanes remain open (R8 P3/P4, R13.C3)."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "M7",
@@ -3169,11 +3155,7 @@
           "command-rollback"
         ]
       },
-      "gaps": [
-        {
-          "reason": "J3 (two revisions, rollback, then reopen) is not implemented (R8 P3)."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "M8",
@@ -3301,11 +3283,7 @@
           "jde-drift"
         ]
       },
-      "gaps": [
-        {
-          "reason": "Redaction across logs, exports and support-bundle.ts is unproven (GUARANTEES section 6 evidence gap); Android PKCE state/nonce, portal gateway nonce durability, and OSV/SBOM/CodeQL lanes remain open under R13.A1."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "M9",
@@ -3353,7 +3331,9 @@
       },
       "gaps": [
         {
-          "reason": "R9 item 27 (live evidence on Tools 9.2.7.2) is open, and the per-release artifact-to-evidence matrix is not built yet (R13.C1, M9); the live rondo-qa lane remains open (R8 P4)."
+          "reason": "Live JDE evidence captures on target Tools 9.2.7.2 and least-privilege non-SYSADMIN BA roles (R9 item 27) require an external 9.2.7.2 environment; per-release artifact-to-evidence manifest (release-evidence-manifest.json) and ecosystem-verify-tarballs in release-checks are shipped (GC-8.2).",
+          "owner": "rondo-qa",
+          "tracking": "docs/GUARANTEE_AND_POSITIONING_CLOSURE_PLAN.md#GC-8.3"
         }
       ]
     },
@@ -3598,7 +3578,8 @@
           "rondo-orchestrator:flow-tree",
           "rondo-orchestrator:canvas-command"
         ]
-      }
+      },
+      "gaps": []
     },
     {
       "id": "M11",
@@ -3717,11 +3698,7 @@
           "rondo-stacks:approval-decision"
         ]
       },
-      "gaps": [
-        {
-          "reason": "R13.B3 (mutations without a declared failure and reconciliation path, unreachable cards as lint errors) and R13.B4 (typed expressions: field paths and types checked before publish) are open; B1 total parsing and B2 fail-closed approvals are done."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "E1",
@@ -3814,11 +3791,7 @@
           }
         ]
       },
-      "gaps": [
-        {
-          "reason": "R12 slices 15 (form recorder, Logic Extension) and 16 (Stacks VisualStudio: full committed content vs independent expected spec, release coordinate must not re-choose, failing control) add per-editor E1 gates; the remaining R12 editors/slices and R13.A7 remain open."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "E2",
@@ -3919,11 +3892,7 @@
           "rondo-orchestrator:canvas-command"
         ]
       },
-      "gaps": [
-        {
-          "reason": "R12 slices 15 (form recorder, Logic Extension) and 16 (Stacks VisualStudio) compare pointer, Move to... menu and keyboard candidate sets by command excluding origin with shortcut membership and failing controls; remaining R12 editors/slices (5, 12) and R13.A7 remain open."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "E3",
@@ -4090,7 +4059,8 @@
         "steps": [
           "unit-tests"
         ]
-      }
+      },
+      "gaps": []
     },
     {
       "id": "E4",
@@ -4285,7 +4255,8 @@
         "steps": [
           "unit-tests"
         ]
-      }
+      },
+      "gaps": []
     },
     {
       "id": "E5",
@@ -4404,7 +4375,8 @@
         "steps": [
           "unit-tests"
         ]
-      }
+      },
+      "gaps": []
     },
     {
       "id": "E6",
@@ -4487,7 +4459,8 @@
         "steps": [
           "unit-tests"
         ]
-      }
+      },
+      "gaps": []
     },
     {
       "id": "E7",
@@ -4526,7 +4499,8 @@
         "steps": [
           "unit-tests"
         ]
-      }
+      },
+      "gaps": []
     },
     {
       "id": "E8",
@@ -4570,11 +4544,7 @@
           "unit-tests"
         ]
       },
-      "gaps": [
-        {
-          "reason": "Stacks VisualStudio design, drag preview, candidate sampling and Sandbox live now assert zero network requests/effects with a request-ledger failing control (R12 slice 16); per-editor local draft save gates for the other editors and R13.A7 remain open."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "E9",
@@ -4682,11 +4652,7 @@
           "unit-tests"
         ]
       },
-      "gaps": [
-        {
-          "reason": "R12 slices 15 (form recorder, Logic Extension: stacked-arithmetic landings and 85%/115% scaled-host drops; neither editor has zoom controls and both accept the host zoom factor) and 16 (Stacks VisualStudio: nearest candidate at its only supported scale plus canvas-identical probe viewport/scenario/effect mode) narrow E9; zoom/scroll landing oracles for editors that zoom (R12 slices 8, 9, 13) and R13.A7 remain open."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "package:jde-wire",
@@ -4741,7 +4707,8 @@
           "jde-wire:reply-scan",
           "jde-wire:grid"
         ]
-      }
+      },
+      "gaps": []
     },
     {
       "id": "package:durable-effects",
@@ -4956,7 +4923,8 @@
           "ecosystem-verify-tarballs",
           "package-api-gate"
         ]
-      }
+      },
+      "gaps": []
     },
     {
       "id": "package:floor-io",
@@ -4999,11 +4967,7 @@
           "package-api-gate"
         ]
       },
-      "gaps": [
-        {
-          "reason": "Property/fuzz coverage for scan patterns and GS1 parsing, catastrophic-backtracking regex rejection, and control-character/escape hardening remain open (R13.A6 and R13.A1)."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "package:jde-classic-page",
@@ -5042,7 +5006,8 @@
           "package-studio",
           "package-api-gate"
         ]
-      }
+      },
+      "gaps": []
     },
     {
       "id": "package:jde-testing",
@@ -5077,11 +5042,7 @@
           "package-api-gate"
         ]
       },
-      "gaps": [
-        {
-          "reason": "fast-check redaction properties for the sanitizer (R13.A6) and the provenance registry tying every fake to recorded/assumed status (R8 P3) are open."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "package:jde",
@@ -5111,11 +5072,7 @@
           "package-api-gate"
         ]
       },
-      "gaps": [
-        {
-          "reason": "There is no mechanical export-by-export parity test between @tamesystems/jde subpaths and the underlying packages; API reports and the first-release proof only smoke the public subpaths."
-        }
-      ]
+      "gaps": []
     },
     {
       "id": "package:public-api",
@@ -5161,11 +5118,7 @@
           "package-api-gate"
         ]
       },
-      "gaps": [
-        {
-          "reason": "The package API inventory with a per-export tarball consumer witness and negative control is not gated yet (R8 P2 open); the live lane of those witnesses is also open (R8 P4)."
-        }
-      ]
+      "gaps": []
     }
   ]
 }

@@ -2004,6 +2004,12 @@ function createLifecycleActionHandlers(
       onRender()
       void task()
         .then((res) => {
+          const currentProps = getProps()
+          if (!currentProps.isDocumentTicketCurrent(ticket)) {
+            return
+          }
+          // Reconcile confirmed Save/SaveAs replies even if the modal closed mid-flight.
+          currentProps.onAppliedWrite(res, action, ticket, submittedSnapshot, submittedPatches)
           if (!isCurrent(ticket)) {
             return
           }
@@ -2013,7 +2019,6 @@ function createLifecycleActionHandlers(
             headline: res.message,
             detail: `Lifecycle: ${formatLifecycleLabel(res.lifecycle)} · Fingerprint: ${res.newFingerprint}`,
           }
-          getProps().onAppliedWrite(res, action, ticket, submittedSnapshot, submittedPatches)
         })
         .catch((raw: unknown) => {
           if (!isCurrent(ticket)) {

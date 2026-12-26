@@ -1985,6 +1985,7 @@ const CANDIDATE_BUILDER_FILES: readonly string[] = [
   'packages/rondo-orchestrator/src/draft-workspace.ts',
   'packages/rondo-orchestrator/src/form-recorder.ts',
   'packages/rondo-orchestrator/src/groovy-lex.ts',
+  'packages/rondo-stacks/src/drag-candidates.ts',
 ]
 
 const CANDIDATE_BUILDER_FORBIDDEN_IMPORTS: readonly string[] = [

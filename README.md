@@ -60,6 +60,13 @@ No extra server. No second sign-in.
 - **Write guard:** PY and PD start blocked
 - **Open source:** MIT, in your own Git
 
+### Runtime scope, deployment modes & supported floors
+
+- **Mode B vs. Mode A Classic Pages:** **Mode B** (`pnpm stack:bake`) stamps one self-contained Classic Page `.zip` with zero new JDE tables, promoted through CNC OMW (`P98220W`/`P98220U`) with optional Ed25519 trust pins (`--trust-manifest` / `--trust-key`). **Mode A** deploys one reusable Player backed by `F55STACKS`/`GT55STACKS` and refuses unsigned or unpinned Stacks in production (`JPD*` / `PD*`).
+- **Tools & browser floors:** Live JDE captures are verified on **EnterpriseOne Tools 9.2.26.2** (`JPS920`); Tools `9.2.7.2` and least-privilege BA role captures remain open pending a live 9.2.7.2 environment. Declarative Tier-1 Stacks run on standard enterprise browsers; confined Psychoscript scripts require **Chrome/Edge 140+**.
+- **Rugged Android offline default:** Android ships read-only by default until MDM sets `allowUnqualifiedWrites: true` or physical Zebra TC52 / Honeywell CT45 battery-pull trials promote `expo-sqlite` to `strict` ([DEVICE_MATRIX.md](./packages/floor-native/DEVICE_MATRIX.md)).
+- **Ignition HMI floor:** Supported on **Ignition 8.3+ (Java 17 / `jakarta.*`)** only ([IGNITION_SETUP.md](./docs/IGNITION_SETUP.md)).
+
 ---
 
 ## Try Rondo in 60 seconds
