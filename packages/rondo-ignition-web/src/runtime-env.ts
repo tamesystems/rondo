@@ -174,7 +174,7 @@ function toTagValueEntry(raw: unknown): TagValueEntry {
     const obj = raw as PerspectiveTagInputObject
     return {
       value: obj.value,
-      quality: obj.quality === 192 ? 'good' : normalizeTagQuality(obj.quality),
+      quality: normalizeTagQuality(obj.quality),
       timestamp: typeof obj.timestamp === 'number' ? obj.timestamp : undefined,
       sourcePath: typeof obj.sourcePath === 'string' ? obj.sourcePath : undefined,
     }
@@ -736,21 +736,38 @@ function createGatewayCheckpointStorage(options: {
   const endpointFor = (key: string) =>
     `${options.basePath}/checkpoints/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(key)}`
 
+  const readEntry = async (
+    key: string,
+  ): Promise<{ readonly value: string; readonly revision: string } | null> => {
+    const res = await options.fetchFn(endpointFor(key), {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
+    })
+    if (res.status === 404) {
+      return null
+    }
+    if (!res.ok) {
+      throw new Error(`Gateway checkpoint read failed (HTTP ${res.status}) for "${key}".`)
+    }
+    const parsed = (await res.json()) as {
+      readonly value?: unknown
+      readonly revision?: unknown
+    }
+    if (typeof parsed.value !== 'string') {
+      return null
+    }
+    const revision =
+      typeof parsed.revision === 'string' && parsed.revision.trim() !== ''
+        ? parsed.revision.trim()
+        : extractRevisionFromValueJson(parsed.value)
+    return { value: parsed.value, revision }
+  }
+
   return {
     async getItem(key: string): Promise<string | null> {
-      const res = await options.fetchFn(endpointFor(key), {
-        method: 'GET',
-        credentials: 'same-origin',
-        headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
-      })
-      if (res.status === 404) {
-        return null
-      }
-      if (!res.ok) {
-        throw new Error(`Gateway checkpoint read failed (HTTP ${res.status}) for "${key}".`)
-      }
-      const parsed = (await res.json()) as { readonly value?: unknown }
-      return typeof parsed.value === 'string' ? parsed.value : null
+      const found = await readEntry(key)
+      return found?.value ?? null
     },
     async setItem(
       key: string,
@@ -758,12 +775,25 @@ function createGatewayCheckpointStorage(options: {
       mutOpts?: StackStorageMutationOptions,
     ): Promise<void> {
       const lease = checkOptionalCheckpointLease(mutOpts?.fence, 'write', key)
+      const current = await readEntry(key)
+      gatewayCasWriteSeq += 1
+      const nextRevision =
+        extractRevisionFromValueJson(value) ||
+        computeOpaqueCasRevision(value, `${gatewayCasWriteSeq}:${createClientNonce()}`)
+      const expectedRevision =
+        current?.revision && current.revision !== '' ? current.revision : undefined
       const res = await options.fetchFn(endpointFor(key), {
         method: 'PUT',
         credentials: 'same-origin',
-        headers: gatewayHeaders(options.stationKey, options.csrfToken, true, lease),
+        headers: gatewayHeaders(options.stationKey, options.csrfToken, true, lease, {
+          'X-E1-Expected-Revision': expectedRevision,
+          'X-E1-Revision': nextRevision,
+          'X-E1-Scope-Key': key,
+        }),
         body: JSON.stringify({
           value,
+          ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+          nextRevision,
           ...(lease !== undefined
             ? {
                 lockName: lease.lockName,
@@ -779,10 +809,20 @@ function createGatewayCheckpointStorage(options: {
     },
     async removeItem(key: string, mutOpts?: StackStorageMutationOptions): Promise<void> {
       const lease = checkOptionalCheckpointLease(mutOpts?.fence, 'delete', key)
-      const res = await options.fetchFn(endpointFor(key), {
+      const current = await readEntry(key)
+      const expectedRevision =
+        current?.revision && current.revision !== '' ? current.revision : undefined
+      const delUrl =
+        expectedRevision !== undefined
+          ? `${endpointFor(key)}?expectedRevision=${encodeURIComponent(expectedRevision)}`
+          : endpointFor(key)
+      const res = await options.fetchFn(delUrl, {
         method: 'DELETE',
         credentials: 'same-origin',
-        headers: gatewayHeaders(options.stationKey, options.csrfToken, false, lease),
+        headers: gatewayHeaders(options.stationKey, options.csrfToken, false, lease, {
+          'X-E1-Expected-Revision': expectedRevision,
+          'X-E1-Scope-Key': key,
+        }),
       })
       if (!res.ok && res.status !== 404) {
         throw new Error(`Gateway checkpoint delete failed (HTTP ${res.status}) for "${key}".`)

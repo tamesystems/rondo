@@ -131,6 +131,7 @@ export interface ExpoSqliteJournalStore extends CasJournalStore {
 export interface ExpoSqliteJournalStoreOptions {
     // (undocumented)
     readonly busyTimeoutMs?: number | undefined;
+    readonly enableFullFsync?: boolean | undefined;
     // (undocumented)
     readonly tableName?: string | undefined;
 }

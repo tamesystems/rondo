@@ -91,6 +91,8 @@ export interface ExpoSqliteDatabaseLike extends ExpoSqliteTransactionLike {
 export interface ExpoSqliteJournalStoreOptions {
   readonly tableName?: string | undefined
   readonly busyTimeoutMs?: number | undefined
+  /** Enables `PRAGMA fullfsync = ON` on Apple/iOS filesystems where F_FULLFSYNC is supported. */
+  readonly enableFullFsync?: boolean | undefined
 }
 
 /**
@@ -159,23 +161,49 @@ function validateBusyTimeout(busyTimeoutMs: number): number {
   return busyTimeoutMs
 }
 
-function runExclusiveTransaction(
+async function runImmediateTransaction(
   db: ExpoSqliteDatabaseLike,
   work: (txn: ExpoSqliteTransactionLike) => Promise<void>,
 ): Promise<void> {
-  if (typeof db.withExclusiveTransactionAsync === 'function') {
-    return db.withExclusiveTransactionAsync((txn) => work(txn ?? db))
+  // Always commit on the verified single writer connection via explicit BEGIN IMMEDIATE /
+  // COMMIT / ROLLBACK. Never call expo-sqlite's withExclusiveTransactionAsync(), which opens
+  // a separate unverified connection lacking synchronous=FULL, fullfsync, and busy_timeout.
+  await db.execAsync('BEGIN IMMEDIATE')
+  try {
+    await work(db)
+    await db.execAsync('COMMIT')
+  } catch (caught: unknown) {
+    try {
+      await db.execAsync('ROLLBACK')
+    } catch {
+      // Connection may already be outside a transaction or poisoned; caller handles recovery.
+    }
+    throw caught
   }
-  return db.withTransactionAsync(() => work(db))
+}
+
+async function verifyQuickCheck(db: ExpoSqliteDatabaseLike): Promise<void> {
+  const rows = await db.getAllAsync('PRAGMA quick_check')
+  if (rows.length === 0) {
+    return
+  }
+  const verdict = readStringColumn(rows[0], 'quick_check')?.toLowerCase()
+  if (verdict !== undefined && verdict !== 'ok') {
+    throw new CheckpointWriteError(
+      `Expo SQLite PRAGMA quick_check reported corruption: "${verdict}".`,
+    )
+  }
 }
 
 async function initializeExpoDatabase(
   db: ExpoSqliteDatabaseLike,
   tableName: string,
   busyTimeoutMs: number,
+  options: { readonly enableFullFsync: boolean; readonly runQuickCheck: boolean },
 ): Promise<void> {
+  const fullFsyncPragma = options.enableFullFsync ? ' PRAGMA fullfsync = ON;' : ''
   await db.execAsync(
-    `PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = ${busyTimeoutMs};`,
+    `PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = ${busyTimeoutMs};${fullFsyncPragma}`,
   )
   const journalRows = await db.getAllAsync('PRAGMA journal_mode')
   const journalMode = readStringColumn(journalRows[0], 'journal_mode')?.toLowerCase()
@@ -188,7 +216,17 @@ async function initializeExpoDatabase(
   if (readNumberColumn(syncRows[0], 'synchronous') !== 2) {
     throw new CheckpointWriteError('Expo SQLite FULL synchronous durability could not be enabled.')
   }
-  await runExclusiveTransaction(db, async (txn) => {
+  if (options.enableFullFsync) {
+    const fsyncRows = await db.getAllAsync('PRAGMA fullfsync')
+    const fsyncVal = readNumberColumn(fsyncRows[0], 'fullfsync')
+    if (fsyncVal !== undefined && fsyncVal !== 1) {
+      throw new CheckpointWriteError('Expo SQLite fullfsync durability could not be enabled.')
+    }
+  }
+  if (options.runQuickCheck) {
+    await verifyQuickCheck(db)
+  }
+  await runImmediateTransaction(db, async (txn) => {
     await txn.execAsync(
       `CREATE TABLE IF NOT EXISTS "${tableName}" (scope_key TEXT PRIMARY KEY COLLATE BINARY NOT NULL, record_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);`,
     )
@@ -360,14 +398,20 @@ export function createExpoSqliteCasKv(
 ): ExpoSqliteCasKv {
   const tableName = validateTableName(options?.tableName ?? DEFAULT_TABLE_NAME)
   const busyTimeoutMs = validateBusyTimeout(options?.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS)
+  const enableFullFsync = options?.enableFullFsync === true
 
   const queue = new SerialQueue()
   let initialized = false
+  let needsQuickCheck = false
 
   async function ensureReady(): Promise<void> {
     if (!initialized) {
-      await initializeExpoDatabase(database, tableName, busyTimeoutMs)
+      await initializeExpoDatabase(database, tableName, busyTimeoutMs, {
+        enableFullFsync,
+        runQuickCheck: needsQuickCheck,
+      })
       initialized = true
+      needsQuickCheck = false
     }
   }
 
@@ -408,7 +452,7 @@ export function createExpoSqliteCasKv(
         }
         try {
           let outcome: CasResult | undefined
-          await runExclusiveTransaction(database, async (txn) => {
+          await runImmediateTransaction(database, async (txn) => {
             const current = await readRawRowAsync(txn, tableName, key)
             const currentRev = current === null ? null : current.revision
             outcome =
@@ -418,6 +462,9 @@ export function createExpoSqliteCasKv(
           })
           return outcome ?? { status: 'ambiguous', message: 'Expo SQLite CAS did not complete.' }
         } catch (caught: unknown) {
+          // Poison this handle so the next operation re-verifies PRAGMA quick_check & durability PRAGMAs.
+          initialized = false
+          needsQuickCheck = true
           const message =
             caught instanceof Error && caught.message.trim() !== ''
               ? caught.message

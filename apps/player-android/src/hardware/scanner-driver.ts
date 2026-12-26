@@ -62,9 +62,54 @@ export function createScannerDriver(
   })
 }
 
+interface HoneywellScannerNativeModule extends HardwareScannerNativeModule {
+  readonly claimHoneywellScanner?: ((profileName: string) => Promise<boolean>) | undefined
+  readonly releaseHoneywellScanner?: (() => Promise<boolean>) | undefined
+}
+
+/** Claims the Honeywell internal imager via `ACTION_CLAIM_SCANNER` when present. */
+export async function claimHoneywellScanner(options?: {
+  readonly profileName?: string | undefined
+  readonly nativeModule?: HoneywellScannerNativeModule | undefined
+}): Promise<boolean> {
+  const nativeModule =
+    options?.nativeModule ??
+    (NativeModules as Record<string, HoneywellScannerNativeModule | undefined>).E1HardwareScanner
+  if (nativeModule?.claimHoneywellScanner === undefined) {
+    return false
+  }
+  return await nativeModule.claimHoneywellScanner(options?.profileName?.trim() || 'DEFAULT')
+}
+
+/** Releases a claimed Honeywell imager session safely when leaving the app or switching presets. */
+export async function releaseHoneywellScanner(options?: {
+  readonly nativeModule?: HoneywellScannerNativeModule | undefined
+}): Promise<boolean> {
+  const nativeModule =
+    options?.nativeModule ??
+    (NativeModules as Record<string, HoneywellScannerNativeModule | undefined>).E1HardwareScanner
+  if (nativeModule?.releaseHoneywellScanner === undefined) {
+    return false
+  }
+  return await nativeModule.releaseHoneywellScanner()
+}
+
+/**
+ * Reports whether a native UHF RFID sled module (`E1RfidReader`) is compiled into this build.
+ * Native Zebra RFD40/RFD8500 and Honeywell IH25 sled SDK bridges are not bundled in the
+ * baseline Android player; callers should check availability before advertising live RFID reads.
+ */
+export function isNativeRfidReaderAvailable(
+  modules: Readonly<Record<string, unknown>> = NativeModules as Record<string, unknown>,
+): boolean {
+  const candidate = modules['E1RfidReader']
+  return candidate !== null && typeof candidate === 'object'
+}
+
 /**
  * Pluggable UHF RFID multi-EPC reader adapter (Zebra RFD40 / RFD8500 / Honeywell IH25).
  * Listens for native broadcast bursts and normalizes EPC strings while preserving leading zeros.
+ * Note: requires an external native `E1RfidReader` sled module (check `isNativeRfidReaderAvailable`).
  */
 export function createRfidReaderDriver(
   kind: RfidReaderDriver['kind'] = 'zebra-rfd40',

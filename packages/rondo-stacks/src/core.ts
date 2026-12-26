@@ -448,6 +448,7 @@ export {
   createMemoryTagBridge,
   findBadQualityDeclaredTags,
   findBadQualityTagsForCall,
+  isTagReadingStale,
   isTagWriteResult,
   normalizeTagQuality,
   seedTagSnapshotFromSpec,

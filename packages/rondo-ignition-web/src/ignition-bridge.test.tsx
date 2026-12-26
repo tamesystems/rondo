@@ -150,21 +150,28 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     bridge.syncInputs({
       scaleWeight: { value: 1200, quality: 'Good_InitialData' },
     })
-    expect(bridge.getSnapshot().scaleWeight?.quality).toBe('good')
+    expect(bridge.getSnapshot().scaleWeight?.quality).toBe('uncertain')
     expect(notifications).toBe(1)
 
-    // Duplicate snapshot does not re-notify
+    // Exact Good (192 / "Good") promotes to good and notifies
     bridge.syncInputs({
       scaleWeight: { value: 1200, quality: 'Good' },
     })
-    expect(notifications).toBe(1)
+    expect(bridge.getSnapshot().scaleWeight?.quality).toBe('good')
+    expect(notifications).toBe(2)
+
+    // Duplicate snapshot does not re-notify
+    bridge.syncInputs({
+      scaleWeight: { value: 1200, quality: 192 },
+    })
+    expect(notifications).toBe(2)
 
     // Bad quality update notifies
     bridge.syncInputs({
       scaleWeight: { value: 1200, quality: 'Bad_Stale' },
     })
     expect(bridge.getSnapshot().scaleWeight?.quality).toBe('bad')
-    expect(notifications).toBe(2)
+    expect(notifications).toBe(3)
 
     await bridge.writeTag('completeAck', true)
     expect(writes).toEqual([{ tagKey: 'completeAck', value: true }])

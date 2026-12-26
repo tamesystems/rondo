@@ -240,6 +240,9 @@ export interface PairedBluetoothPrinter {
 }
 
 // @alpha
+export function parseZebraHostStatusReply(raw: string): ZebraHostStatusVerdict;
+
+// @alpha
 export interface PhotoCaptureAdapters {
     // (undocumented)
     readonly compressImage: (params: {
@@ -421,6 +424,14 @@ export type ScanSymbology = "code128" | "gs1-128" | "code39" | "ean13" | "ean8" 
 
 // @alpha
 export function validatePrinterSettings(settings: LabelPrinterSettings, kind?: "mac" | "accessory"): string | undefined;
+
+// @alpha
+export interface ZebraHostStatusVerdict {
+    // (undocumented)
+    readonly acknowledged: boolean;
+    // (undocumented)
+    readonly fault?: string | undefined;
+}
 
 // (No @packageDocumentation comment for this package)
 

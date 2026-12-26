@@ -138,8 +138,61 @@ final class CommonPolicyAndDescriptorTest {
 
     assertTrue(policy.verifyMutationInputQualities(Map.of("scaleWeight", "Good")).allowed());
     assertTrue(policy.verifyMutationInputQualities(Map.of("scaleWeight", 192)).allowed());
+    assertFalse(policy.verifyMutationInputQualities(Map.of("scaleWeight", 2)).allowed());
+    assertFalse(policy.verifyMutationInputQualities(Map.of("scaleWeight", 200)).allowed());
+    assertFalse(policy.verifyMutationInputQualities(Map.of("scaleWeight", 201)).allowed());
+    assertFalse(policy.verifyMutationInputQualities(Map.of("scaleWeight", 202)).allowed());
+    assertFalse(
+        policy.verifyMutationInputQualities(Map.of("scaleWeight", "Good_Provisional")).allowed());
+    assertFalse(
+        policy.verifyMutationInputQualities(Map.of("scaleWeight", "Good_WritePending")).allowed());
+    assertFalse(
+        policy.verifyMutationInputQualities(Map.of("scaleWeight", "Good_Initial")).allowed());
+    assertFalse(
+        policy.verifyMutationInputQualities(Map.of("scaleWeight", "Good_LocalOverride")).allowed());
     assertFalse(policy.verifyMutationInputQualities(Map.of("scaleWeight", "Bad_Stale")).allowed());
     assertFalse(policy.verifyMutationInputQualities(Map.of("scaleWeight", "Uncertain")).allowed());
     assertFalse(policy.verifyMutationInputQualities(Map.of()).allowed());
+
+    // Fail-closed unconfigured policy blocks mutations.
+    TagAllowlistPolicy unconfigured = TagAllowlistPolicy.unconfigured("Missing tags policy.");
+    assertFalse(unconfigured.isConfigured());
+    assertFalse(unconfigured.verifyMutationInputQualities(Map.of()).allowed());
+
+    // SourceTimestamp staleness & PLC heartbeat enforcement.
+    long nowMs = 1_700_000_050_000L;
+    TagAllowlistPolicy freshnessPolicy =
+        new TagAllowlistPolicy(
+            Map.of(
+                "scaleWeight",
+                new TagAllowlistPolicy.DeclaredTag(
+                    "scaleWeight", "[default]Scale", TagAllowlistPolicy.TagMode.READ, true, 5_000L, false),
+                "plcHb",
+                new TagAllowlistPolicy.DeclaredTag(
+                    "plcHb", "[default]HB", TagAllowlistPolicy.TagMode.READ, true, 3_000L, true)));
+    assertTrue(
+        freshnessPolicy
+            .verifyMutationInputQualities(
+                Map.of(
+                    "scaleWeight", new TagAllowlistPolicy.TagReading(192, nowMs - 1_000L, 42.5),
+                    "plcHb", new TagAllowlistPolicy.TagReading(192, nowMs - 500L, true)),
+                nowMs)
+            .allowed());
+    assertFalse(
+        freshnessPolicy
+            .verifyMutationInputQualities(
+                Map.of(
+                    "scaleWeight", new TagAllowlistPolicy.TagReading(192, nowMs - 10_000L, 42.5),
+                    "plcHb", new TagAllowlistPolicy.TagReading(192, nowMs - 500L, true)),
+                nowMs)
+            .allowed());
+    assertFalse(
+        freshnessPolicy
+            .verifyMutationInputQualities(
+                Map.of(
+                    "scaleWeight", new TagAllowlistPolicy.TagReading(192, nowMs - 1_000L, 42.5),
+                    "plcHb", new TagAllowlistPolicy.TagReading(192, nowMs - 500L, false)),
+                nowMs)
+            .allowed());
   }
 }

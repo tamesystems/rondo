@@ -54,6 +54,7 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
   private CheckpointStore checkpointStore;
   private AisSessionVault sessionVault;
   private ProfileRegistry profileRegistry;
+  private TagAllowlistPolicy gatewayTagPolicy;
   private E1StacksRouteCore routeCore;
 
   @Override
@@ -63,7 +64,7 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     Path moduleConfigDir = context.getSystemManager().getModuleConfigDir(E1StacksModule.MODULE_ID);
     Path profilesFile = moduleConfigDir.resolve("profiles.json");
     Path trustFile = moduleConfigDir.resolve("trust.json");
-    TagAllowlistPolicy tagPolicy = loadTagPolicy(profilesFile);
+    this.gatewayTagPolicy = loadTagPolicy(profilesFile);
     this.checkpointStore = new CheckpointStore(dataDir.resolve("checkpoints.db"));
     this.sessionVault = new AisSessionVault();
     this.profileRegistry = new ProfileRegistry(profilesFile);
@@ -71,7 +72,7 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     AisProxyClient proxyClient = new AisProxyClient(sessionVault, checkpointStore, secretResolver);
     this.routeCore =
         new E1StacksRouteCore(
-            profileRegistry, proxyClient, checkpointStore, "8.3", trustFile, tagPolicy,
+            profileRegistry, proxyClient, checkpointStore, "8.3", trustFile, gatewayTagPolicy,
             paths -> readTagQualities(context.getTagManager(), paths));
     LOG.info("Initialized E1 Stacks Gateway services (SQLite WAL+FULL + SecretProvider ready).");
   }
@@ -79,10 +80,13 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
   /**
    * Gateway-wide mutation requirements come from the top-level StackSpec-style "tags" object
    * alongside "profiles" in profiles.json. Neither paths nor quality come from the HTTP caller.
+   * Fails closed when profiles.json or its "tags" section is missing (an explicit empty "tags": {}
+   * is required for stations without PLC tag gates).
    */
   static TagAllowlistPolicy loadTagPolicy(Path profilesFile) {
     if (Files.notExists(profilesFile)) {
-      return new TagAllowlistPolicy(Map.of());
+      return TagAllowlistPolicy.unconfigured(
+          "Gateway profiles.json was not found at " + profilesFile + ".");
     }
     JsonObject config;
     try {
@@ -90,12 +94,14 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     } catch (IOException ex) {
       throw new IllegalStateException("Cannot load Gateway tag policy from " + profilesFile, ex);
     }
+    if (!config.has("tags") || !config.get("tags").isJsonObject()) {
+      return TagAllowlistPolicy.unconfigured(
+          "Gateway profiles.json is missing a 'tags' policy object.");
+    }
     Map<String, DeclaredTag> tags = new LinkedHashMap<>();
-    if (config.has("tags")) {
-      for (var entry : config.getAsJsonObject("tags").entrySet()) {
-        String key = entry.getKey();
-        tags.put(key, parseTag(key, entry.getValue().getAsJsonObject()));
-      }
+    for (var entry : config.getAsJsonObject("tags").entrySet()) {
+      String key = entry.getKey();
+      tags.put(key, parseTag(key, entry.getValue().getAsJsonObject()));
     }
     return new TagAllowlistPolicy(tags);
   }
@@ -116,8 +122,26 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     if (path != null && (!path.isJsonPrimitive() || !path.getAsJsonPrimitive().isString())) {
       throw new IllegalArgumentException("Invalid defaultPath for " + key);
     }
+    JsonElement maxAgeElem = spec.get("maxAgeMs");
+    long maxAgeMs = 0L;
+    if (maxAgeElem != null) {
+      if (!maxAgeElem.isJsonPrimitive() || !maxAgeElem.getAsJsonPrimitive().isNumber()) {
+        throw new IllegalArgumentException("Invalid maxAgeMs for " + key);
+      }
+      maxAgeMs = maxAgeElem.getAsLong();
+    }
+    JsonElement hbElem = spec.get("heartbeat");
+    if (hbElem != null
+        && (!hbElem.isJsonPrimitive() || !hbElem.getAsJsonPrimitive().isBoolean())) {
+      throw new IllegalArgumentException("Invalid heartbeat flag for " + key);
+    }
     return new DeclaredTag(
-        key, path == null ? "" : path.getAsString(), mode, required == null || required.getAsBoolean());
+        key,
+        path == null ? "" : path.getAsString(),
+        mode,
+        required == null || required.getAsBoolean(),
+        maxAgeMs,
+        hbElem != null && hbElem.getAsBoolean());
   }
 
   static Map<String, Object> readTagQualities(TagManager manager, Map<String, String> pathsByKey)
@@ -140,8 +164,16 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
       QualifiedValue value = values.get(i);
       var quality = value == null ? null : value.getQuality();
       if (quality != null) {
-        String label = quality.isGood() ? "Good" : quality.isUncertain() ? "Uncertain" : "Bad";
-        qualities.put(keys.get(i), label);
+        long timestampMs = value.getTimestamp() != null ? value.getTimestamp().getTime() : 0L;
+        Object qualityToken =
+            quality.getCode() == 192 && "Good".equalsIgnoreCase(quality.getName())
+                ? 192
+                : (quality.getName() != null && !quality.getName().isBlank()
+                    ? quality.getName()
+                    : quality.getCode());
+        qualities.put(
+            keys.get(i),
+            new TagAllowlistPolicy.TagReading(qualityToken, timestampMs, value.getValue()));
       }
     }
     return qualities;
@@ -191,7 +223,9 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
       if (delegates != null) {
         delegates.register(
             E1StackPlayerDescriptor.COMPONENT_ID,
-            component -> new E1StackPlayerModelDelegate(component, gatewayContext, sessionVault));
+            component ->
+                new E1StackPlayerModelDelegate(
+                    component, gatewayContext, sessionVault, gatewayTagPolicy, checkpointStore));
       }
       LOG.info("Registered e1.stacks.player component & model delegate in Perspective.");
     }
@@ -251,6 +285,39 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
         .type(RouteGroup.TYPE_JSON)
         .accessControl(authenticatedSession)
         .handler((ctx, res) -> dispatch(ctx, res, req -> routeCore.handleInvoke(req)))
+        .mount();
+
+    routes
+        .newRoute("/ais/invoke-files")
+        .method(HttpMethod.POST)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) -> {
+              HttpServletRequest servletReq = ctx.getRequest();
+              String contentType = servletReq != null ? servletReq.getContentType() : "";
+              byte[] rawBytes =
+                  servletReq != null ? servletReq.getInputStream().readAllBytes() : new byte[0];
+              String requestPart = extractMultipartRequestJson(rawBytes);
+              E1StacksRouteCore.HttpReq req = toCoreRequest(ctx, sessionVault, false);
+              E1StacksRouteCore.HttpRes reply =
+                  routeCore.handleInvokeFiles(req, requestPart, contentType, rawBytes);
+              res.setStatus(reply.statusCode());
+              return reply.bodyJson();
+            })
+        .mount();
+
+    routes
+        .newRoute("/plc-acks/:station")
+        .method(HttpMethod.GET)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req -> routeCore.handleListPendingPlcAcks(req, ctx.getParameter("station"))))
         .mount();
 
     routes
@@ -436,14 +503,42 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
 
   private Object dispatch(
       RequestContext ctx, HttpServletResponse res, CoreHandler handler) throws IOException {
-    E1StacksRouteCore.HttpReq req = toCoreRequest(ctx, sessionVault);
+    E1StacksRouteCore.HttpReq req = toCoreRequest(ctx, sessionVault, true);
     E1StacksRouteCore.HttpRes reply = handler.handle(req);
     res.setStatus(reply.statusCode());
     return reply.bodyJson();
   }
 
+  static String extractMultipartRequestJson(byte[] rawBytes) {
+    if (rawBytes == null || rawBytes.length == 0) {
+      return "{}";
+    }
+    String raw = new String(rawBytes, java.nio.charset.StandardCharsets.UTF_8);
+    int marker = raw.indexOf("name=\"request\"");
+    if (marker < 0) {
+      return "{}";
+    }
+    int bodyStart = raw.indexOf("\r\n\r\n", marker);
+    int sepLen = 4;
+    if (bodyStart < 0) {
+      bodyStart = raw.indexOf("\n\n", marker);
+      sepLen = 2;
+    }
+    if (bodyStart < 0) {
+      return "{}";
+    }
+    int jsonStart = bodyStart + sepLen;
+    int nextBoundary = raw.indexOf("\r\n--", jsonStart);
+    if (nextBoundary < 0) {
+      nextBoundary = raw.indexOf("\n--", jsonStart);
+    }
+    String slice =
+        nextBoundary > jsonStart ? raw.substring(jsonStart, nextBoundary) : raw.substring(jsonStart);
+    return slice.trim().isEmpty() ? "{}" : slice.trim();
+  }
+
   private static E1StacksRouteCore.HttpReq toCoreRequest(
-      RequestContext ctx, AisSessionVault sessionVault) throws IOException {
+      RequestContext ctx, AisSessionVault sessionVault, boolean readBody) throws IOException {
     HttpServletRequest servletReq = ctx.getRequest();
     HttpSession session = servletReq != null ? servletReq.getSession(false) : null;
     boolean authenticated =
@@ -475,12 +570,24 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     String expectedRevisionHeader =
         servletReq != null ? servletReq.getHeader("X-E1-Expected-Revision") : "";
     String body =
-        ctx.getMethod() == HttpMethod.POST || ctx.getMethod() == HttpMethod.PUT
+        readBody && (ctx.getMethod() == HttpMethod.POST || ctx.getMethod() == HttpMethod.PUT)
             ? ctx.readBody()
             : "";
+    String environment = "";
+    String role = "";
+    if (authenticated && sessionVault != null) {
+      var cached = sessionVault.get(sessionId, profileHeader.isBlank() ? "default" : profileHeader);
+      if (cached.isPresent()) {
+        if (userId.isEmpty()) {
+          userId = cached.get().userId();
+        }
+        environment = cached.get().environment();
+        role = cached.get().role();
+      }
+    }
     AisProxyClient.CallerAuth caller =
         authenticated
-            ? new AisProxyClient.CallerAuth(sessionId, userId, oidcBearer, "", "")
+            ? new AisProxyClient.CallerAuth(sessionId, userId, oidcBearer, environment, role)
             : null;
     return new E1StacksRouteCore.HttpReq(
         ctx.getMethod().name(),

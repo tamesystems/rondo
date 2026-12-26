@@ -3,10 +3,10 @@ appId: org.e1pages.player
 # Mode A Android Handheld Smoke Test (Offline Demo Warehouse Transfer)
 - launchApp:
     clearState: true
-- assertVisible: 'E1 Player Sign In'
+- assertVisible: 'Rondo Player Sign In'
 - tapOn:
     id: 'signin-demo'
-- assertVisible: 'E1 Player'
+- assertVisible: 'Rondo Player'
 - assertVisible: 'Inventory Transfer'
 - tapOn: 'Open App'
 - assertVisible: 'Inventory Transfer'
@@ -16,5 +16,8 @@ appId: org.e1pages.player
 - pressKey: Enter
 - assertVisible: 'A01'
 - tapOn:
-    id: 'btn-post-transfer'
-- assertVisible: 'Confirm'
+    id: 'field-f-item'
+- inputText: '220'
+- tapOn:
+    id: 'btn-btn-post'
+- assertVisible: 'Post inventory transfer?'

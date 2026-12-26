@@ -295,22 +295,9 @@ public final class E1StacksRouteCore {
     ParsedOperationFence fence = readOperationFence(req, body);
     boolean readOnlyAllowed = isExplicitReadOnlyInvoke(profile, route, mode, payload, fence);
     if (!readOnlyAllowed) {
-      // Check live Gateway readings before consuming the attempt's single dispatch admission.
-      Map<String, String> paths = tagPolicy.requiredReadPaths();
-      Map<String, Object> qualities;
-      String readError = "";
-      try {
-        qualities = paths.isEmpty() ? Map.of() : tagQualityReader.read(paths);
-      } catch (Exception ex) {
-        if (ex instanceof InterruptedException) {
-          Thread.currentThread().interrupt();
-        }
-        readError = "The Gateway could not read PLC tag quality. ";
-        qualities = Map.of();
-      }
-      TagAllowlistPolicy.Decision quality = tagPolicy.verifyMutationInputQualities(qualities);
-      if (!quality.allowed()) {
-        return HttpRes.error(409, "TAG_QUALITY_BLOCKED", readError + quality.reason());
+      HttpRes qualityError = verifyGatewayTagQualityGate();
+      if (qualityError != null) {
+        return qualityError;
       }
       HttpRes admissionError =
           admitDurableInvoke(req, stationKey, fence, route.operationLabel());
@@ -354,6 +341,127 @@ public final class E1StacksRouteCore {
       }
       return HttpRes.error(400, "BAD_REQUEST", ex.getMessage());
     }
+  }
+
+  /**
+   * Handles {@code POST /data/e1-stacks/ais/invoke-files} multipart orchestration file uploads and
+   * downloads with identical session/CSRF, tag-quality, and durable lease-fence enforcement.
+   */
+  public HttpRes handleInvokeFiles(
+      HttpReq req, String requestPartJson, String contentType, byte[] rawMultipartBody) {
+    HttpRes guard = enforceSessionAndCsrf(req, true);
+    if (guard != null) {
+      return guard;
+    }
+    JsonObject meta = parseObject(requestPartJson);
+    String profileId = pickFirstNonBlank(readString(meta, "connectionProfile"), req.profileHeader());
+    Optional<ConnectionProfileConfig> profileOpt = profileRegistry.find(profileId);
+    if (profileOpt.isEmpty()) {
+      return HttpRes.error(
+          404, "PROFILE_NOT_FOUND", "Unknown JDE AIS connection profile: " + profileId);
+    }
+    ConnectionProfileConfig profile = profileOpt.get();
+    String stationKey = pickFirstNonBlank(readString(meta, "stationKey"), req.stationHeader());
+    String name = readString(meta, "name");
+    String mode = readString(meta, "mode");
+    boolean isDownload = meta.has("isDownload") && meta.get("isDownload").getAsBoolean();
+    AisProxyClient.ResolvedOrchestrationRoute route;
+    try {
+      route = AisProxyClient.resolveOrchestrationRoute(profile, name);
+    } catch (IllegalArgumentException ex) {
+      return HttpRes.error(400, "BAD_REQUEST", ex.getMessage());
+    }
+    ParsedOperationFence fence = readOperationFence(req, meta);
+    boolean readOnlyAllowed =
+        isDownload && !fence.hasAnyField() && "read".equalsIgnoreCase(mode) && profile.isReadOnlyOrchestration(name);
+    if (!readOnlyAllowed) {
+      HttpRes qualityError = verifyGatewayTagQualityGate();
+      if (qualityError != null) {
+        return qualityError;
+      }
+      HttpRes admissionError = admitDurableInvoke(req, stationKey, fence, route.operationLabel());
+      if (admissionError != null) {
+        return admissionError;
+      }
+    }
+    try {
+      AisProxyClient.ProxyReply reply =
+          aisProxyClient.invokeResolvedMultipart(
+              profile, req.caller(), route, contentType, rawMultipartBody);
+      if (!readOnlyAllowed) {
+        checkpointStore.recordDispatchOutcome(
+            stationKey, fence.scopeKey(), fence.attemptId(), fence.revision(), "completed");
+      }
+      return new HttpRes(reply.statusCode(), reply.bodyJson());
+    } catch (AisProxyClient.AisSessionExpiredException ex) {
+      if (!readOnlyAllowed) {
+        checkpointStore.recordDispatchOutcome(
+            stationKey, fence.scopeKey(), fence.attemptId(), fence.revision(), "rejected_auth");
+      }
+      return HttpRes.error(444, "SESSION_EXPIRED", ex.getMessage());
+    } catch (AisProxyClient.OutcomeUnknownException ex) {
+      if (!readOnlyAllowed) {
+        checkpointStore.recordDispatchOutcome(
+            stationKey, fence.scopeKey(), fence.attemptId(), fence.revision(), "uncertain");
+      }
+      JsonObject out = new JsonObject();
+      out.addProperty("error", "OUTCOME_UNKNOWN");
+      out.addProperty("outcome", "unknown");
+      out.addProperty("message", ex.getMessage());
+      return HttpRes.json(502, out);
+    } catch (IllegalArgumentException ex) {
+      if (!readOnlyAllowed) {
+        checkpointStore.recordDispatchOutcome(
+            stationKey, fence.scopeKey(), fence.attemptId(), fence.revision(), "rejected_bad_request");
+      }
+      return HttpRes.error(400, "BAD_REQUEST", ex.getMessage());
+    }
+  }
+
+  private HttpRes verifyGatewayTagQualityGate() {
+    Map<String, String> paths = tagPolicy.requiredReadPaths();
+    Map<String, Object> qualities;
+    String readError = "";
+    try {
+      qualities = paths.isEmpty() ? Map.of() : tagQualityReader.read(paths);
+    } catch (Exception ex) {
+      if (ex instanceof InterruptedException) {
+        Thread.currentThread().interrupt();
+      }
+      readError = "The Gateway could not read PLC tag quality. ";
+      qualities = Map.of();
+    }
+    TagAllowlistPolicy.Decision quality = tagPolicy.verifyMutationInputQualities(qualities);
+    if (!quality.allowed()) {
+      return HttpRes.error(409, "TAG_QUALITY_BLOCKED", readError + quality.reason());
+    }
+    return null;
+  }
+
+  /** Lists durable {@code PENDING_PLC_ACK} handshake rows awaiting idempotent Ack_SeqId replay. */
+  public HttpRes handleListPendingPlcAcks(HttpReq req, String stationKey) {
+    HttpRes guard = enforceSessionAndCsrf(req, false);
+    if (guard != null) {
+      return guard;
+    }
+    List<CheckpointStore.PlcAckOutboxRecord> rows = checkpointStore.listPendingPlcAcks(stationKey);
+    JsonArray arr = new JsonArray();
+    for (CheckpointStore.PlcAckOutboxRecord row : rows) {
+      JsonObject obj = new JsonObject();
+      obj.addProperty("stationKey", row.stationKey());
+      obj.addProperty("scopeKey", row.scopeKey());
+      obj.addProperty("attemptId", row.attemptId());
+      obj.addProperty("tagKey", row.tagKey());
+      obj.addProperty("tagPath", row.tagPath());
+      obj.addProperty("ackSeqId", row.ackSeqId());
+      obj.addProperty("status", row.status());
+      obj.addProperty("createdAtMs", row.createdAtMs());
+      obj.addProperty("updatedAtMs", row.updatedAtMs());
+      arr.add(obj);
+    }
+    JsonObject out = new JsonObject();
+    out.add("pendingAcks", arr);
+    return HttpRes.json(200, out);
   }
 
   private HttpRes admitDurableInvoke(
@@ -743,6 +851,17 @@ public final class E1StacksRouteCore {
     out.addProperty("ok", sqliteReady && aisReachable);
     out.addProperty("aisReachable", aisReachable);
     out.addProperty("authMode", profile.authMode().wireValue());
+    if (req.caller() != null) {
+      if (req.caller().userId() != null && !req.caller().userId().isBlank()) {
+        out.addProperty("userId", req.caller().userId());
+      }
+      if (req.caller().environment() != null && !req.caller().environment().isBlank()) {
+        out.addProperty("environment", req.caller().environment());
+      }
+      if (req.caller().role() != null && !req.caller().role().isBlank()) {
+        out.addProperty("role", req.caller().role());
+      }
+    }
     return HttpRes.json(200, out);
   }
 

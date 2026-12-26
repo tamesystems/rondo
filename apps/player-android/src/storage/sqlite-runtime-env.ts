@@ -58,6 +58,24 @@ function readStringColumn(row: unknown, column: string): string | undefined {
   return typeof val === 'string' ? val : undefined
 }
 
+async function runImmediateWrite(
+  db: SqliteDatabaseAdapter,
+  work: () => Promise<void>,
+): Promise<void> {
+  await db.execAsync('BEGIN IMMEDIATE')
+  try {
+    await work()
+    await db.execAsync('COMMIT')
+  } catch (caught: unknown) {
+    try {
+      await db.execAsync('ROLLBACK')
+    } catch {
+      // Best-effort rollback on connection error.
+    }
+    throw caught
+  }
+}
+
 async function initializeDurableDatabase(db: SqliteDatabaseAdapter): Promise<void> {
   const versionRows = await db.getAllAsync('PRAGMA user_version')
   const currentVersion = readNumberColumn(versionRows[0], 'user_version')
@@ -76,7 +94,7 @@ async function initializeDurableDatabase(db: SqliteDatabaseAdapter): Promise<voi
   if (readNumberColumn(syncRows[0], 'synchronous') !== 2) {
     throw new SqlitePersistenceError('SQLite FULL synchronous durability could not be enabled.')
   }
-  await db.withTransactionAsync(async () => {
+  await runImmediateWrite(db, async () => {
     await db.execAsync(
       'CREATE TABLE IF NOT EXISTS e1_stack_entries (key TEXT PRIMARY KEY COLLATE BINARY NOT NULL, value TEXT NOT NULL); PRAGMA user_version = 1;',
     )
@@ -147,7 +165,7 @@ export function createSqliteStackStorage(db: SqliteDatabaseAdapter): StackStorag
         await ready()
         assertValidKey(key)
         assertValidValue(key, value)
-        await db.withTransactionAsync(async () => {
+        await runImmediateWrite(db, async () => {
           await db.runAsync(
             'INSERT INTO e1_stack_entries (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
             key,
@@ -160,7 +178,7 @@ export function createSqliteStackStorage(db: SqliteDatabaseAdapter): StackStorag
       return serialize(async () => {
         await ready()
         assertValidKey(key)
-        await db.withTransactionAsync(async () => {
+        await runImmediateWrite(db, async () => {
           await db.runAsync('DELETE FROM e1_stack_entries WHERE key = ?', key)
         })
       })

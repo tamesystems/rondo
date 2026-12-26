@@ -113,6 +113,7 @@
  *   readonly DEFAULT_ZPL_TCP_TIMEOUT_MS: number
  *   readonly DEFAULT_TEST_LABEL_ZPL: string
  *   readonly resolveNativeLabelPrinterModule: (cand: unknown) => unknown
+ *   readonly parseZebraHostStatusReply: (raw: string) => { readonly acknowledged: boolean; readonly fault?: string }
  *   readonly validatePrinterSettings: (settings: Record<string, unknown>) => string | undefined
  *   readonly formatPrinterSummary: (settings: Record<string, unknown> | undefined) => string
  *   readonly listPairedBluetoothPrinters: (mod?: unknown) => Promise<readonly unknown[]>
@@ -699,7 +700,11 @@ function makeNativeScannersWitness(definePackageWitness) {
     ],
     async positive(ctx) {
       const fn = await loadNative(ctx)
-      ctx.assert.ok(fn.DEFAULT_ZEBRA_DATAWEDGE_ACTION.includes('datawedge'))
+      ctx.assert.equal(fn.DEFAULT_ZEBRA_DATAWEDGE_ACTION, 'com.tamesystems.floor.action.SCAN')
+      ctx.assert.notEqual(
+        fn.DEFAULT_ZEBRA_DATAWEDGE_ACTION,
+        'com.symbol.datawedge.api.RESULT_ACTION',
+      )
       ctx.assert.ok(fn.DEFAULT_HONEYWELL_SCAN_ACTION.includes('honeywell'))
       ctx.assert.ok(fn.DEFAULT_ZEBRA_RFID_ACTION.includes('rfid'))
       ctx.assert.ok(fn.DEFAULT_SCALE_WEIGHT_EVENT.includes('SCALE'))
@@ -784,6 +789,7 @@ function makeNativePrintersWitness(definePackageWitness) {
       '@tamesystems/floor-native#DEFAULT_ZPL_TCP_TIMEOUT_MS',
       '@tamesystems/floor-native#DEFAULT_TEST_LABEL_ZPL',
       '@tamesystems/floor-native#resolveNativeLabelPrinterModule',
+      '@tamesystems/floor-native#parseZebraHostStatusReply',
       '@tamesystems/floor-native#validatePrinterSettings',
       '@tamesystems/floor-native#formatPrinterSummary',
       '@tamesystems/floor-native#listPairedBluetoothPrinters',
@@ -795,6 +801,10 @@ function makeNativePrintersWitness(definePackageWitness) {
       ctx.assert.equal(fn.DEFAULT_ZPL_TCP_PORT, 9100)
       ctx.assert.equal(fn.DEFAULT_ZPL_TCP_TIMEOUT_MS, 5000)
       ctx.assert.ok(fn.DEFAULT_TEST_LABEL_ZPL.startsWith('^XA'))
+      const hsReady =
+        '\u0002030,0,0,0124,000,0,0,0,000,0,0,0\u0003\u0002000,0,0,0,1,2,4,0,00000000,1,000\u0003'
+      ctx.assert.equal(fn.parseZebraHostStatusReply(hsReady).acknowledged, true)
+      ctx.assert.equal(fn.parseZebraHostStatusReply('').acknowledged, false)
 
       const nativeMod = {
         sendZplTcp: async () => ({ sent: true, acknowledged: true }),

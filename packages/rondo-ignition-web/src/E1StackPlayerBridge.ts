@@ -63,6 +63,7 @@ type TagWriteResultHandler = (eventName: string, eventObject: TagWriteEventObjec
 
 export interface E1StackPlayerStoreDelegate extends PerspectiveComponentStoreDelegate {
   setTagWriteResultHandler(handler: TagWriteResultHandler | undefined): void
+  setSessionIdentityHandler?(handler: ((identity: TagWriteEventObject) => void) | undefined): void
 }
 
 export interface PerspectiveComponentStore {
@@ -103,14 +104,25 @@ function createE1StackPlayerStoreDelegate(
   const baseHandleEvent = (Base.prototype as Partial<PerspectiveComponentStoreDelegate>).handleEvent
   class E1StackPlayerStoreDelegateImpl extends Base implements E1StackPlayerStoreDelegate {
     #resultHandler: TagWriteResultHandler | undefined
+    #identityHandler: ((identity: TagWriteEventObject) => void) | undefined
 
     setTagWriteResultHandler(handler: TagWriteResultHandler | undefined): void {
       this.#resultHandler = handler
     }
 
+    setSessionIdentityHandler(
+      handler: ((identity: TagWriteEventObject) => void) | undefined,
+    ): void {
+      this.#identityHandler = handler
+    }
+
     override handleEvent(eventName: string, eventObject: TagWriteEventObject): void {
       if (eventName === 'onTagWriteResult' || eventName === 'onTagWriteRejected') {
         this.#resultHandler?.(eventName, eventObject)
+        return
+      }
+      if (eventName === 'onSessionIdentity') {
+        this.#identityHandler?.(eventObject)
         return
       }
       if (typeof baseHandleEvent === 'function') {
@@ -199,6 +211,34 @@ function readPlayerMode(tree: PerspectivePropertyTree): E1StackPlayerProps['mode
   return readOptionalString(tree, 'mode') === 'catalog' ? 'catalog' : 'baked'
 }
 
+function readPerspectiveUser(tree: PerspectivePropertyTree): E1StackPlayerProps['user'] {
+  const raw = tree.read('user')
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return undefined
+  }
+  const rec = raw as Record<string, unknown>
+  const userId = typeof rec['userId'] === 'string' ? rec['userId'].trim() : ''
+  const environment = typeof rec['environment'] === 'string' ? rec['environment'].trim() : undefined
+  const role = typeof rec['role'] === 'string' ? rec['role'].trim() : undefined
+  if (userId === '' && environment === undefined && role === undefined) {
+    return undefined
+  }
+  return {
+    userId,
+    ...(environment ? { environment } : {}),
+    ...(role ? { role } : {}),
+  }
+}
+
+function readPerspectiveRoles(tree: PerspectivePropertyTree): readonly string[] | undefined {
+  const raw = tree.read('roles')
+  if (!Array.isArray(raw)) {
+    return undefined
+  }
+  const roles = raw.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+  return roles.length > 0 ? roles : undefined
+}
+
 /** Perspective `ComponentMeta` implementation registered in `PerspectiveClient.ComponentRegistry`. */
 export class E1StackPlayerPerspectiveMeta implements PerspectiveClientComponentMeta<E1StackPlayerProps> {
   getComponentType(): string {
@@ -228,6 +268,8 @@ export class E1StackPlayerPerspectiveMeta implements PerspectiveClientComponentM
       connectionProfile: readOptionalString(tree, 'connectionProfile') ?? 'default',
       stationKey: readOptionalString(tree, 'stationKey'),
       basePath: readOptionalString(tree, 'basePath') ?? '/data/e1-stacks',
+      user: readPerspectiveUser(tree),
+      roles: readPerspectiveRoles(tree),
       gatewayConnected: typeof rawConnected === 'boolean' ? rawConnected : true,
       tagInputs: readTagInputMap(tree),
     }
@@ -244,6 +286,7 @@ export class E1StackPlayerBridge extends React.Component<
   readonly #hostRef = React.createRef<HTMLDivElement>()
   #remixRoot: RemixRoot | null = null
   #handlerDelegate: E1StackPlayerStoreDelegate | undefined
+  #sessionIdentity: E1StackPlayerProps['user']
   #pendingTagWrites = new Map<string, PendingTagWrite>()
   #tagWriteSeq = 0
 
@@ -284,11 +327,26 @@ export class E1StackPlayerBridge extends React.Component<
       delegate.setTagWriteResultHandler((eventName, eventObject) => {
         this.#handleInboundEvent(eventName, eventObject)
       })
+      delegate.setSessionIdentityHandler?.((identity) => {
+        const userId = typeof identity['userId'] === 'string' ? identity['userId'].trim() : ''
+        const environment =
+          typeof identity['environment'] === 'string' ? identity['environment'].trim() : undefined
+        const role = typeof identity['role'] === 'string' ? identity['role'].trim() : undefined
+        if (userId !== '' || environment !== undefined || role !== undefined) {
+          this.#sessionIdentity = {
+            userId,
+            ...(environment ? { environment } : {}),
+            ...(role ? { role } : {}),
+          }
+          this.#syncRemix()
+        }
+      })
     }
   }
 
   #detachDelegateHandler(): void {
     this.#handlerDelegate?.setTagWriteResultHandler(undefined)
+    this.#handlerDelegate?.setSessionIdentityHandler?.(undefined)
     this.#handlerDelegate = undefined
   }
 
@@ -358,13 +416,17 @@ export class E1StackPlayerBridge extends React.Component<
           this.props.componentEvents?.fireEvent(eventName, payload)
         }
       : undefined
-    const playerProps: E1StackPlayerProps =
-      this.props.props.onWriteTag === undefined
+    const mergedUser = this.props.props.user ?? this.#sessionIdentity
+    const playerProps: E1StackPlayerProps = {
+      ...this.props.props,
+      ...(mergedUser !== undefined ? { user: mergedUser } : {}),
+      ...(this.props.props.onWriteTag === undefined
         ? {
-            ...this.props.props,
-            onWriteTag: (tagKey, value) => this.#requestGatewayTagWrite(tagKey, value),
+            onWriteTag: (tagKey: string, value: unknown) =>
+              this.#requestGatewayTagWrite(tagKey, value),
           }
-        : this.props.props
+        : {}),
+    }
     root.render(
       remixCreateElement(IgnitionStackHost, {
         playerProps,

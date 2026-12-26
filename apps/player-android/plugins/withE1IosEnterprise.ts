@@ -1,7 +1,13 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { withDangerousMod, withInfoPlist, type ConfigPlugin } from 'expo/config-plugins'
+import {
+  IOSConfig,
+  withDangerousMod,
+  withInfoPlist,
+  withXcodeProject,
+  type ConfigPlugin,
+} from 'expo/config-plugins'
 
 // Expo Config Plugin providing iOS Enterprise native module parity with Android:
 // 1. `E1ManagedConfig` reading `UserDefaults.standard.dictionary(forKey: "com.apple.configuration.managed")`
@@ -243,7 +249,48 @@ RCT_EXTERN_METHOD(sendZplBluetooth:(NSString *)address
 `
 }
 
-/** Expo Config Plugin adding iOS Managed AppConfig, ZPL printing, and MFi/Local Network plist keys. */
+export const IOS_ENTERPRISE_SOURCE_FILES: readonly string[] = [
+  'E1Enterprise/E1IosEnterpriseModule.swift',
+  'E1Enterprise/E1IosEnterpriseModule.m',
+]
+
+export interface XcodeProjectLike {
+  hasFile(filepath: string): boolean
+}
+
+type AddSourceFileFn = (opts: {
+  readonly filepath: string
+  readonly groupName: string
+  readonly project: XcodeProjectLike
+}) => XcodeProjectLike
+
+/**
+ * Adds the generated iOS Enterprise Swift and Objective-C bridge files to the Xcode project's
+ * PBXGroup and Sources build phase so `xcodebuild` actually compiles and links them.
+ */
+export function linkIosEnterpriseSourcesInXcodeProject<T extends XcodeProjectLike>(
+  project: T,
+  projectName: string,
+  addSourceFile?: AddSourceFileFn,
+): T {
+  const groupName = `${projectName}/E1Enterprise`
+  const adder: AddSourceFileFn =
+    addSourceFile ?? (IOSConfig.XcodeUtils.addBuildSourceFileToGroup as unknown as AddSourceFileFn)
+  let updated: XcodeProjectLike = project
+  for (const relativeFile of IOS_ENTERPRISE_SOURCE_FILES) {
+    const filepath = `${projectName}/${relativeFile}`
+    if (!updated.hasFile(filepath)) {
+      updated = adder({
+        filepath,
+        groupName,
+        project: updated,
+      })
+    }
+  }
+  return updated as T
+}
+
+/** Expo Config Plugin adding iOS Managed AppConfig, ZPL printing, MFi/Local Network plist keys, and Xcode build linkage. */
 export const withE1IosEnterprise: ConfigPlugin<E1IosEnterprisePluginOptions> = (config) => {
   const withPlist = withInfoPlist(config, (result) => {
     const plist = result.modResults
@@ -264,7 +311,7 @@ export const withE1IosEnterprise: ConfigPlugin<E1IosEnterprisePluginOptions> = (
     return result
   })
 
-  return withDangerousMod(withPlist, [
+  const withWrittenSources = withDangerousMod(withPlist, [
     'ios',
     async (result) => {
       const targetDir = join(
@@ -286,4 +333,11 @@ export const withE1IosEnterprise: ConfigPlugin<E1IosEnterprisePluginOptions> = (
       return result
     },
   ])
+
+  return withXcodeProject(withWrittenSources, (result) => {
+    const projectName = result.modRequest.projectName ?? 'E1Player'
+    const current = result.modResults as unknown as XcodeProjectLike
+    linkIosEnterpriseSourcesInXcodeProject(current, projectName)
+    return result
+  })
 }

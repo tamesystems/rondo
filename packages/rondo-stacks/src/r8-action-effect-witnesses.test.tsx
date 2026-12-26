@@ -1194,11 +1194,33 @@ describe('R8 P2 action effect witnesses', () => {
     )
     overCapSession.dispose()
 
-    const noPrinter = createStrictRuntimeEnv({
-      ownerId: 'neg-print-no-driver',
+    const noPrinterLive = createStrictRuntimeEnv({
+      ownerId: 'neg-print-no-driver-live',
       effectMode: 'live',
     })
-    const noPrinterSession = new StackSession(() => {}, noPrinter.env)
+    const noPrinterLiveSession = new StackSession(() => {}, noPrinterLive.env)
+    noPrinterLiveSession.sync(spec, e1)
+    const liveRefusedOutcome = await noPrinterLiveSession.runActions([
+      {
+        type: 'printLabel',
+        label: 'Pallet Tag',
+        format: 'zpl',
+        zplTemplate: '^XA^FD{{state.item}}^FS^XZ',
+        copies: 1,
+      },
+    ])
+    expect(liveRefusedOutcome).toBe('halted')
+    expect(printZpl).not.toHaveBeenCalled()
+    expect(noPrinterLive.claimSpy).not.toHaveBeenCalled()
+    expect(noPrinterLiveSession.snapshot.notice?.status).toBe('failure')
+    expect(noPrinterLiveSession.snapshot.notice?.headline).toBe('Could not print "Pallet Tag"')
+    noPrinterLiveSession.dispose()
+
+    const noPrinterPreview = createStrictRuntimeEnv({
+      ownerId: 'neg-print-no-driver-preview',
+      effectMode: 'preview',
+    })
+    const noPrinterSession = new StackSession(() => {}, noPrinterPreview.env)
     noPrinterSession.sync(spec, e1)
     const previewOutcome = await noPrinterSession.runActions([
       {
@@ -1211,7 +1233,7 @@ describe('R8 P2 action effect witnesses', () => {
     ])
     expect(previewOutcome).toBe('completed')
     expect(printZpl).not.toHaveBeenCalled()
-    expect(noPrinter.claimSpy).not.toHaveBeenCalled()
+    expect(noPrinterPreview.claimSpy).not.toHaveBeenCalled()
     expect(noPrinterSession.snapshot.notice?.headline).toBe('Previewed ZPL label "Pallet Tag"')
     noPrinterSession.dispose()
   })

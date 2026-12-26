@@ -3,9 +3,9 @@
   "summary": {
     "packages": 10,
     "entryPoints": 40,
-    "total": 1459,
-    "runtime": 475,
-    "type": 984
+    "total": 1461,
+    "runtime": 476,
+    "type": 985
   },
   "packages": [
     "@tamesystems/durable-effects",
@@ -149,8 +149,8 @@
       "typesPath": "./dist/index.d.mts",
       "defaultPath": "./dist/index.mjs",
       "report": "packages/floor-native/etc/floor-native.api.md",
-      "runtimeCount": 29,
-      "typeCount": 38
+      "runtimeCount": 30,
+      "typeCount": 39
     },
     {
       "packageName": "@tamesystems/jde",
@@ -4511,6 +4511,17 @@
       "report": "packages/floor-native/etc/floor-native.api.md"
     },
     {
+      "id": "@tamesystems/floor-native#ZebraHostStatusVerdict",
+      "packageName": "@tamesystems/floor-native",
+      "packageDir": "packages/floor-native",
+      "subpath": ".",
+      "specifier": "@tamesystems/floor-native",
+      "name": "ZebraHostStatusVerdict",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/floor-native/etc/floor-native.api.md"
+    },
+    {
       "id": "@tamesystems/floor-native#computeBoundedPhotoResize",
       "packageName": "@tamesystems/floor-native",
       "packageDir": "packages/floor-native",
@@ -4682,6 +4693,17 @@
       "subpath": ".",
       "specifier": "@tamesystems/floor-native",
       "name": "normalizePhotoFilename",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/floor-native/etc/floor-native.api.md"
+    },
+    {
+      "id": "@tamesystems/floor-native#parseZebraHostStatusReply",
+      "packageName": "@tamesystems/floor-native",
+      "packageDir": "packages/floor-native",
+      "subpath": ".",
+      "specifier": "@tamesystems/floor-native",
+      "name": "parseZebraHostStatusReply",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/floor-native/etc/floor-native.api.md"

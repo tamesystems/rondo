@@ -1402,4 +1402,82 @@ final class GatewaySafetyIntegrationTest {
     assertEquals(0, tagReads.get());
     assertEquals(0, aisCalls.get());
   }
+
+  @Test
+  void failClosedWhenProfilesJsonOmitsTagsPolicyAndSupportsPlcAckOutboxAndInvokeFiles()
+      throws Exception {
+    Path missingFile = tempDir.resolve("missing-profiles.json");
+    TagAllowlistPolicy missingPolicy = E1StacksGatewayHook.loadTagPolicy(missingFile);
+    assertFalse(missingPolicy.isConfigured());
+    assertFalse(missingPolicy.verifyMutationInputQualities(Map.of()).allowed());
+
+    Path noTagsFile = tempDir.resolve("no-tags-profiles.json");
+    Files.writeString(noTagsFile, "{\"profiles\":[]}");
+    TagAllowlistPolicy noTagsPolicy = E1StacksGatewayHook.loadTagPolicy(noTagsFile);
+    assertFalse(noTagsPolicy.isConfigured());
+    assertFalse(noTagsPolicy.verifyMutationInputQualities(Map.of()).allowed());
+
+    Path explicitEmptyTags = tempDir.resolve("empty-tags-profiles.json");
+    Files.writeString(explicitEmptyTags, "{\"profiles\":[],\"tags\":{}}");
+    TagAllowlistPolicy emptyPolicy = E1StacksGatewayHook.loadTagPolicy(explicitEmptyTags);
+    assertTrue(emptyPolicy.isConfigured());
+    assertTrue(emptyPolicy.verifyMutationInputQualities(Map.of()).allowed());
+
+    // Durable PENDING_PLC_ACK outbox & station-global lock check.
+    var ack =
+        checkpointStore.recordPendingPlcAck(
+            "line-1", "scope-wo", "att-wo-1", "completeAck", "[default]Line1/Ack", "SEQ-42");
+    assertEquals("PENDING_PLC_ACK", ack.status());
+    assertEquals(1, checkpointStore.listPendingPlcAcks("line-1").size());
+    assertTrue(
+        checkpointStore.settlePlcAck("line-1", "scope-wo", "att-wo-1", "completeAck", "ACK_CONFIRMED"));
+    assertTrue(checkpointStore.listPendingPlcAcks("line-1").isEmpty());
+
+    TestLease lease = acquireSessionLease("sess-1", "station-lock", "scope-f", "att-f", "");
+    assertTrue(checkpointStore.isStationLockedByOther("line-1", "sess-2::"));
+    assertFalse(checkpointStore.isStationLockedByOther("line-1", "sess-1::"));
+
+    // Multipart /ais/invoke-files route enforces durable lease & forwards multipart payload.
+    assertEquals(
+        200, claimPendingCheckpoint("sess-1", lease, "scope-f", "att-f", null, "rev-f").statusCode());
+    JsonObject meta = new JsonObject();
+    meta.addProperty("connectionProfile", "default");
+    meta.addProperty("stationKey", "line-1");
+    meta.addProperty("name", "ORCH_UPLOAD_CERT");
+    meta.addProperty("mode", "mutation");
+    meta.addProperty("lockName", lease.lockName());
+    meta.addProperty("lockOwnerId", lease.ownerId());
+    meta.addProperty("lockFenceToken", lease.fenceToken());
+    meta.addProperty("scopeKey", "scope-f");
+    meta.addProperty("attemptId", "att-f");
+    meta.addProperty("revision", "rev-f");
+    String boundary = "----E1TestBoundary";
+    String multipart =
+        "--"
+            + boundary
+            + "\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n"
+            + GSON.toJson(meta)
+            + "\r\n--"
+            + boundary
+            + "--\r\n";
+    String extracted =
+        E1StacksGatewayHook.extractMultipartRequestJson(multipart.getBytes(StandardCharsets.UTF_8));
+    assertTrue(extracted.contains("ORCH_UPLOAD_CERT"));
+
+    E1StacksRouteCore.HttpRes fileRes =
+        routeCore.handleInvokeFiles(
+            authedReqForSession(
+                "sess-1",
+                "POST",
+                "csrf-token-123",
+                "",
+                lease.lockName(),
+                lease.fenceToken(),
+                lease.ownerId()),
+            extracted,
+            "multipart/form-data; boundary=" + boundary,
+            multipart.getBytes(StandardCharsets.UTF_8));
+    assertEquals(200, fileRes.statusCode(), fileRes.bodyJson());
+    assertEquals(1, aisCalls.get());
+  }
 }

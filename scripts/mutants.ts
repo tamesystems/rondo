@@ -428,7 +428,7 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'ignition: unknown OPC-UA quality string treated as good',
     file: 'packages/rondo-stacks/src/ignition-tags.ts',
-    find: '  if (GOOD_QUALITY_PATTERN.test(clean)) {',
+    find: '  if (EXACT_GOOD_LABELS.has(clean)) {',
     replace: '  if (true) {',
   },
   // --- Phase 20 (Waves 1-3) reactive resources, Saga journal, approvals, SPC, & portal gateway ---

@@ -1,4 +1,4 @@
-import { NativeModules, Platform } from 'react-native'
+import { NativeModules, PermissionsAndroid, Platform } from 'react-native'
 
 import type { LabelPrinterDriver } from '@tamesystems/floor-io/zpl'
 import {
@@ -92,10 +92,47 @@ export async function saveLabelPrinterSettings(
   await store.setItemAsync(PRINTER_SETTINGS_KEY, JSON.stringify(settings))
 }
 
+/**
+ * Requests Android 12+ (`API >= 31`) `BLUETOOTH_CONNECT` runtime permission before accessing
+ * paired Bluetooth printers or opening an RFCOMM SPP socket. Always resolves `true` on iOS and
+ * Android 11 or older where install-time `BLUETOOTH` permission applies.
+ */
+export async function ensureAndroidBluetoothConnectPermission(
+  requestPermission?: (permission: string) => Promise<string>,
+): Promise<boolean> {
+  if (Platform.OS !== 'android') {
+    return true
+  }
+  const sdkInt = typeof Platform.Version === 'number' ? Platform.Version : Number(Platform.Version)
+  if (!Number.isFinite(sdkInt) || sdkInt < 31) {
+    return true
+  }
+  const perm = 'android.permission.BLUETOOTH_CONNECT'
+  const requester =
+    requestPermission ??
+    (typeof PermissionsAndroid?.request === 'function'
+      ? (p: string) =>
+          PermissionsAndroid.request(p as Parameters<typeof PermissionsAndroid.request>[0], {
+            title: 'Bluetooth Printer Permission',
+            message: 'Rondo Player needs Bluetooth access to connect to Zebra thermal printers.',
+            buttonPositive: 'Allow',
+            buttonNegative: 'Cancel',
+          })
+      : undefined)
+  if (requester === undefined) {
+    return false
+  }
+  const result = await requester(perm)
+  return result === 'granted'
+}
+
 /** Queries Android paired Bluetooth Classic devices via `E1LabelPrinterModule`. */
 export async function listPairedBluetoothPrinters(
   nativeModule?: NativeLabelPrinterModule,
 ): Promise<readonly PairedBluetoothPrinter[]> {
+  if (!(await ensureAndroidBluetoothConnectPermission())) {
+    return []
+  }
   return await listFloorPairedBluetoothPrinters(
     readNativePrinterModule(nativeModule),
     bluetoothIdentifierKind(),

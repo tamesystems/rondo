@@ -26,13 +26,14 @@ describe('generated printer and scanner transports', () => {
 
   it('requires a matching DataWedge configuration result before confirming provisioning', () => {
     const kt = buildHardwareScannerModuleKt('org.example', 'scan.zebra', 'scan.honeywell')
-    expect(kt).toContain('"SEND_RESULT", "COMPLETE_RESULT"')
-    expect(kt).toContain('getStringExtra("COMMAND_IDENTIFIER")')
-    expect(kt).toContain('rows.all { row ->')
-    expect(kt).toContain('row.getString("RESULT") == "SUCCESS"')
-    expect(kt).toContain('codes.all { it == "SUCCESS" }')
-    expect(kt).toContain('main.postDelayed(resultReceiver, 5000)')
-    expect(kt).not.toContain('promise.resolve(true)')
+    const provisionBody = kt.slice(kt.indexOf('fun provisionDataWedgeProfile'))
+    expect(provisionBody).toContain('"SEND_RESULT", "COMPLETE_RESULT"')
+    expect(provisionBody).toContain('getStringExtra("COMMAND_IDENTIFIER")')
+    expect(provisionBody).toContain('rows.all { row ->')
+    expect(provisionBody).toContain('row.getString("RESULT") == "SUCCESS"')
+    expect(provisionBody).toContain('codes.all { it == "SUCCESS" }')
+    expect(provisionBody).toContain('main.postDelayed(resultReceiver, 5000)')
+    expect(provisionBody).not.toContain('promise.resolve(true)')
   })
 
   it('refuses an unsubscribed scan action before sending any configuration', () => {

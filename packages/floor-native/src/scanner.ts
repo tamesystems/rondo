@@ -87,10 +87,12 @@ export interface ScaleDriverOptions {
 }
 
 /**
- * Default Android broadcast intent action emitted by Zebra DataWedge.
+ * Dedicated Android broadcast intent action configured on Zebra DataWedge profiles for scan
+ * delivery. Never uses `com.symbol.datawedge.api.RESULT_ACTION` (which is reserved for DataWedge
+ * API command receipts).
  * @alpha
  */
-export const DEFAULT_ZEBRA_DATAWEDGE_ACTION: string = 'com.symbol.datawedge.api.RESULT_ACTION'
+export const DEFAULT_ZEBRA_DATAWEDGE_ACTION: string = 'com.tamesystems.floor.action.SCAN'
 
 /**
  * Default Android broadcast intent action emitted by Honeywell Scan-to-Intent.
@@ -110,6 +112,7 @@ export const DEFAULT_ZEBRA_RFID_ACTION: string = 'com.zebra.rfid.ACTION_READ'
  */
 export const DEFAULT_SCALE_WEIGHT_EVENT: string = 'com.tamesystems.floor.SCALE_WEIGHT_EVENT'
 
+const DATAWEDGE_API_RESULT_ACTION = 'com.symbol.datawedge.api.RESULT_ACTION'
 const DEFAULT_DATAWEDGE_PROFILE_NAME = 'FloorNativeHandheld'
 
 const ZEBRA_DATA_KEYS: readonly string[] = [
@@ -119,11 +122,7 @@ const ZEBRA_DATA_KEYS: readonly string[] = [
   'barcode',
 ]
 
-const HONEYWELL_DATA_KEYS: readonly string[] = [
-  'data',
-  'com.honeywell.decode.intent.action.EDIT_DATA',
-  'barcode',
-]
+const HONEYWELL_DATA_KEYS: readonly string[] = ['data', 'barcode']
 
 const SYMBOLOGY_KEYS: readonly string[] = ['com.symbol.datawedge.label_type', 'codeId', 'symbology']
 
@@ -170,6 +169,9 @@ export async function provisionZebraDataWedgeProfile(
   }
   const profileName = options?.profileName?.trim() || DEFAULT_DATAWEDGE_PROFILE_NAME
   const intentAction = options?.intentAction?.trim() || DEFAULT_ZEBRA_DATAWEDGE_ACTION
+  if (intentAction === DATAWEDGE_API_RESULT_ACTION) {
+    return false
+  }
   return await mod.provisionDataWedgeProfile(profileName, intentAction)
 }
 

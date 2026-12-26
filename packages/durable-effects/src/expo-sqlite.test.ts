@@ -80,12 +80,40 @@ function applyFakeExpoSql(
   }
 }
 
+function readFakePragmaRows(
+  sql: string,
+  options: {
+    readonly journalMode?: string
+    readonly synchronous?: number
+    readonly fullFsync?: number
+    readonly quickCheck?: () => string
+  } = {},
+): readonly unknown[] | undefined {
+  const { journalMode = 'wal', synchronous = 2, fullFsync = 1, quickCheck } = options
+  if (sql === 'PRAGMA journal_mode') {
+    return [{ journal_mode: journalMode }]
+  }
+  if (sql === 'PRAGMA synchronous') {
+    return [{ synchronous }]
+  }
+  if (sql === 'PRAGMA fullfsync') {
+    return [{ fullfsync: fullFsync }]
+  }
+  if (sql === 'PRAGMA quick_check') {
+    return [{ quick_check: quickCheck ? quickCheck() : 'ok' }]
+  }
+  return undefined
+}
+
 function createFakeExpoDatabase(options?: {
   readonly journalMode?: string
   readonly synchronous?: number
+  readonly fullFsync?: number
+  readonly quickCheck?: () => string
   readonly ignoreWrite?: (sql: string) => boolean
   readonly throwOnRun?: (sql: string) => Error | undefined
   readonly omitExclusiveTransaction?: boolean
+  readonly onExclusiveTransactionCalled?: () => void
 }): FakeExpoDb {
   const rows = new Map<string, FakeExpoRow>()
   const pragmasExecuted: string[] = []
@@ -93,39 +121,35 @@ function createFakeExpoDatabase(options?: {
 
   const currentMap = (): Map<string, FakeExpoRow> => activeSnapshot ?? rows
 
-  let inExclusiveTxn = false
-  const assertNotOuterInTxn = (method: string): void => {
-    if (inExclusiveTxn) {
-      throw new Error(`Outer database.${method} called inside withExclusiveTransactionAsync!`)
-    }
-  }
-
-  const makeExecutor = (isTxnHandle: boolean): ExpoSqliteTransactionLike => ({
+  const makeExecutor = (): ExpoSqliteTransactionLike => ({
     async execAsync(sql: string): Promise<void> {
-      if (!isTxnHandle) {
-        assertNotOuterInTxn('execAsync')
-      }
       pragmasExecuted.push(sql)
+      const trimmed = sql.trim().toUpperCase()
+      if (trimmed === 'BEGIN IMMEDIATE') {
+        activeSnapshot = new Map(rows)
+        return
+      }
+      if (trimmed === 'COMMIT') {
+        if (activeSnapshot !== undefined) {
+          rows.clear()
+          for (const [k, v] of activeSnapshot.entries()) {
+            rows.set(k, v)
+          }
+          activeSnapshot = undefined
+        }
+        return
+      }
+      if (trimmed === 'ROLLBACK') {
+        activeSnapshot = undefined
+      }
     },
     async getAllAsync(
       sql: string,
       ...params: readonly ExpoSqlParam[]
     ): Promise<readonly unknown[]> {
-      if (!isTxnHandle) {
-        assertNotOuterInTxn('getAllAsync')
-      }
-      if (sql === 'PRAGMA journal_mode') {
-        return [{ journal_mode: options?.journalMode ?? 'wal' }]
-      }
-      if (sql === 'PRAGMA synchronous') {
-        return [{ synchronous: options?.synchronous ?? 2 }]
-      }
-      return queryFakeExpoRows(currentMap(), sql, params)
+      return readFakePragmaRows(sql, options) ?? queryFakeExpoRows(currentMap(), sql, params)
     },
     async runAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<unknown> {
-      if (!isTxnHandle) {
-        assertNotOuterInTxn('runAsync')
-      }
       const thrown = options?.throwOnRun?.(sql)
       if (thrown !== undefined) {
         throw thrown
@@ -138,23 +162,20 @@ function createFakeExpoDatabase(options?: {
     },
   })
 
-  const outerExec = makeExecutor(false)
-  const txnExec = makeExecutor(true)
+  const outerExec = makeExecutor()
 
   const db: ExpoSqliteDatabaseLike = {
     execAsync: (sql) => outerExec.execAsync(sql),
     getAllAsync: (sql, ...params) => outerExec.getAllAsync(sql, ...params),
     runAsync: (sql, ...params) => outerExec.runAsync(sql, ...params),
     async withTransactionAsync(run: () => Promise<void>): Promise<void> {
-      activeSnapshot = new Map(rows)
+      await outerExec.execAsync('BEGIN IMMEDIATE')
       try {
         await run()
-        rows.clear()
-        for (const [k, v] of activeSnapshot.entries()) {
-          rows.set(k, v)
-        }
-      } finally {
-        activeSnapshot = undefined
+        await outerExec.execAsync('COMMIT')
+      } catch (err) {
+        await outerExec.execAsync('ROLLBACK')
+        throw err
       }
     },
     ...(options?.omitExclusiveTransaction === true
@@ -163,18 +184,8 @@ function createFakeExpoDatabase(options?: {
           async withExclusiveTransactionAsync(
             run: (txn: ExpoSqliteTransactionLike) => Promise<void>,
           ): Promise<void> {
-            activeSnapshot = new Map(rows)
-            inExclusiveTxn = true
-            try {
-              await run(txnExec)
-              rows.clear()
-              for (const [k, v] of activeSnapshot.entries()) {
-                rows.set(k, v)
-              }
-            } finally {
-              inExclusiveTxn = false
-              activeSnapshot = undefined
-            }
+            options?.onExclusiveTransactionCalled?.()
+            await run(outerExec)
           },
         }),
   }
@@ -340,5 +351,43 @@ describe('expo-sqlite durability tier and PRAGMA enforcement', () => {
     expect(await kvA.cas('aba:expo', first.revision, 'stale', { nowMs: 100 })).toEqual({
       status: 'conflict',
     })
+  })
+
+  it('commits on a single serialized BEGIN IMMEDIATE connection (never withExclusiveTransactionAsync), verifies fullfsync, and runs PRAGMA quick_check after ambiguous I/O failure', async () => {
+    let exclusiveCalls = 0
+    let quickCheckVerdict = 'ok'
+    let failNextWrite = false
+    const fake = createFakeExpoDatabase({
+      fullFsync: 1,
+      quickCheck: () => quickCheckVerdict,
+      throwOnRun: () => (failNextWrite ? new Error('SQLITE_IOERR') : undefined),
+      onExclusiveTransactionCalled: () => {
+        exclusiveCalls += 1
+      },
+    })
+    const kv = createExpoSqliteCasKv(fake.db, { enableFullFsync: true })
+
+    const res1 = await kv.cas('single-writer:1', null, 'v1')
+    expect(res1.status).toBe('committed')
+    expect(exclusiveCalls).toBe(0)
+    expect(fake.pragmasExecuted).toContain('BEGIN IMMEDIATE')
+    expect(fake.pragmasExecuted).toContain('COMMIT')
+    expect(fake.pragmasExecuted.some((sql) => sql.includes('PRAGMA fullfsync = ON'))).toBe(true)
+
+    failNextWrite = true
+    const failed = await kv.cas('single-writer:2', null, 'v2')
+    expect(failed.status).toBe('ambiguous')
+    expect(fake.pragmasExecuted).toContain('ROLLBACK')
+
+    failNextWrite = false
+    quickCheckVerdict = 'row 1 missing from index'
+    await expect(kv.get('single-writer:1')).rejects.toSatisfy(isCheckpointWriteError)
+
+    quickCheckVerdict = 'ok'
+    expect((await kv.get('single-writer:1'))?.value).toBe('v1')
+
+    const badFsync = createFakeExpoDatabase({ fullFsync: 0 })
+    const badFsyncKv = createExpoSqliteCasKv(badFsync.db, { enableFullFsync: true })
+    await expect(badFsyncKv.get('k')).rejects.toSatisfy(isCheckpointWriteError)
   })
 })

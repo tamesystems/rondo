@@ -179,6 +179,77 @@ public final class AisProxyClient {
     return executeProxyRequest(profile, caller, route.operationLabel(), route.url(), outgoing);
   }
 
+  /**
+   * Forwards a multipart/form-data orchestration file request ({@code /ais/invoke-files}) to the
+   * validated upstream AIS orchestration URL, preserving exact Content-Type boundary and auth
+   * headers while applying full byte-cap, timeout, 444, and 5xx OutcomeUnknown semantics.
+   */
+  public ProxyReply invokeResolvedMultipart(
+      ConnectionProfileConfig profile,
+      CallerAuth caller,
+      ResolvedOrchestrationRoute route,
+      String contentType,
+      byte[] bodyBytes) {
+    Objects.requireNonNull(route, "route is required");
+    if (contentType == null || !contentType.toLowerCase().startsWith("multipart/form-data")) {
+      throw new IllegalArgumentException(
+          "Multipart file invoke requires a multipart/form-data Content-Type header.");
+    }
+    byte[] payloadBytes = bodyBytes != null ? bodyBytes : new byte[0];
+    if (payloadBytes.length > profile.maxResponseBytes()) {
+      throw new IllegalArgumentException(
+          "Multipart upload exceeded profile maxResponseBytes (" + profile.maxResponseBytes() + ").");
+    }
+    HttpRequest.Builder builder =
+        HttpRequest.newBuilder(URI.create(route.url()))
+            .timeout(Duration.ofMillis(profile.timeoutMs()))
+            .header("Content-Type", contentType)
+            .header("Accept", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(payloadBytes));
+    attachHttpAuthHeader(profile, caller, builder);
+    ProxyReply reply;
+    try {
+      HttpResponse<InputStream> response =
+          httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+      byte[] bytes;
+      try (InputStream bodyStream = response.body()) {
+        bytes = readBoundedBytes(bodyStream, profile.maxResponseBytes());
+      }
+      String text = new String(bytes, StandardCharsets.UTF_8);
+      reply = new ProxyReply(response.statusCode(), text.isBlank() ? "{}" : text, response.statusCode() >= 500);
+    } catch (OutcomeUnknownException ex) {
+      throw ex;
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      throw new OutcomeUnknownException(
+          "Interrupted waiting for JD Edwards AIS file response for " + route.operationLabel() + ".", ex);
+    } catch (IOException ex) {
+      throw new OutcomeUnknownException(
+          "Could not confirm JD Edwards AIS file reply for "
+              + route.operationLabel()
+              + " ("
+              + ex.getMessage()
+              + ").",
+          ex);
+    }
+    if (reply.statusCode() == 444 || reply.statusCode() == 401) {
+      if (caller != null) {
+        sessionVault.invalidate(caller.sessionId(), profile.profileId());
+      }
+      throw new AisSessionExpiredException(
+          "JD Edwards AIS session expired (HTTP " + reply.statusCode() + ").", reply.statusCode());
+    }
+    if (reply.statusCode() >= 500) {
+      throw new OutcomeUnknownException(
+          "JD Edwards AIS returned HTTP "
+              + reply.statusCode()
+              + " for "
+              + route.operationLabel()
+              + "; verify in JD Edwards before retrying.");
+    }
+    return reply;
+  }
+
   /** Validates and resolves an orchestration invocation against profile allowlists. */
   public static ResolvedOrchestrationRoute resolveOrchestrationRoute(
       ConnectionProfileConfig profile, String orchestrationName) {

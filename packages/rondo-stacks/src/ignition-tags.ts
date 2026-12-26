@@ -72,22 +72,54 @@ export interface TagQualityFault {
 }
 
 const BAD_QUALITY_PATTERN = /^(?:bad(?:[_ ]|$)|error$|stale$)/
-const GOOD_QUALITY_PATTERN = /^good(?:[_ ]|$)/
+const EXACT_GOOD_LABELS: ReadonlySet<string> = new Set(['good', 'good_unspecified', 'good_data'])
+const UNSAFE_GOOD_NUMERIC_CODES: ReadonlySet<number> = new Set([2, 200, 201, 202, 216])
+const GOOD_PREFIX_PATTERN = /^good(?:[_ ]|$)/
 const UNCERTAIN_QUALITY_PATTERN = /^uncertain(?:[_ ]|$)/
 
-/** Normalizes Ignition / OPC-UA quality codes (e.g. `Good`, `Bad_Stale`, `Uncertain_LastUsable`). */
+/**
+ * Normalizes Ignition / OPC-UA quality codes (e.g. `192`, `Good`, `Bad_Stale`, `Uncertain_LastUsable`).
+ * Only exact OPC-UA Good (`192` or canonical `Good` / `Good_Unspecified` / `Good_Data`) maps to
+ * `'good'`. Unsafe Ignition "Good" subcodes (`Good_WritePending=2`, `Good_Provisional=200`,
+ * `Good_Initial=201`, `Good_Overload=202`, `Good_LocalOverride`, `Good_Clamped`) fail closed as
+ * `'uncertain'`.
+ */
 export function normalizeTagQuality(raw: unknown): TagQuality {
+  if (typeof raw === 'number') {
+    if (raw === 192) {
+      return 'good'
+    }
+    return UNSAFE_GOOD_NUMERIC_CODES.has(raw) ? 'uncertain' : 'unknown'
+  }
   if (typeof raw !== 'string') {
     return 'unknown'
   }
   const clean = raw.trim().toLowerCase()
-  if (GOOD_QUALITY_PATTERN.test(clean)) {
+  if (EXACT_GOOD_LABELS.has(clean)) {
     return 'good'
   }
-  if (UNCERTAIN_QUALITY_PATTERN.test(clean)) {
+  if (GOOD_PREFIX_PATTERN.test(clean) || UNCERTAIN_QUALITY_PATTERN.test(clean)) {
     return 'uncertain'
   }
   return BAD_QUALITY_PATTERN.test(clean) ? 'bad' : 'unknown'
+}
+
+/**
+ * Returns `true` when a tag reading has a `maxAgeMs` staleness bound and its `timestamp` is
+ * missing or older than `nowMs - maxAgeMs`.
+ */
+export function isTagReadingStale(
+  entry: TagValueEntry | undefined,
+  maxAgeMs: number | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (maxAgeMs === undefined || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) {
+    return false
+  }
+  if (entry?.timestamp === undefined || !Number.isFinite(entry.timestamp) || entry.timestamp <= 0) {
+    return true
+  }
+  return nowMs - entry.timestamp > maxAgeMs
 }
 
 /** Creates an in-memory reactive `StackTagBridge` for Studio HMI simulation and tests. */

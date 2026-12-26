@@ -84,13 +84,25 @@ function generatedDynamicImport(specifier: string): string {
 }
 
 function buildPackagedStorageTs(slug: string): string {
-  return `${generatedImport('type { StackLockManager, StackRuntimeEnv, StackStorage }', '@tamesystems/rondo-stacks/core')}
+  return `${generatedImport('{ createExpoSqliteJournalStore }', '@tamesystems/durable-effects/expo-sqlite')}
+${generatedImport('type { StackLockManager, StackRuntimeEnv, StackStorage }', '@tamesystems/rondo-stacks/core')}
 
 interface SqliteDb {
   execAsync(sql: string): Promise<void>
   getAllAsync(sql: string, ...params: readonly (string | number)[]): Promise<readonly unknown[]>
   runAsync(sql: string, ...params: readonly (string | number)[]): Promise<unknown>
   withTransactionAsync(run: () => Promise<void>): Promise<void>
+}
+
+async function runImmediate(db: SqliteDb, work: () => Promise<void>): Promise<void> {
+  await db.execAsync('BEGIN IMMEDIATE')
+  try {
+    await work()
+    await db.execAsync('COMMIT')
+  } catch (caught: unknown) {
+    await db.execAsync('ROLLBACK').catch(() => undefined)
+    throw caught
+  }
 }
 
 function createSqliteStorage(db: SqliteDb): StackStorage {
@@ -112,7 +124,7 @@ function createSqliteStorage(db: SqliteDb): StackStorage {
     },
     async setItem(key, value) {
       await ensureReady()
-      await db.withTransactionAsync(async () => {
+      await runImmediate(db, async () => {
         await db.runAsync(
           'INSERT INTO e1_stack_entries (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
           key,
@@ -122,7 +134,7 @@ function createSqliteStorage(db: SqliteDb): StackStorage {
     },
     async removeItem(key) {
       await ensureReady()
-      await db.withTransactionAsync(async () => {
+      await runImmediate(db, async () => {
         await db.runAsync('DELETE FROM e1_stack_entries WHERE key = ?', key)
       })
     },
@@ -157,20 +169,28 @@ function createLocks(): StackLockManager {
   }
 }
 
-export async function openStandaloneRuntimeEnv(): Promise<StackRuntimeEnv> {
+export async function openStandaloneRuntimeEnv(options?: {
+  readonly allowUnqualifiedWrites?: boolean | undefined
+}): Promise<StackRuntimeEnv> {
   const sqlite = await ${generatedDynamicImport('expo-sqlite')}
   const cryptoMod = await ${generatedDynamicImport('expo-crypto')}
   const db = await sqlite.openDatabaseAsync(${JSON.stringify(`${slug}.db`)})
   const storage = createSqliteStorage(db)
   const locks = createLocks()
+  const journalStore = createExpoSqliteJournalStore(db)
+  const allowWrites = options?.allowUnqualifiedWrites === true
   return {
     ownerId: cryptoMod.randomUUID(),
     storage: () => storage,
     locks: () => locks,
+    journalStore,
+    mutationDurability: allowWrites ? 'accept-best-effort' : 'strict',
+    durabilityPolicyMessage:
+      'Write blocked: device journal storage is not qualified for durable writes. Enable allowUnqualifiedWrites explicitly for this deployment or restore qualified storage.',
+    effectMode: allowWrites ? 'live' : 'read-only',
     now: () => Date.now(),
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
-    effectMode: 'live',
   }
 }
 `
@@ -279,6 +299,7 @@ export function buildAndroidProjectFiles(
           typecheck: 'tsc --noEmit',
         },
         dependencies: {
+          '@tamesystems/durable-effects': 'workspace:*',
           '@tamesystems/rondo-host': 'workspace:*',
           '@tamesystems/rondo-stacks': 'workspace:*',
           '@tamesystems/rondo-ui': 'workspace:*',

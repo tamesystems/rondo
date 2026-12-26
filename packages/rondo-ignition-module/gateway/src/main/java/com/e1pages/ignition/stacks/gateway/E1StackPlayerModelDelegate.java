@@ -5,6 +5,7 @@ import com.inductiveautomation.ignition.common.gson.JsonElement;
 import com.inductiveautomation.ignition.common.gson.JsonObject;
 import com.inductiveautomation.ignition.common.gson.JsonParser;
 import com.inductiveautomation.ignition.common.model.values.QualifiedValue;
+import com.inductiveautomation.ignition.common.model.values.QualityCode;
 import com.inductiveautomation.ignition.common.tags.model.TagPath;
 import com.inductiveautomation.ignition.common.tags.paths.parser.TagPathParser;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
@@ -21,31 +22,47 @@ import java.util.Optional;
 
 /**
  * Perspective {@link ComponentModelDelegate} for {@code e1.stacks.player}. Enforces {@link
- * TagAllowlistPolicy} before forwarding {@code writeTag} actions from the browser runtime to
- * Ignition's {@code GatewayTagManager}.
+ * TagAllowlistPolicy} (baked specs + Mode A catalog / Gateway allowlist), station-global lock
+ * fencing, durable {@code PENDING_PLC_ACK} outbox recording, and Perspective user/environment/role
+ * identity binding before forwarding {@code writeTag} actions to Ignition's TagManager.
  */
 public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
 
   private final GatewayContext gatewayContext;
   private final AisSessionVault sessionVault;
+  private final TagAllowlistPolicy gatewayTagPolicy;
+  private final CheckpointStore checkpointStore;
   private volatile String boundSessionId = "";
   private volatile String boundUserId = "";
+  private volatile String boundEnvironment = "";
+  private volatile String boundRole = "";
 
   public E1StackPlayerModelDelegate(
-      Component component, GatewayContext gatewayContext, AisSessionVault sessionVault) {
+      Component component,
+      GatewayContext gatewayContext,
+      AisSessionVault sessionVault,
+      TagAllowlistPolicy gatewayTagPolicy,
+      CheckpointStore checkpointStore) {
     super(component);
     this.gatewayContext = gatewayContext;
     this.sessionVault = sessionVault;
+    this.gatewayTagPolicy = gatewayTagPolicy;
+    this.checkpointStore = checkpointStore;
+  }
+
+  public E1StackPlayerModelDelegate(
+      Component component, GatewayContext gatewayContext, AisSessionVault sessionVault) {
+    this(component, gatewayContext, sessionVault, null, null);
   }
 
   public E1StackPlayerModelDelegate(Component component, GatewayContext gatewayContext) {
-    this(component, gatewayContext, null);
+    this(component, gatewayContext, null, null, null);
   }
 
   @Override
   protected void onStartup() {
     log.debugf("Starting E1StackPlayerModelDelegate for %s", component.getComponentAddressPath());
-    bindPerspectiveOidcToken();
+    bindPerspectiveSessionIdentity();
   }
 
   @Override
@@ -59,10 +76,7 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
     log.debugf("Shutting down E1StackPlayerModelDelegate for %s", component.getComponentAddressPath());
   }
 
-  private void bindPerspectiveOidcToken() {
-    if (sessionVault == null) {
-      return;
-    }
+  private void bindPerspectiveSessionIdentity() {
     try {
       Session session = component.getSession();
       if (session == null) {
@@ -72,39 +86,71 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
       this.boundSessionId = sessionId;
       WebAuthStatus authStatus = session.getWebAuthStatus();
       String userId = "";
+      String environment = "";
+      String role = "";
       String bearer = "";
       if (authStatus != null) {
         if (authStatus.getUser().isPresent()) {
           userId = authStatus.getUser().get().getUserName();
+          var roles = authStatus.getUser().get().getRoles();
+          if (roles != null && !roles.isEmpty()) {
+            role = roles.iterator().next();
+          }
         }
         JsonObject attrs = authStatus.getIdpAttributes();
         bearer = readFirstTokenField(attrs);
+        environment = readFirstStringField(attrs, "jde_environment", "environment", "env");
+        if (role.isEmpty()) {
+          role = readFirstStringField(attrs, "jde_role", "role");
+        }
       }
-      if (bearer.isEmpty()) {
+      if (bearer.isEmpty() || environment.isEmpty()) {
         Optional<QualifiedValue> authProp =
             session.getPropertyTreeOf(PropertyType.props).read("auth");
         if (authProp.isPresent() && authProp.get().getValue() != null) {
           JsonObject authObj = toJsonObject(authProp.get().getValue());
-          bearer = readFirstTokenField(authObj);
+          if (bearer.isEmpty()) {
+            bearer = readFirstTokenField(authObj);
+          }
+          if (environment.isEmpty()) {
+            environment = readFirstStringField(authObj, "jde_environment", "environment", "env");
+          }
+          if (role.isEmpty()) {
+            role = readFirstStringField(authObj, "jde_role", "role");
+          }
         }
       }
       this.boundUserId = userId != null ? userId.trim() : "";
-      if (!bearer.isEmpty()) {
+      this.boundEnvironment = environment != null ? environment.trim() : "";
+      this.boundRole = role != null ? role.trim() : "";
+      if (sessionVault != null && !bearer.isEmpty()) {
         sessionVault.putOidcBearer(sessionId, bearer);
         if (!this.boundUserId.isEmpty()) {
           sessionVault.putOidcBearer("user:" + this.boundUserId, bearer);
         }
       }
+      if (!this.boundUserId.isEmpty()
+          || !this.boundEnvironment.isEmpty()
+          || !this.boundRole.isEmpty()) {
+        JsonObject identity = new JsonObject();
+        identity.addProperty("userId", this.boundUserId);
+        if (!this.boundEnvironment.isEmpty()) {
+          identity.addProperty("environment", this.boundEnvironment);
+        }
+        if (!this.boundRole.isEmpty()) {
+          identity.addProperty("role", this.boundRole);
+        }
+        fireEvent("onSessionIdentity", identity);
+      }
     } catch (Exception ex) {
-      log.debugf("Could not inspect Perspective session OIDC attributes: %s", ex.getMessage());
+      log.debugf("Could not inspect Perspective session identity attributes: %s", ex.getMessage());
     }
   }
 
-  private static String readFirstTokenField(JsonObject obj) {
+  private static String readFirstStringField(JsonObject obj, String... keys) {
     if (obj == null) {
       return "";
     }
-    String[] keys = {"access_token", "accessToken", "id_token", "idToken", "token"};
     for (String key : keys) {
       if (obj.has(key) && obj.get(key).isJsonPrimitive()) {
         String val = obj.get(key).getAsString().trim();
@@ -112,6 +158,17 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
           return val;
         }
       }
+    }
+    return "";
+  }
+
+  private static String readFirstTokenField(JsonObject obj) {
+    if (obj == null) {
+      return "";
+    }
+    String found = readFirstStringField(obj, "access_token", "accessToken", "id_token", "idToken", "token");
+    if (!found.isEmpty()) {
+      return found;
     }
     if (obj.has("idpAttributes") && obj.get("idpAttributes").isJsonObject()) {
       return readFirstTokenField(obj.getAsJsonObject("idpAttributes"));
@@ -126,40 +183,45 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
       return;
     }
     JsonObject payload = msg.getEvent();
-    String tagKey =
-        payload != null && payload.has("tagKey") && !payload.get("tagKey").isJsonNull()
-            ? payload.get("tagKey").getAsString().trim()
-            : "";
+    String tagKey = readPayloadString(payload, "tagKey");
     Object value = extractJavaValue(payload != null ? payload.get("value") : null);
-    String requestId =
-        payload != null
-                && payload.has("requestId")
-                && !payload.get("requestId").isJsonNull()
-            ? payload.get("requestId").getAsString().trim()
-            : "";
+    String requestId = readPayloadString(payload, "requestId");
+    String claimedTagPath = readPayloadString(payload, "tagPath");
+    String scopeKey = readPayloadString(payload, "scopeKey");
+    String attemptId = readPayloadString(payload, "attemptId");
+    String ackSeqId = readPayloadString(payload, "ackSeqId");
+    String stationKey = readStationKey();
 
-    String claimedTagPath =
-        payload != null
-                && payload.has("tagPath")
-                && !payload.get("tagPath").isJsonNull()
-            ? payload.get("tagPath").getAsString().trim()
-            : "";
+    if (checkpointStore != null
+        && !stationKey.isEmpty()
+        && !boundSessionId.isEmpty()
+        && checkpointStore.isStationLockedByOther(stationKey, boundSessionId + "::")) {
+      rejectWrite(
+          tagKey,
+          requestId,
+          "Station '" + stationKey + "' is actively locked by another HMI session; PLC tag write blocked.");
+      return;
+    }
 
-    TagAllowlistPolicy policy = buildPolicyFromComponentProps();
+    TagAllowlistPolicy policy = buildEffectiveTagPolicy();
     Map<String, String> designerOutputs = readDesignerTagOutputs();
     TagAllowlistPolicy.Decision decision =
         policy.authorizeWrite(tagKey, designerOutputs, claimedTagPath);
     if (!decision.allowed()) {
       log.warnf("Blocked Perspective writeTag for '%s': %s", tagKey, decision.reason());
-      JsonObject error = new JsonObject();
-      error.addProperty("tagKey", tagKey);
-      error.addProperty("ok", false);
-      if (!requestId.isEmpty()) {
-        error.addProperty("requestId", requestId);
-      }
-      error.addProperty("reason", decision.reason());
-      fireEvent("onTagWriteRejected", error);
+      rejectWrite(tagKey, requestId, decision.reason());
       return;
+    }
+
+    boolean trackAck =
+        checkpointStore != null
+            && !stationKey.isEmpty()
+            && !scopeKey.isEmpty()
+            && !attemptId.isEmpty()
+            && !ackSeqId.isEmpty();
+    if (trackAck) {
+      checkpointStore.recordPendingPlcAck(
+          stationKey, scopeKey, attemptId, tagKey, decision.resolvedTagPath(), ackSeqId);
     }
 
     try {
@@ -175,37 +237,79 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
                 if (!requestId.isEmpty()) {
                   result.addProperty("requestId", requestId);
                 }
+                QualityCode code =
+                    codes != null && !codes.isEmpty() ? codes.get(0) : null;
                 boolean ok =
                     err == null
-                        && codes != null
-                        && !codes.isEmpty()
-                        && codes.get(0) != null
-                        && codes.get(0).isGood();
+                        && code != null
+                        && TagAllowlistPolicy.normalizeQuality(code.getCode())
+                            == TagAllowlistPolicy.NormalizedQuality.GOOD;
+                if (trackAck) {
+                  checkpointStore.settlePlcAck(
+                      stationKey,
+                      scopeKey,
+                      attemptId,
+                      tagKey,
+                      ok ? "ACK_CONFIRMED" : "ACK_FAILED");
+                }
                 result.addProperty("ok", ok);
                 if (err != null) {
                   result.addProperty("reason", err.getMessage());
-                } else if (!ok && codes != null && !codes.isEmpty() && codes.get(0) != null) {
-                  result.addProperty("reason", codes.get(0).getName());
+                } else if (!ok && code != null) {
+                  result.addProperty("reason", code.getName());
                 }
                 fireEvent("onTagWriteResult", result);
               });
     } catch (Exception ex) {
-      log.errorf("Failed parsing or writing Ignition tag path '%s'", decision.resolvedTagPath(), ex);
-      JsonObject error = new JsonObject();
-      error.addProperty("tagKey", tagKey);
-      error.addProperty("ok", false);
-      if (!requestId.isEmpty()) {
-        error.addProperty("requestId", requestId);
+      if (trackAck) {
+        checkpointStore.settlePlcAck(stationKey, scopeKey, attemptId, tagKey, "ACK_FAILED");
       }
-      error.addProperty("reason", ex.getMessage());
-      fireEvent("onTagWriteRejected", error);
+      log.errorf("Failed parsing or writing Ignition tag path '%s'", decision.resolvedTagPath(), ex);
+      rejectWrite(tagKey, requestId, ex.getMessage());
     }
   }
 
-  private TagAllowlistPolicy buildPolicyFromComponentProps() {
+  private void rejectWrite(String tagKey, String requestId, String reason) {
+    JsonObject error = new JsonObject();
+    error.addProperty("tagKey", tagKey);
+    error.addProperty("ok", false);
+    if (!requestId.isEmpty()) {
+      error.addProperty("requestId", requestId);
+    }
+    error.addProperty("reason", reason != null ? reason : "Tag write rejected.");
+    fireEvent("onTagWriteRejected", error);
+  }
+
+  private static String readPayloadString(JsonObject payload, String key) {
+    return payload != null && payload.has(key) && !payload.get(key).isJsonNull()
+        ? payload.get(key).getAsString().trim()
+        : "";
+  }
+
+  private String readStationKey() {
+    Optional<QualifiedValue> raw =
+        component.getPropertyTreeOf(PropertyType.props).read("stationKey");
+    if (raw.isPresent() && raw.get().getValue() != null) {
+      String value = String.valueOf(raw.get().getValue()).trim();
+      if (!value.isEmpty()) {
+        return value;
+      }
+    }
+    return "hmi-station";
+  }
+
+  private TagAllowlistPolicy buildEffectiveTagPolicy() {
+    TagAllowlistPolicy bakedPolicy = buildPolicyFromSpecProp("bakedSpec");
+    if (gatewayTagPolicy != null) {
+      return gatewayTagPolicy.mergedWith(bakedPolicy);
+    }
+    return bakedPolicy;
+  }
+
+  private TagAllowlistPolicy buildPolicyFromSpecProp(String propName) {
     Map<String, TagAllowlistPolicy.DeclaredTag> declared = new LinkedHashMap<>();
     Optional<QualifiedValue> rawSpec =
-        component.getPropertyTreeOf(PropertyType.props).read("bakedSpec");
+        component.getPropertyTreeOf(PropertyType.props).read(propName);
     if (rawSpec.isEmpty() || rawSpec.get().getValue() == null) {
       return new TagAllowlistPolicy(declared);
     }
@@ -235,9 +339,18 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
           !tagSpec.has("requireGoodQuality")
               || tagSpec.get("requireGoodQuality").isJsonNull()
               || tagSpec.get("requireGoodQuality").getAsBoolean();
+      long maxAgeMs =
+          tagSpec.has("maxAgeMs") && tagSpec.get("maxAgeMs").isJsonPrimitive()
+              ? tagSpec.get("maxAgeMs").getAsLong()
+              : 0L;
+      boolean heartbeat =
+          tagSpec.has("heartbeat")
+              && tagSpec.get("heartbeat").isJsonPrimitive()
+              && tagSpec.get("heartbeat").getAsBoolean();
       declared.put(
           entry.getKey(),
-          new TagAllowlistPolicy.DeclaredTag(entry.getKey(), defaultPath, mode, requireGood));
+          new TagAllowlistPolicy.DeclaredTag(
+              entry.getKey(), defaultPath, mode, requireGood, maxAgeMs, heartbeat));
     }
     return new TagAllowlistPolicy(declared);
   }

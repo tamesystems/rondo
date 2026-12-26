@@ -157,6 +157,18 @@ async function runSessionPrintZpl(
   const { copies, endpoint, zpl, copyWord } = request
   const printer = host.env.labelPrinter
   if (printer === undefined) {
+    if (mode === 'live' || mode === 'read-only') {
+      host.setNotice({
+        status: 'failure',
+        headline: `Could not print "${action.label}"`,
+        guidance:
+          mode === 'read-only'
+            ? 'Label printing is disabled in Read-only mode; no label was sent to the printer.'
+            : 'No label printer is configured for live printing. Connect a Bluetooth or TCP 9100 Zebra printer before printing.',
+      })
+      host.notify()
+      return false
+    }
     host.setStateRecord({ ...host.getState(), __lastRenderedZpl: zpl })
     host.setNotice({
       status: 'success',

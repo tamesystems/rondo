@@ -15,8 +15,9 @@ export interface E1HardwarePluginOptions {
   readonly honeywellIntentAction?: string | undefined
 }
 
-export const DEFAULT_ZEBRA_ACTION = 'com.symbol.datawedge.api.RESULT_ACTION'
+export const DEFAULT_ZEBRA_ACTION = 'com.tamesystems.floor.action.SCAN'
 export const DEFAULT_HONEYWELL_ACTION = 'com.honeywell.decode.intent.action.SCAN'
+const DATAWEDGE_API_RESULT_ACTION = 'com.symbol.datawedge.api.RESULT_ACTION'
 
 /** Generates Android Enterprise Managed Configurations schema (`res/xml/e1_app_restrictions.xml`). */
 export function buildAndroidAppRestrictionsXml(): string {
@@ -98,6 +99,10 @@ export function buildAndroidAppRestrictionsXml(): string {
 const DATAWEDGE_PROVISIONING_KT = `  /** Auto-provisions a Zebra DataWedge profile bound to this app using Intent output. */
   @ReactMethod
   fun provisionDataWedgeProfile(profileName: String, intentAction: String, promise: Promise) {
+    if (intentAction == "com.symbol.datawedge.api.RESULT_ACTION") {
+      promise.resolve(false)
+      return
+    }
     if (intentAction != ZEBRA_ACTION && intentAction != HONEYWELL_ACTION) {
       promise.resolve(false)
       return
@@ -193,6 +198,47 @@ const DATAWEDGE_PROVISIONING_KT = `  /** Auto-provisions a Zebra DataWedge profi
     }
   }`
 
+const HONEYWELL_SCANNER_KT = `  /** Claims the Honeywell internal imager and binds Scan-to-Intent delivery to HONEYWELL_ACTION. */
+  @ReactMethod
+  fun claimHoneywellScanner(profileName: String, promise: Promise) {
+    try {
+      val props = Bundle().apply {
+        putBoolean("DPR_DATA_INTENT", true)
+        putString("DPR_DATA_INTENT_ACTION", HONEYWELL_ACTION)
+        putString("DPR_DATA_INTENT_PACKAGE_NAME", reactCtx.packageName)
+        putBoolean("DEC_CODE128_ENABLED", true)
+      }
+      val claim = Intent("com.honeywell.aidc.action.ACTION_CLAIM_SCANNER").apply {
+        setPackage("com.intermec.datacollectionservice")
+        putExtra("com.honeywell.aidc.extra.EXTRA_SCANNER", "dcs.scanner.imager")
+        putExtra("com.honeywell.aidc.extra.EXTRA_PROFILE", profileName.ifBlank { "DEFAULT" })
+        putExtra("com.honeywell.aidc.extra.EXTRA_PROPERTIES", props)
+      }
+      reactCtx.sendBroadcast(claim)
+      promise.resolve(true)
+    } catch (err: Exception) {
+      promise.reject("HONEYWELL_CLAIM_ERROR", err.message, err)
+    }
+  }
+
+  /** Releases any previously claimed Honeywell imager session. */
+  @ReactMethod
+  fun releaseHoneywellScanner(promise: Promise) {
+    releaseHoneywellScannerInternal()
+    promise.resolve(true)
+  }
+
+  private fun releaseHoneywellScannerInternal() {
+    try {
+      val release = Intent("com.honeywell.aidc.action.ACTION_RELEASE_SCANNER").apply {
+        setPackage("com.intermec.datacollectionservice")
+      }
+      reactCtx.sendBroadcast(release)
+    } catch (_: Exception) {
+      // Non-Honeywell device or service unavailable.
+    }
+  }`
+
 /** Generates `E1HardwareScannerModule.kt` for Zebra DataWedge & Honeywell Scan-to-Intent. */
 export function buildHardwareScannerModuleKt(
   androidPackage: string,
@@ -236,8 +282,11 @@ class E1HardwareScannerModule(
 
   override fun invalidate() {
     super.invalidate()
+    releaseHoneywellScannerInternal()
     unregisterScannerReceiver()
   }
+
+${HONEYWELL_SCANNER_KT}
 
   private fun registerScannerReceiver() {
     if (receiver != null) return
@@ -250,6 +299,12 @@ class E1HardwareScannerModule(
       override fun onReceive(context: Context?, intent: Intent?) {
         if (intent == null) return
         val action = intent.action ?: return
+        // Never misinterpret DataWedge API command receipts as barcode scan data.
+        if (action == "com.symbol.datawedge.api.RESULT_ACTION" ||
+            intent.hasExtra("COMMAND_IDENTIFIER") ||
+            intent.hasExtra("RESULT_LIST")) {
+          return
+        }
         val barcode = extractBarcode(intent) ?: return
         val symbology = extractSymbology(intent)
         val map = Arguments.createMap().apply {
@@ -288,7 +343,6 @@ class E1HardwareScannerModule(
       "com.symbol.datawedge.data_string",
       "com.motorolasolutions.emdk.datawedge.data_string",
       "data",
-      "com.honeywell.decode.intent.action.EDIT_DATA",
       "barcode",
     )
     for (key in keys) {
@@ -371,88 +425,70 @@ class E1ManagedConfigModule(
 `
 }
 
-/** Generates `E1LabelPrinterModule.kt` supporting raw TCP (:9100) and Bluetooth SPP ZPL label printing. */
-export function buildLabelPrinterModuleKt(androidPackage: string): string {
-  return `package ${androidPackage}.hardware
-
-import android.bluetooth.BluetoothManager
-import android.content.Context
-import com.facebook.react.bridge.Arguments
-import com.facebook.react.bridge.Promise
-import com.facebook.react.bridge.ReactApplicationContext
-import com.facebook.react.bridge.ReactContextBaseJavaModule
-import com.facebook.react.bridge.ReactMethod
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.net.SocketTimeoutException
-import java.nio.charset.StandardCharsets
-import java.util.UUID
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledThreadPoolExecutor
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-
-/**
- * Native Android ZPL thermal label printer bridge (Zebra ZQ/ZT & Honeywell printers)
- * supporting raw TCP port 9100 sockets and Bluetooth Classic SPP (00001101-...).
- */
-class E1LabelPrinterModule(
-  private val reactCtx: ReactApplicationContext,
-) : ReactContextBaseJavaModule(reactCtx) {
-
-  private val executor = Executors.newSingleThreadExecutor()
-  private val watchdog = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
-
-  override fun getName(): String = "E1LabelPrinter"
-
-  override fun invalidate() {
-    super.invalidate()
-    executor.shutdownNow()
-    // Keep already scheduled socket deadlines live during teardown.
-    watchdog.shutdown()
+const ZEBRA_PRINTER_STATUS_KT = `  private fun hasBluetoothConnectGrant(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      return true
+    }
+    return ContextCompat.checkSelfPermission(
+      reactCtx,
+      Manifest.permission.BLUETOOTH_CONNECT,
+    ) == PackageManager.PERMISSION_GRANTED
   }
 
-  @ReactMethod
-  fun sendZplTcp(host: String, port: Int, zpl: String, timeoutMs: Int, promise: Promise) {
-    val cleanHost = host.trim()
-    if (cleanHost.isEmpty() || port !in 1..65535) {
-      promise.reject("ZPL_TCP_INVALID", "Enter a valid printer IP/hostname and TCP port.")
-      return
-    }
-    executor.execute {
-      try {
-        Socket().use { socket ->
-          val timeout = timeoutMs.coerceIn(1, 120000)
-          socket.connect(InetSocketAddress(cleanHost, port), timeout)
-          val finished = AtomicBoolean(false)
-          val alarm = watchdog.schedule({
-            if (finished.compareAndSet(false, true)) socket.close()
-          }, timeout.toLong(), TimeUnit.MILLISECONDS)
-          try {
-            val out = socket.getOutputStream()
-            out.write(zpl.toByteArray(StandardCharsets.UTF_8))
-            out.flush()
-            if (!finished.compareAndSet(false, true)) throw SocketTimeoutException("Printer write timed out.")
-          } finally {
-            alarm.cancel(false)
-          }
+  private fun queryZebraHostStatus(input: InputStream, output: OutputStream): Boolean {
+    return try {
+      output.write("~HS\\r\\n".toByteArray(StandardCharsets.US_ASCII))
+      output.flush()
+      val buf = ByteArray(512)
+      val sb = StringBuilder()
+      val deadline = System.currentTimeMillis() + 1500L
+      while (System.currentTimeMillis() < deadline && sb.length < 512) {
+        val n = try {
+          input.read(buf)
+        } catch (_: SocketTimeoutException) {
+          break
         }
-        // Raw TCP :9100 flush is transport handoff only; no printer acknowledgement was read.
-        promise.resolve(Arguments.createMap().apply {
-          putBoolean("sent", true)
-          putBoolean("acknowledged", false)
-        })
-      } catch (err: Exception) {
-        promise.reject("ZPL_TCP_ERROR", err.message ?: "TCP label print failed.", err)
+        if (n <= 0) break
+        sb.append(String(buf, 0, n, StandardCharsets.US_ASCII))
+        if (sb.count { it == '\\u0003' } >= 2) break
       }
+      isZebraHostStatusReady(sb.toString())
+    } catch (_: Exception) {
+      false
     }
   }
 
+  private fun isZebraHostStatusReady(raw: String): Boolean {
+    val frames = Regex("\\\\u0002([^\\\\u0003]+)\\\\u0003")
+      .findAll(raw)
+      .map { it.groupValues[1].split(",").map(String::trim) }
+      .toList()
+    if (frames.size < 2) return false
+    val line1 = frames[0]
+    val line2 = frames[1]
+    if (line1.size < 6 || line2.size < 4) return false
+    val paperOut = line1[1] == "1"
+    val paused = line1[2] == "1"
+    val bufferFull = line1[5] == "1"
+    val headUp = line2[2] == "1"
+    val ribbonOut = line2[3] == "1"
+    return !paperOut && !paused && !bufferFull && !headUp && !ribbonOut
+  }
+
   @ReactMethod
+  fun hasBluetoothPermission(promise: Promise) {
+    promise.resolve(hasBluetoothConnectGrant())
+  }`
+
+const BLUETOOTH_PRINTER_METHODS_KT = `  @ReactMethod
   fun sendZplBluetooth(macAddress: String, zpl: String, promise: Promise) {
     val cleanMac = macAddress.trim().uppercase()
     if (cleanMac.isEmpty()) {
       promise.reject("ZPL_BT_INVALID", "Select a paired Bluetooth printer before printing.")
+      return
+    }
+    if (!hasBluetoothConnectGrant()) {
+      promise.reject("ZPL_BT_PERMISSION", "Bluetooth Connect permission is required on Android 12+ to print labels.")
       return
     }
     executor.execute {
@@ -463,18 +499,18 @@ class E1LabelPrinterModule(
         val device = adapter.getRemoteDevice(cleanMac)
         @Suppress("MissingPermission")
         val socket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+        var acknowledged = false
         socket.use { rfcomm ->
           @Suppress("MissingPermission")
           rfcomm.connect()
-          rfcomm.outputStream.use { out ->
-            out.write(zpl.toByteArray(StandardCharsets.UTF_8))
-            out.flush()
-          }
+          val out = rfcomm.outputStream
+          out.write(zpl.toByteArray(StandardCharsets.UTF_8))
+          out.flush()
+          acknowledged = queryZebraHostStatus(rfcomm.inputStream, out)
         }
-        // Bluetooth SPP flush is transport handoff only; no printer acknowledgement was read.
         promise.resolve(Arguments.createMap().apply {
           putBoolean("sent", true)
-          putBoolean("acknowledged", false)
+          putBoolean("acknowledged", acknowledged)
         })
       } catch (err: SecurityException) {
         promise.reject("ZPL_BT_PERMISSION", "Bluetooth permission is required to print labels.", err)
@@ -486,6 +522,10 @@ class E1LabelPrinterModule(
 
   @ReactMethod
   fun listPairedBluetoothPrinters(promise: Promise) {
+    if (!hasBluetoothConnectGrant()) {
+      promise.reject("ZPL_BT_PERMISSION", "Bluetooth Connect permission is required on Android 12+ to list paired printers.")
+      return
+    }
     try {
       val manager = reactCtx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
       val adapter = manager?.adapter
@@ -507,7 +547,97 @@ class E1LabelPrinterModule(
     } catch (err: Exception) {
       promise.reject("ZPL_BT_LIST_ERROR", err.message ?: "Unable to query paired Bluetooth printers.", err)
     }
+  }`
+
+/** Generates `E1LabelPrinterModule.kt` supporting raw TCP (:9100) and Bluetooth SPP ZPL label printing with Zebra Link-OS ~HS status acknowledgement. */
+export function buildLabelPrinterModuleKt(androidPackage: string): string {
+  return `package ${androidPackage}.hardware
+
+import android.Manifest
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Native Android ZPL thermal label printer bridge (Zebra ZQ/ZT & Honeywell printers)
+ * supporting raw TCP port 9100 sockets and Bluetooth Classic SPP (00001101-...),
+ * with Android 12+ BLUETOOTH_CONNECT checks and Zebra Link-OS ~HS Host Status acknowledgement.
+ */
+class E1LabelPrinterModule(
+  private val reactCtx: ReactApplicationContext,
+) : ReactContextBaseJavaModule(reactCtx) {
+
+  private val executor = Executors.newSingleThreadExecutor()
+  private val watchdog = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
+
+  override fun getName(): String = "E1LabelPrinter"
+
+  override fun invalidate() {
+    super.invalidate()
+    executor.shutdownNow()
+    // Keep already scheduled socket deadlines live during teardown.
+    watchdog.shutdown()
   }
+
+${ZEBRA_PRINTER_STATUS_KT}
+
+  @ReactMethod
+  fun sendZplTcp(host: String, port: Int, zpl: String, timeoutMs: Int, promise: Promise) {
+    val cleanHost = host.trim()
+    if (cleanHost.isEmpty() || port !in 1..65535) {
+      promise.reject("ZPL_TCP_INVALID", "Enter a valid printer IP/hostname and TCP port.")
+      return
+    }
+    executor.execute {
+      try {
+        var acknowledged = false
+        Socket().use { socket ->
+          val timeout = timeoutMs.coerceIn(1, 120000)
+          socket.connect(InetSocketAddress(cleanHost, port), timeout)
+          socket.soTimeout = timeout.coerceAtMost(1500)
+          val finished = AtomicBoolean(false)
+          val alarm = watchdog.schedule({
+            if (finished.compareAndSet(false, true)) socket.close()
+          }, timeout.toLong(), TimeUnit.MILLISECONDS)
+          try {
+            val out = socket.getOutputStream()
+            out.write(zpl.toByteArray(StandardCharsets.UTF_8))
+            out.flush()
+            acknowledged = queryZebraHostStatus(socket.getInputStream(), out)
+            if (!finished.compareAndSet(false, true)) throw SocketTimeoutException("Printer write timed out.")
+          } finally {
+            alarm.cancel(false)
+          }
+        }
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("sent", true)
+          putBoolean("acknowledged", acknowledged)
+        })
+      } catch (err: Exception) {
+        promise.reject("ZPL_TCP_ERROR", err.message ?: "TCP label print failed.", err)
+      }
+    }
+  }
+
+${BLUETOOTH_PRINTER_METHODS_KT}
 
   companion object {
     private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
@@ -516,7 +646,93 @@ class E1LabelPrinterModule(
 `
 }
 
-/** Generates `E1HardwarePackage.kt` registering the scanner, MDM, and ZPL label printer native modules. */
+/** Generates `E1ConnectivityModule.kt` tracking Android LAN/Wi-Fi transport state without internet generate_204 checks. */
+export function buildConnectivityModuleKt(androidPackage: string): string {
+  return `package ${androidPackage}.hardware
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.modules.core.DeviceEventManagerModule
+
+/**
+ * Native Android ConnectivityManager bridge for air-gapped warehouse Wi-Fi / LANs.
+ * Checks active network transport (Wi-Fi / Cellular / Ethernet) without requiring
+ * NET_CAPABILITY_VALIDATED (which fails on LANs that block Google generate_204).
+ */
+class E1ConnectivityModule(
+  private val reactCtx: ReactApplicationContext,
+) : ReactContextBaseJavaModule(reactCtx) {
+
+  private var callback: ConnectivityManager.NetworkCallback? = null
+
+  override fun getName(): String = "E1Connectivity"
+
+  override fun initialize() {
+    super.initialize()
+    registerNetworkCallback()
+  }
+
+  override fun invalidate() {
+    super.invalidate()
+    val cm = reactCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    val active = callback
+    callback = null
+    if (cm != null && active != null) {
+      try {
+        cm.unregisterNetworkCallback(active)
+      } catch (_: Exception) {
+        // Already unregistered.
+      }
+    }
+  }
+
+  private fun hasLocalTransport(): Boolean {
+    val cm = reactCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+      ?: return false
+    val network = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(network) ?: return false
+    return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+      caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+      caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+  }
+
+  private fun emitState(connected: Boolean) {
+    val map = Arguments.createMap().apply { putBoolean("connected", connected) }
+    reactCtx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+      .emit("E1ConnectivityChanged", map)
+  }
+
+  private fun registerNetworkCallback() {
+    if (callback != null) return
+    val cm = reactCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+    val netCallback = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) = emitState(true)
+      override fun onLost(network: Network) = emitState(hasLocalTransport())
+    }
+    callback = netCallback
+    try {
+      cm.registerDefaultNetworkCallback(netCallback)
+    } catch (_: Exception) {
+      callback = null
+    }
+  }
+
+  @ReactMethod
+  fun isConnected(promise: Promise) {
+    promise.resolve(hasLocalTransport())
+  }
+}
+`
+}
+
+/** Generates `E1HardwarePackage.kt` registering the scanner, MDM, connectivity, and ZPL label printer native modules. */
 export function buildHardwarePackageKt(androidPackage: string): string {
   return `package ${androidPackage}.hardware
 
@@ -531,6 +747,7 @@ class E1HardwarePackage : ReactPackage {
       E1HardwareScannerModule(reactContext),
       E1ManagedConfigModule(reactContext),
       E1LabelPrinterModule(reactContext),
+      E1ConnectivityModule(reactContext),
     )
 
   override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
@@ -602,12 +819,32 @@ function injectHardwarePackageInMainApp(source: string, androidPackage: string):
   return updated
 }
 
+function ensureManifestPermission(
+  permissions: { $: Record<string, string | undefined> }[],
+  name: string,
+  extraAttrs?: Record<string, string>,
+): void {
+  if (permissions.some((entry) => entry.$['android:name'] === name)) {
+    return
+  }
+  permissions.push({
+    $: {
+      'android:name': name,
+      ...extraAttrs,
+    },
+  })
+}
+
 /**
  * Expo Config Plugin wiring native Android Zebra DataWedge / Honeywell Scan-to-Intent
- * BroadcastReceiver, DataWedge profile auto-provisioning, and Android Enterprise MDM AppConfig.
+ * BroadcastReceiver, DataWedge profile auto-provisioning, Android 12+ Bluetooth permissions,
+ * local ConnectivityManager bridge, and Android Enterprise MDM AppConfig.
  */
 export const withE1HardwareAndMdm: ConfigPlugin<E1HardwarePluginOptions> = (config, options) => {
-  const zebraAction = options.zebraIntentAction ?? DEFAULT_ZEBRA_ACTION
+  const zebraAction =
+    options.zebraIntentAction && options.zebraIntentAction !== DATAWEDGE_API_RESULT_ACTION
+      ? options.zebraIntentAction
+      : DEFAULT_ZEBRA_ACTION
   const honeywellAction = options.honeywellIntentAction ?? DEFAULT_HONEYWELL_ACTION
   const pkgPath = options.androidPackage.replaceAll('.', '/')
 
@@ -627,6 +864,23 @@ export const withE1HardwareAndMdm: ConfigPlugin<E1HardwarePluginOptions> = (conf
       })
       app['meta-data'] = meta
     }
+    const permissions = (result.modResults.manifest['uses-permission'] ?? []) as {
+      $: Record<string, string | undefined>
+    }[]
+    ensureManifestPermission(permissions, 'android.permission.ACCESS_NETWORK_STATE')
+    ensureManifestPermission(permissions, 'android.permission.BLUETOOTH', {
+      'android:maxSdkVersion': '30',
+    })
+    ensureManifestPermission(permissions, 'android.permission.BLUETOOTH_ADMIN', {
+      'android:maxSdkVersion': '30',
+    })
+    ensureManifestPermission(permissions, 'android.permission.BLUETOOTH_CONNECT')
+    ensureManifestPermission(permissions, 'android.permission.BLUETOOTH_SCAN', {
+      'android:usesPermissionFlags': 'neverForLocation',
+    })
+    result.modResults.manifest['uses-permission'] = permissions as NonNullable<
+      (typeof result.modResults.manifest)['uses-permission']
+    >
     return result
   })
 
@@ -675,6 +929,11 @@ export const withE1HardwareAndMdm: ConfigPlugin<E1HardwarePluginOptions> = (conf
       await writeFile(
         join(ktDir, 'E1LabelPrinterModule.kt'),
         buildLabelPrinterModuleKt(options.androidPackage),
+        'utf8',
+      )
+      await writeFile(
+        join(ktDir, 'E1ConnectivityModule.kt'),
+        buildConnectivityModuleKt(options.androidPackage),
         'utf8',
       )
       await writeFile(

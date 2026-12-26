@@ -118,6 +118,75 @@ export const DEFAULT_TEST_LABEL_ZPL: string = [
   '^XZ',
 ].join('\n')
 
+/**
+ * Parsed Zebra Link-OS Host Status (`~HS`) acknowledgement verdict.
+ * @alpha
+ */
+export interface ZebraHostStatusVerdict {
+  readonly acknowledged: boolean
+  readonly fault?: string | undefined
+}
+
+const STX_CHAR = String.fromCharCode(2)
+const ETX_CHAR = String.fromCharCode(3)
+
+function extractZebraHsFrames(raw: string): string[][] {
+  const frames: string[][] = []
+  let cursor = 0
+  while (cursor < raw.length) {
+    const start = raw.indexOf(STX_CHAR, cursor)
+    if (start < 0) {
+      break
+    }
+    const end = raw.indexOf(ETX_CHAR, start + 1)
+    if (end < 0) {
+      break
+    }
+    const body = raw.slice(start + 1, end).trim()
+    if (body !== '') {
+      frames.push(body.split(',').map((part) => part.trim()))
+    }
+    cursor = end + 1
+  }
+  return frames
+}
+
+function collectZebraHsFaults(line1: readonly string[], line2: readonly string[]): string[] {
+  const checks: readonly (readonly [boolean, string])[] = [
+    [line1[1] === '1', 'paper out'],
+    [line1[2] === '1', 'paused'],
+    [line1[5] === '1', 'receive buffer full'],
+    [line2[2] === '1', 'printhead open'],
+    [line2[3] === '1', 'ribbon out'],
+  ]
+  return checks.filter(([failed]) => failed).map(([, label]) => label)
+}
+
+/**
+ * Parses a Zebra Link-OS `~HS` Host Status Return (3 STX/ETX-delimited CSV frames) to determine
+ * whether the printer positively acknowledged readiness without paper-out, pause, head-up,
+ * ribbon-out, or buffer-full faults. Returns `acknowledged: false` on incomplete or faulted frames.
+ * @alpha
+ */
+export function parseZebraHostStatusReply(raw: string): ZebraHostStatusVerdict {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return { acknowledged: false, fault: 'No Zebra host status (~HS) reply received.' }
+  }
+  const frames = extractZebraHsFrames(raw)
+  if (frames.length < 2) {
+    return { acknowledged: false, fault: 'Incomplete Zebra host status (~HS) reply.' }
+  }
+  const line1 = frames[0] ?? []
+  const line2 = frames[1] ?? []
+  if (line1.length < 6 || line2.length < 4) {
+    return { acknowledged: false, fault: 'Malformed Zebra host status (~HS) fields.' }
+  }
+  const faults = collectZebraHsFaults(line1, line2)
+  return faults.length > 0
+    ? { acknowledged: false, fault: `Zebra printer reported fault: ${faults.join(', ')}.` }
+    : { acknowledged: true }
+}
+
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
 const BT_MAC_RE = /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/
 

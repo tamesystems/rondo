@@ -124,6 +124,13 @@ describe('isomorphic browser zip writer & Classic Page stack baker', () => {
     expect(files['index.ts']).toContain('./src/App.tsx')
     expect(files['src/App.tsx']).toContain('export function StandaloneAndroidApp')
     expect(files['src/storage.ts']).toContain('const tails = new Map<string, Promise<unknown>>()')
+    expect(files['package.json']).toContain('@tamesystems/durable-effects')
+    expect(files['src/storage.ts']).toContain('createExpoSqliteJournalStore')
+    expect(files['src/storage.ts']).toContain('BEGIN IMMEDIATE')
+    expect(files['src/storage.ts']).toContain("effectMode: allowWrites ? 'live' : 'read-only'")
+    expect(files['src/storage.ts']).toContain(
+      "mutationDurability: allowWrites ? 'accept-best-effort' : 'strict'",
+    )
     expect(files['src/spec.ts']).toContain('STACK_SPEC')
     expect(files['tsconfig.json']).toBeDefined()
     expect(files['metro.config.cjs']).toBeDefined()

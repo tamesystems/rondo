@@ -95,7 +95,7 @@ describe('@tamesystems/floor-native scanner, RFID, and scale adapters', () => {
 
     expect(
       extractHardwareIntentBarcode('honeywell-intent', {
-        'com.honeywell.decode.intent.action.EDIT_DATA': 'LOT-9981',
+        data: 'LOT-9981',
         codeId: 'j',
       }),
     ).toEqual({
@@ -103,6 +103,11 @@ describe('@tamesystems/floor-native scanner, RFID, and scale adapters', () => {
       source: 'honeywell-intent',
       symbology: 'j',
     })
+    expect(
+      extractHardwareIntentBarcode('honeywell-intent', {
+        'com.honeywell.decode.intent.action.EDIT_DATA': 'LOT-9981',
+      }),
+    ).toBeUndefined()
 
     expect(extractHardwareIntentBarcode('zebra-datawedge', '  PLAIN-SCAN  ')).toEqual({
       barcode: 'PLAIN-SCAN',

@@ -11,9 +11,13 @@ import {
   type WatchlistAlertEvent,
 } from '@tamesystems/rondo-host'
 import {
+  compileMediaObjectUploadIntent,
   createFleetTelemetryCollector,
+  createPreparedDispatchUnit,
   createStackHostController,
   createWatchlistAlertMonitor,
+  dispatchPreparedMutation,
+  executeIntent,
   isStackEntitled,
   type GeoPoint,
   type HostOperatingContext,
@@ -76,6 +80,10 @@ import {
 import { createExpoPhotoCaptureDriver } from './hardware/camera-driver.ts'
 import { CameraScanModal, type CameraScanModalProps } from './hardware/CameraScanModal.tsx'
 import {
+  subscribeNativeConnectivity,
+  type NativeConnectivityModule,
+} from './hardware/connectivity.ts'
+import {
   authenticateExpoBiometric,
   captureExpoLocation,
   pickExpoSpreadsheet,
@@ -94,11 +102,17 @@ import {
 } from './hardware/printer-driver.ts'
 import { PrinterSetupModal } from './hardware/PrinterSetupModal.tsx'
 import {
+  claimHoneywellScanner,
   createScannerDriver,
   provisionZebraDataWedgeProfile,
+  releaseHoneywellScanner,
   type PhotoCaptureDriver,
   type ScannerDriver,
 } from './hardware/scanner-driver.ts'
+import {
+  createOfflinePhotoOutbox,
+  type OfflinePhotoOutbox,
+} from './storage/offline-photo-outbox.ts'
 import { openDefaultAndroidStackRuntimeEnv } from './storage/sqlite-runtime-env.ts'
 
 export interface AndroidPlayerAppProps {
@@ -113,6 +127,9 @@ export interface AndroidPlayerAppProps {
   readonly photoDriver?: PhotoCaptureDriver | undefined
   readonly labelPrinter?: LabelPrinterDriver | undefined
   readonly nativePrinterModule?: NativeLabelPrinterModule | undefined
+  readonly nativeConnectivityModule?: NativeConnectivityModule | undefined
+  readonly connectivityFetch?: typeof fetch | undefined
+  readonly photoOutbox?: OfflinePhotoOutbox | undefined
   readonly feedback?: OperatorFeedback | undefined
   readonly isOnline?: boolean | undefined
   readonly initialEnterpriseOne?: EnterpriseOne | undefined
@@ -735,7 +752,15 @@ function useAndroidScanner(
   useEffect(() => {
     if (preset === 'zebra-datawedge') {
       void provisionZebraDataWedgeProfile().catch(() => undefined)
+      return undefined
     }
+    if (preset === 'honeywell-intent') {
+      void claimHoneywellScanner().catch(() => undefined)
+      return () => {
+        void releaseHoneywellScanner().catch(() => undefined)
+      }
+    }
+    return undefined
   }, [preset])
   useEffect(() => {
     if (provided !== undefined) {
@@ -1331,32 +1356,25 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
   }
 }
 
-function useDeviceConnectivity(controlledOnline: boolean | undefined): boolean {
+function useDeviceConnectivity(options: {
+  readonly controlledOnline: boolean | undefined
+  readonly aisBaseUrl: string
+  readonly demoMode: boolean
+  readonly nativeModule: NativeConnectivityModule | undefined
+  readonly fetchFn: typeof fetch | undefined
+}): boolean {
+  const { controlledOnline, aisBaseUrl, demoMode, nativeModule, fetchFn } = options
   const [detectedOnline, setDetectedOnline] = useState(true)
   useEffect(() => {
     if (controlledOnline !== undefined) {
       return undefined
     }
-    const win = globalThis as {
-      readonly addEventListener?: (type: string, fn: () => void) => void
-      readonly removeEventListener?: (type: string, fn: () => void) => void
-      readonly navigator?: { readonly onLine?: boolean }
-    }
-    if (typeof win.navigator?.onLine === 'boolean') {
-      setDetectedOnline(win.navigator.onLine)
-    }
-    if (typeof win.addEventListener !== 'function') {
-      return undefined
-    }
-    const onOnline = () => setDetectedOnline(true)
-    const onOffline = () => setDetectedOnline(false)
-    win.addEventListener('online', onOnline)
-    win.addEventListener('offline', onOffline)
-    return () => {
-      win.removeEventListener?.('online', onOnline)
-      win.removeEventListener?.('offline', onOffline)
-    }
-  }, [controlledOnline])
+    return subscribeNativeConnectivity(setDetectedOnline, {
+      aisBaseUrl: demoMode ? undefined : aisBaseUrl,
+      nativeModule,
+      fetch: fetchFn,
+    })
+  }, [aisBaseUrl, controlledOnline, demoMode, fetchFn, nativeModule])
   return controlledOnline ?? detectedOnline
 }
 
@@ -1690,10 +1708,96 @@ function renderPlayerModalSheets(options: {
   )
 }
 
-/** Mode A Android Handheld Player for JD Edwards EnterpriseOne Stacks (Zebra & Honeywell). */
-export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
-  const ctrl = useAndroidPlayerController(props)
-  const isOnline = useDeviceConnectivity(props.isOnline)
+function mapPhotoUploadStatus(
+  outcome: 'confirmed' | 'rejected' | 'uncertain',
+): 'success' | 'failure' | 'unknown' {
+  if (outcome === 'confirmed') {
+    return 'success'
+  }
+  return outcome === 'rejected' ? 'failure' : 'unknown'
+}
+
+function useOfflinePhotoOutboxDrain(options: {
+  readonly providedOutbox: OfflinePhotoOutbox | undefined
+  readonly runtimeEnv: StackRuntimeEnv
+  readonly enterpriseOne: EnterpriseOne | undefined
+  readonly isOnline: boolean
+  readonly demoMode: boolean
+}): void {
+  const photoOutbox = useMemo(
+    () =>
+      options.providedOutbox ?? createOfflinePhotoOutbox({ storage: options.runtimeEnv.storage }),
+    [options.providedOutbox, options.runtimeEnv.storage],
+  )
+  useEffect(() => {
+    const client = options.enterpriseOne?.client
+    if (!options.isOnline || options.demoMode || client?.callAISService === undefined) {
+      return
+    }
+    const env = options.runtimeEnv
+    void photoOutbox
+      .drain({
+        isOnline: options.isOnline,
+        upload: async (entry, bytes) => {
+          const intent = compileMediaObjectUploadIntent({
+            moStructure: entry.moStructure,
+            moKey: entry.moKey,
+            fileName: entry.fileName,
+            mimeType: entry.mimeType,
+            bytes,
+          })
+          const unit = createPreparedDispatchUnit({
+            specId: 'android-photo-outbox',
+            bindingKey: `photo-outbox:${entry.id}`,
+            orchestration: `F00165:${entry.moStructure}`,
+            label: `Upload ${entry.fileName}`,
+            inputsSummary: `${entry.moStructure}(${entry.moKey.join('|')})`,
+            resolvedInputs: { id: entry.id, sha256: entry.sha256, fileName: entry.fileName },
+            mappedPayload: { moStructure: entry.moStructure, moKey: entry.moKey },
+            intent,
+            now: env.now(),
+          })
+          const dispatched = await dispatchPreparedMutation({
+            unit,
+            env,
+            send: async (attempt) => {
+              const executed = await executeIntent(attempt, {
+                client,
+                mediaUploadBytes: bytes,
+                expectedKind: 'moUpload',
+                effectMode: env.effectMode,
+              })
+              if (executed.kind !== 'moUpload') {
+                throw new Error('Unexpected write intent kind for offline photo upload.')
+              }
+              return executed.result
+            },
+            classify: (res) => ({
+              status: mapPhotoUploadStatus(res.outcome),
+              message: res.message ?? `Uploaded ${entry.fileName}`,
+            }),
+          })
+          return {
+            ok: dispatched.outcome === 'confirmed',
+            ...(dispatched.outcome !== 'confirmed' ? { error: dispatched.message } : {}),
+          }
+        },
+      })
+      .catch(() => undefined)
+  }, [options.demoMode, options.enterpriseOne, options.isOnline, options.runtimeEnv, photoOutbox])
+}
+
+function useAndroidRuntimeServices(
+  props: AndroidPlayerAppProps,
+  ctrl: ReturnType<typeof useAndroidPlayerController>,
+) {
+  const isOnline = useDeviceConnectivity({
+    controlledOnline: props.isOnline,
+    aisBaseUrl: ctrl.storedSession?.baseUrl ?? ctrl.config.aisBaseUrl,
+    demoMode: ctrl.demoMode,
+    nativeModule: props.nativeConnectivityModule,
+    fetchFn: props.connectivityFetch,
+  })
   const printer = useAndroidPrinterRuntime({
     providedRuntimeEnv: props.runtimeEnv,
     providedLabelPrinter: props.labelPrinter,
@@ -1702,6 +1806,20 @@ export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
     allowUnqualifiedWrites: ctrl.config.allowUnqualifiedWrites,
     demoMode: ctrl.demoMode,
   })
+  useOfflinePhotoOutboxDrain({
+    providedOutbox: props.photoOutbox,
+    runtimeEnv: printer.runtimeEnv,
+    enterpriseOne: ctrl.enterpriseOne,
+    isOnline,
+    demoMode: ctrl.demoMode,
+  })
+  return { isOnline, printer }
+}
+
+/** Mode A Android Handheld Player for JD Edwards EnterpriseOne Stacks (Zebra & Honeywell). */
+export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
+  const ctrl = useAndroidPlayerController(props)
+  const { isOnline, printer } = useAndroidRuntimeServices(props, ctrl)
   const [activityTick, setActivityTick] = useState(0)
   const [themeMode, setThemeMode] = useState<NativeThemeMode>('light')
   const recordOperatorActivity = useCallback(() => setActivityTick((n) => n + 1), [])

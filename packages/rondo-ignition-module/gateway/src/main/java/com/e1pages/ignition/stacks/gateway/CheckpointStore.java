@@ -55,6 +55,17 @@ public final class CheckpointStore implements Closeable {
       long admittedAtMs,
       long updatedAtMs) {}
 
+  public record PlcAckOutboxRecord(
+      String stationKey,
+      String scopeKey,
+      String attemptId,
+      String tagKey,
+      String tagPath,
+      String ackSeqId,
+      String status,
+      long createdAtMs,
+      long updatedAtMs) {}
+
   public enum MutationOutcome {
     OK,
     LOCK_LOST,
@@ -137,6 +148,21 @@ public final class CheckpointStore implements Closeable {
                 admitted_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 PRIMARY KEY (station_key, scope_key, attempt_id)
+              )
+              """);
+          stmt.execute(
+              """
+              CREATE TABLE IF NOT EXISTS e1_plc_acks (
+                station_key TEXT NOT NULL,
+                scope_key TEXT NOT NULL,
+                attempt_id TEXT NOT NULL,
+                tag_key TEXT NOT NULL,
+                tag_path TEXT NOT NULL,
+                ack_seq_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (station_key, scope_key, attempt_id, tag_key)
               )
               """);
           ensureColumn(stmt, "e1_checkpoints", "revision", "TEXT NOT NULL DEFAULT ''");
@@ -751,6 +777,165 @@ public final class CheckpointStore implements Closeable {
         return readActiveLockUnlocked(cleanStation, cleanLock, cleanOwner, cleanFence, now) != null;
       } catch (SQLException ex) {
         throw new IllegalStateException("Failed checking lock " + cleanLock, ex);
+      }
+    }
+  }
+
+  /**
+   * Returns {@code true} iff no OTHER owner holds an unexpired lock on {@code stationKey}
+   * (enforcing station-global mutual exclusion across tag writes and JDE mutations).
+   */
+  public boolean isStationLockedByOther(String stationKey, String allowedOwnerPrefix) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    String cleanPrefix = allowedOwnerPrefix != null ? allowedOwnerPrefix.trim() : "";
+    synchronized (dbMonitor) {
+      long now = clock.millis();
+      try (PreparedStatement ps =
+          connection.prepareStatement(
+              """
+              SELECT owner_id FROM e1_locks
+              WHERE station_key = ? AND expires_at_ms > ?
+              """)) {
+        ps.setString(1, cleanStation);
+        ps.setLong(2, now);
+        try (ResultSet rs = ps.executeQuery()) {
+          while (rs.next()) {
+            String owner = rs.getString(1);
+            if (cleanPrefix.isEmpty() || !owner.startsWith(cleanPrefix)) {
+              return true;
+            }
+          }
+          return false;
+        }
+      } catch (SQLException ex) {
+        throw new IllegalStateException("Failed checking station-global lock for " + cleanStation, ex);
+      }
+    }
+  }
+
+  /**
+   * Persists a durable {@code PENDING_PLC_ACK} outbox row after a JDE commit so PLC handshake
+   * {@code Ack_SeqId} writes can be replayed idempotently across HMI disconnects or restarts.
+   */
+  public PlcAckOutboxRecord recordPendingPlcAck(
+      String stationKey,
+      String scopeKey,
+      String attemptId,
+      String tagKey,
+      String tagPath,
+      String ackSeqId) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    String cleanScope = sanitizeKey(scopeKey, "scopeKey");
+    String cleanAttempt = sanitizeKey(attemptId, "attemptId");
+    String cleanTagKey = sanitizeKey(tagKey, "tagKey");
+    String cleanTagPath = sanitizeKey(tagPath, "tagPath");
+    String cleanSeq = sanitizeKey(ackSeqId, "ackSeqId");
+    synchronized (dbMonitor) {
+      return runImmediateTransaction(
+          "record pending PLC ack " + cleanTagKey,
+          () -> {
+            long now = clock.millis();
+            try (PreparedStatement ps =
+                connection.prepareStatement(
+                    """
+                    INSERT INTO e1_plc_acks (
+                      station_key, scope_key, attempt_id, tag_key, tag_path, ack_seq_id, status, created_at_ms, updated_at_ms
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 'PENDING_PLC_ACK', ?, ?)
+                    ON CONFLICT(station_key, scope_key, attempt_id, tag_key)
+                    DO UPDATE SET
+                      tag_path = excluded.tag_path,
+                      ack_seq_id = excluded.ack_seq_id,
+                      updated_at_ms = excluded.updated_at_ms
+                    """)) {
+              ps.setString(1, cleanStation);
+              ps.setString(2, cleanScope);
+              ps.setString(3, cleanAttempt);
+              ps.setString(4, cleanTagKey);
+              ps.setString(5, cleanTagPath);
+              ps.setString(6, cleanSeq);
+              ps.setLong(7, now);
+              ps.setLong(8, now);
+              ps.executeUpdate();
+            }
+            return new PlcAckOutboxRecord(
+                cleanStation,
+                cleanScope,
+                cleanAttempt,
+                cleanTagKey,
+                cleanTagPath,
+                cleanSeq,
+                "PENDING_PLC_ACK",
+                now,
+                now);
+          });
+    }
+  }
+
+  /** Transitions a {@code PENDING_PLC_ACK} row to {@code ACK_CONFIRMED} or {@code ACK_FAILED}. */
+  public boolean settlePlcAck(
+      String stationKey, String scopeKey, String attemptId, String tagKey, String status) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    String cleanScope = sanitizeKey(scopeKey, "scopeKey");
+    String cleanAttempt = sanitizeKey(attemptId, "attemptId");
+    String cleanTagKey = sanitizeKey(tagKey, "tagKey");
+    String cleanStatus = sanitizeKey(status, "status");
+    synchronized (dbMonitor) {
+      return runImmediateTransaction(
+          "settle PLC ack " + cleanTagKey,
+          () -> {
+            long now = clock.millis();
+            try (PreparedStatement ps =
+                connection.prepareStatement(
+                    """
+                    UPDATE e1_plc_acks
+                    SET status = ?, updated_at_ms = ?
+                    WHERE station_key = ? AND scope_key = ? AND attempt_id = ? AND tag_key = ?
+                    """)) {
+              ps.setString(1, cleanStatus);
+              ps.setLong(2, now);
+              ps.setString(3, cleanStation);
+              ps.setString(4, cleanScope);
+              ps.setString(5, cleanAttempt);
+              ps.setString(6, cleanTagKey);
+              return ps.executeUpdate() > 0;
+            }
+          });
+    }
+  }
+
+  /** Lists unconfirmed {@code PENDING_PLC_ACK} entries for {@code stationKey} in FIFO order. */
+  public List<PlcAckOutboxRecord> listPendingPlcAcks(String stationKey) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    synchronized (dbMonitor) {
+      try (PreparedStatement ps =
+          connection.prepareStatement(
+              """
+              SELECT station_key, scope_key, attempt_id, tag_key, tag_path, ack_seq_id, status, created_at_ms, updated_at_ms
+              FROM e1_plc_acks
+              WHERE station_key = ? AND status = 'PENDING_PLC_ACK'
+              ORDER BY created_at_ms ASC
+              """)) {
+        ps.setString(1, cleanStation);
+        List<PlcAckOutboxRecord> out = new ArrayList<>();
+        try (ResultSet rs = ps.executeQuery()) {
+          while (rs.next()) {
+            out.add(
+                new PlcAckOutboxRecord(
+                    rs.getString(1),
+                    rs.getString(2),
+                    rs.getString(3),
+                    rs.getString(4),
+                    rs.getString(5),
+                    rs.getString(6),
+                    rs.getString(7),
+                    rs.getLong(8),
+                    rs.getLong(9)));
+          }
+        }
+        return out;
+      } catch (SQLException ex) {
+        throw new IllegalStateException("Failed listing pending PLC acks for " + cleanStation, ex);
       }
     }
   }

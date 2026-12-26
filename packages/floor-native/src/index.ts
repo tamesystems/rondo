@@ -54,6 +54,7 @@ export {
   DEFAULT_ZPL_TCP_TIMEOUT_MS,
   formatPrinterSummary,
   listPairedBluetoothPrinters,
+  parseZebraHostStatusReply,
   resolveNativeLabelPrinterModule,
   validatePrinterSettings,
 } from './printer.ts'
@@ -66,6 +67,7 @@ export type {
   NativeLabelPrinterModule,
   NativeLabelPrinterSendResult,
   PairedBluetoothPrinter,
+  ZebraHostStatusVerdict,
 } from './printer.ts'
 
 export {

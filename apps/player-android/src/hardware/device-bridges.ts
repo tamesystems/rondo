@@ -84,7 +84,26 @@ export async function captureExpoLocation(
   }
 }
 
-/** Speaks a hands-free picking prompt via `expo-speech` (best-effort; never blocks workflows). */
+export interface VoiceReadbackAvailability {
+  readonly available: boolean
+  readonly reason?: string | undefined
+}
+
+/** Reports honestly whether optional `expo-speech` voice readback is available in this runtime. */
+export async function getVoiceReadbackAvailability(
+  overrideModule?: ExpoSpeechLike,
+): Promise<VoiceReadbackAvailability> {
+  const mod = overrideModule ?? (await tryImportOptionalModule<ExpoSpeechLike>('expo-speech'))
+  if (mod === undefined || typeof mod.speak !== 'function') {
+    return {
+      available: false,
+      reason: 'Optional expo-speech module is not installed in this handheld build.',
+    }
+  }
+  return { available: true }
+}
+
+/** Speaks a hands-free picking prompt via `expo-speech` (best-effort; returns `false` when uninstalled). */
 export async function speakExpoText(
   text: string,
   options?: {
