@@ -11,7 +11,12 @@ export function formatScaleWeightSummary(reading: ScaleWeightReading): string;
 export function isScaleWeightUnit(value: string): value is ScaleWeightUnit;
 
 // @public
-export function parseScaleWeightValue(raw: unknown): ScaleWeightReading | undefined;
+export interface ParseScaleWeightOptions {
+    readonly strict?: boolean | undefined;
+}
+
+// @public
+export function parseScaleWeightValue(raw: unknown, options?: ParseScaleWeightOptions): ScaleWeightReading | undefined;
 
 // @public
 export interface ScaleDriver {

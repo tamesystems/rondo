@@ -331,6 +331,14 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     expect(isTruncatedJdeReply({ truncated: true })).toBe(true)
     expect(isTruncatedJdeReply({ truncated: false })).toBe(false)
     expect(isTruncatedJdeReply({ nextPageLink: '   ' })).toBe(false)
+    expect(isTruncatedJdeReply({ summary: { records: 2 }, rowset: [{}] })).toBe(true)
+    expect(isTruncatedJdeReply({ summary: { records: 1 }, rowset: [{}] })).toBe(false)
+    expect(
+      isTruncatedJdeReply({ summary: { records: Number.POSITIVE_INFINITY }, rowset: [] }),
+    ).toBe(false)
+    expect(isTruncatedJdeReply({ summary: { records: '2' }, rowset: [] })).toBe(false)
+    expect(isTruncatedJdeReply({ summary: null, rowset: [] })).toBe(false)
+    expect(isTruncatedJdeReply({ summary: { records: 5 }, rowset: null })).toBe(false)
     const nestTrunc = (depth: number): Record<string, unknown> => {
       let node: Record<string, unknown> = { moreRecords: true }
       for (let i = 0; i < depth; i += 1) {

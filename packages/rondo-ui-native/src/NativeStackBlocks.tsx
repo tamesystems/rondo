@@ -37,6 +37,7 @@ import {
   resolveTableStatusViewModel,
   resolveTableView,
   resolveTabsBlockViewModel,
+  resolveUdcError,
   serializeTableFilterState,
   toRowRecords,
   uiStateKey,
@@ -541,7 +542,7 @@ function renderNativeFormField(
   const disabled =
     cb.busy || (field.disabled !== undefined && evaluatePredicate(field.disabled, ctx))
   const value = formatDisplayValue(readPath(ctx.state, field.stateKey))
-  const error = cb.fieldErrors[field.stateKey]
+  const error = cb.fieldErrors[field.stateKey] ?? resolveUdcError(field, ctx)
   return renderFieldByKind(field, value, ctx, disabled, error, cb)
 }
 
@@ -1104,23 +1105,75 @@ function renderAttachmentsBlock(
   )
 }
 
+function resolveNativeMetricCurrency(
+  item: { readonly currencyCode?: string | undefined; readonly currencyKey?: string | undefined },
+  ctx: EvalContext,
+): string | undefined {
+  if (item.currencyKey) {
+    const code = formatDisplayValue(readPath(ctx.state, item.currencyKey)).trim()
+    return code !== '' ? code : (item.currencyCode ?? '')
+  }
+  return item.currencyCode
+}
+
+type LiveMetricKeyTarget = {
+  readonly id: string
+  readonly watchlistId?: string | undefined
+  readonly widgetId?: string | undefined
+}
+
+function resolveNativeMetricLiveError(item: LiveMetricKeyTarget, ctx: EvalContext): string {
+  if (item.watchlistId) {
+    return formatDisplayValue(readPath(ctx.state, uiStateKey.watchlistError(item.id))).trim()
+  }
+  if (item.widgetId) {
+    return formatDisplayValue(readPath(ctx.state, uiStateKey.widgetError(item.id))).trim()
+  }
+  return ''
+}
+
+function resolveNativeMetricLiveOverride(item: LiveMetricKeyTarget, ctx: EvalContext): unknown {
+  if (item.watchlistId) {
+    return readPath(ctx.state, uiStateKey.watchlist(item.id))
+  }
+  if (item.widgetId) {
+    return readPath(ctx.state, uiStateKey.widget(item.id))
+  }
+  return undefined
+}
+
 function renderMetricsBlock(
   block: Extract<StackBlock, { kind: 'metrics' }>,
   ctx: EvalContext,
 ): ReactNode {
+  const localePrefs = resolveJdeLocalePreferences(ctx.user)
   return (
     <View key={block.id} style={styles.stackGap} testID={`block-${block.id}`}>
       {block.title ? <SectionHeader title={block.title} /> : null}
       {block.items.map((item) => {
-        const val = computeMetricDisplayValue(item, ctx, false)
+        const liveError = resolveNativeMetricLiveError(item, ctx)
+        if (liveError !== '') {
+          return (
+            <Notice
+              key={item.id}
+              message={liveError}
+              testID={`metric-error-${item.id}`}
+              title={item.label}
+              tone="danger"
+            />
+          )
+        }
+        const liveOverride = resolveNativeMetricLiveOverride(item, ctx)
+        const val =
+          liveOverride !== undefined ? liveOverride : computeMetricDisplayValue(item, ctx, false)
         return (
           <QuantityHero
             key={item.id}
             label={item.label}
             value={formatCellValue(val, item.format, {
               decimalShift: item.decimalShift,
-              currencyCode: item.currencyCode,
-              localePrefs: resolveJdeLocalePreferences(ctx.user),
+              currencyCode: resolveNativeMetricCurrency(item, ctx),
+              localePrefs,
             })}
           />
         )
@@ -1222,6 +1275,7 @@ function renderFactsBlock(
   block: Extract<StackBlock, { kind: 'facts' }>,
   ctx: EvalContext,
 ): ReactNode {
+  const localePrefs = resolveJdeLocalePreferences(ctx.user)
   return (
     <Surface key={block.id} testID={`block-${block.id}`}>
       {block.title ? <NativeText variant="heading">{block.title}</NativeText> : null}
@@ -1230,8 +1284,8 @@ function renderFactsBlock(
           label: item.label,
           value: formatCellValue(evaluateExpr(item.value, ctx), item.format, {
             decimalShift: item.decimalShift,
-            currencyCode: item.currencyCode,
-            localePrefs: resolveJdeLocalePreferences(ctx.user),
+            currencyCode: resolveNativeMetricCurrency(item, ctx),
+            localePrefs,
           }),
         }))}
       />
@@ -1262,11 +1316,21 @@ function NativeBarChartSurface({
     : ''
   const localePrefs = resolveJdeLocalePreferences(ctx.user)
 
+  const emptyChartNode = cb.hasLoadError ? (
+    <Notice
+      message="Could not load data for this chart. Refresh and try again."
+      testID={`chart-error-${block.id}`}
+      tone="danger"
+    />
+  ) : (
+    <NativeText variant="meta">No data available for chart.</NativeText>
+  )
+
   return (
     <Surface testID={`block-${block.id}`}>
       <NativeText variant="heading">{block.title}</NativeText>
       {series.length === 0 ? (
-        <NativeText variant="meta">No data available for chart.</NativeText>
+        emptyChartNode
       ) : (
         <View style={styles.chartList}>
           {series.map((entry) => {

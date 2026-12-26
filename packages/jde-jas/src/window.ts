@@ -108,17 +108,39 @@ export function parseCafeOneMessagePayload(
   return optional(() => parsePayload(data))
 }
 
+function unwrapCafeOnePayload(data: unknown): Record<string, unknown> | undefined {
+  if (typeof data === 'string') {
+    const trimmed = data.trim()
+    if (!trimmed.startsWith('{')) {
+      return undefined
+    }
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      return isPlainRecord(parsed) ? parsed : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return isPlainRecord(data) ? data : undefined
+}
+
 function parsePayload(data: unknown) {
-  if (!isPlainRecord(data)) {
+  const record = unwrapCafeOnePayload(data)
+  if (!record) {
     return undefined
   }
-  const nested = ownData(data, 'cafeOneParams') ?? ownData(data, 'formInterconnect')
+  const nested =
+    ownData(record, 'cafeOneParams') ??
+    ownData(record, 'formInterconnect') ??
+    ownData(record, 'formInterconnectValues') ??
+    ownData(record, 'interconnect') ??
+    ownData(record, 'cafeone')
   if (isPlainRecord(nested)) {
     const map = normalizeCafeOneMap(nested)
     return Object.keys(map).length > 0 ? map : undefined
   }
-  const type = ownData(data, 'type')
-  const params = ownData(data, 'params')
+  const type = ownData(record, 'type')
+  const params = ownData(record, 'params')
   if ((type === 'e1:cafeone' || type === 'cafeone:interconnect') && isPlainRecord(params)) {
     const map = normalizeCafeOneMap(params)
     return Object.keys(map).length > 0 ? map : undefined

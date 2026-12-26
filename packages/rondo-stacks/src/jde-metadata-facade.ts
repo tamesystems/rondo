@@ -493,7 +493,7 @@ function parsePositiveInt(raw: unknown, fallback: number): number {
 
 function parseNonNegativeInt(raw: unknown): number | undefined {
   const parsed = Number.parseInt(readTrimmed(raw), 10)
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined
 }
 
 function resolveDdUdc(

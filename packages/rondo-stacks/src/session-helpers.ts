@@ -1,4 +1,9 @@
-import { isSensitiveFieldKey, REDACTED_VALUE, redactInlineSecrets } from '@tamesystems/jde-wire'
+import {
+  isSensitiveFieldKey,
+  parseJdeDateIso,
+  REDACTED_VALUE,
+  redactInlineSecrets,
+} from '@tamesystems/jde-wire'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
 import { actionTreeRequiresFormValidation, projectReadOnlyActions } from './action-descriptors.ts'
@@ -310,19 +315,31 @@ export function validateSingleField(field: FormFieldSpec, ctx: EvalContext): str
   return validateStandardField(field, ctx, raw)
 }
 
+function validateDateFieldValue(field: FormFieldSpec, raw: unknown): string | undefined {
+  if (field.kind !== 'date' || raw === undefined || raw === null) {
+    return undefined
+  }
+  const dateText = formatDisplayValue(raw).trim()
+  return dateText !== '' && parseJdeDateIso(dateText) === undefined
+    ? 'Enter a valid date.'
+    : undefined
+}
+
+function resolveValidationRuleKind(field: FormFieldSpec): 'text' | 'number' | 'switch' {
+  if (field.kind === 'switch') {
+    return 'switch'
+  }
+  return field.kind === 'number' || field.kind === 'quantity' ? 'number' : 'text'
+}
+
 function validateStandardField(
   field: FormFieldSpec,
   ctx: EvalContext,
   raw: unknown,
 ): string | undefined {
   const isTextLike = field.kind === 'text' || field.kind === 'textarea' || field.kind === 'scan'
-  const isNumberLike = field.kind === 'number' || field.kind === 'quantity'
-  let ruleKind: 'text' | 'number' | 'switch' = 'text'
-  if (field.kind === 'switch') {
-    ruleKind = 'switch'
-  } else if (isNumberLike) {
-    ruleKind = 'number'
-  }
+  const ruleKind = resolveValidationRuleKind(field)
+  const isNumberLike = ruleKind === 'number'
   const required =
     field.required === true ||
     (field.requiredWhen !== undefined && evaluatePredicate(field.requiredWhen, ctx))
@@ -344,7 +361,7 @@ function validateStandardField(
     },
     raw,
   )
-  return issue?.message
+  return issue?.message ?? validateDateFieldValue(field, raw)
 }
 
 export function validateFormFields(

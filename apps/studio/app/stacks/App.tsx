@@ -33,12 +33,14 @@ import {
   hasLintErrors,
   lintStackSpec,
   lintStackSpecDeep,
+  loadJdeUserEntitlements,
   parseStackSpec,
   resolveStackTargets,
   SAMPLE_STACKS,
   seedTagSnapshotFromSpec,
   STACK_TARGET_DESCRIPTORS,
   StackRenderer,
+  type HostOperatingContext,
   type LintFinding,
   type MemoryTagBridge,
   type StackSelection,
@@ -341,7 +343,7 @@ function renderCafeOnePreviewBanner(
     <div mix={cafeOneBar}>
       <span mix={cafeOneBarText}>
         <Icon name="external" size={14} color={color.brand} />
-        <strong>CaféOne embedded preview (560px)</strong>
+        <strong>CaféOne embedded preview (640px)</strong>
         <code mix={cafeOneBarCode}>{normalizedUrlSearch ?? '?embed=1'}</code>
       </span>
       <Button size="sm" variant="ghost" onPress={onExit}>
@@ -1472,14 +1474,38 @@ function renderBakedFailurePage(
   )
 }
 
+function readUrlBranchPlant(): string {
+  if (typeof window === 'undefined') {
+    return ''
+  }
+  const params = new URLSearchParams(window.location.search)
+  return params.get('branchPlant')?.trim() || params.get('mcu')?.trim() || ''
+}
+
+function resolveBakedOperatingContext(
+  e1: EnterpriseOne | undefined,
+  hydratedEntitlements: readonly string[] | undefined,
+): HostOperatingContext {
+  const branchFromUrl = readUrlBranchPlant()
+  const fallbackRoles = e1?.user.role ? [e1.user.role] : []
+  const roleList = e1?.user.roles ?? fallbackRoles
+  const entitlements = hydratedEntitlements ?? (roleList.length > 0 ? roleList : undefined)
+  return {
+    ...(branchFromUrl !== '' ? { branchPlant: branchFromUrl } : {}),
+    ...(entitlements !== undefined ? { entitlements } : {}),
+  }
+}
+
 function renderBakedPage(
   bakedSpec: StackSpec,
   conn: ResolvedConnection,
   theme: ThemeMode,
   onToggleTheme: () => void,
+  hydratedEntitlements?: readonly string[],
 ): RemixNode {
   const e1 = conn.enterpriseOne
   const embeddedInJas = findHost() !== undefined
+  const operatingContext = resolveBakedOperatingContext(e1, hydratedEntitlements)
   return (
     <PageShell
       theme={theme}
@@ -1506,6 +1532,7 @@ function renderBakedPage(
         <StackRenderer
           spec={bakedSpec}
           enterpriseOne={e1}
+          operatingContext={operatingContext}
           effectMode={conn.isOfflineMock ? 'simulation' : 'live'}
         />
       )}
@@ -1522,10 +1549,17 @@ function renderBakedBoot(
   resolveConnection: () => ResolvedConnection,
   theme: ThemeMode,
   onToggleTheme: () => void,
+  hydratedEntitlements?: readonly string[],
 ): RemixNode | undefined {
   switch (bakedBoot.kind) {
     case 'ready':
-      return renderBakedPage(bakedBoot.spec, resolveConnection(), theme, onToggleTheme)
+      return renderBakedPage(
+        bakedBoot.spec,
+        resolveConnection(),
+        theme,
+        onToggleTheme,
+        hydratedEntitlements,
+      )
     case 'missing':
     case 'invalid':
       return renderBakedFailurePage(bakedBoot, theme, onToggleTheme)
@@ -3047,15 +3081,41 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
     return st.fallback
   }
 
+  let bakedEntitlements: readonly string[] | undefined
+  let bakedEntitlementsRequested = false
+
+  function maybeHydrateBakedEntitlements(conn: ResolvedConnection): void {
+    const e1 = conn.enterpriseOne
+    if (bakedEntitlementsRequested || conn.isOfflineMock || e1 === undefined) {
+      return
+    }
+    bakedEntitlementsRequested = true
+    void loadJdeUserEntitlements(e1.client, e1.user.userId)
+      .then((list) => {
+        if (!handle.signal.aborted && list.length > 0) {
+          bakedEntitlements = list
+          onRender()
+        }
+      })
+      .catch(() => {
+        // Fallback to session roles in operatingContext when F95921/F00950 is unavailable.
+      })
+  }
+
   return () => {
     syncControlledRouteProps(st, handle.props, routeTracker)
     const activeTheme = handle.props.theme ?? localTheme
     const activeToggleTheme = handle.props.onToggleTheme ?? toggleLocalTheme
+    const bakedBoot = resolveBakedStackBoot(handle.props.bakedSpec)
+    if (bakedBoot.kind === 'ready') {
+      maybeHydrateBakedEntitlements(resolveConnection())
+    }
     const bakedNode = renderBakedBoot(
-      resolveBakedStackBoot(handle.props.bakedSpec),
+      bakedBoot,
       resolveConnection,
       activeTheme,
       activeToggleTheme,
+      bakedEntitlements,
     )
     if (bakedNode !== undefined) {
       return bakedNode
@@ -3164,7 +3224,7 @@ const cafeOneBarCode = css({
 })
 const cafeOneStageFrame = css({
   width: '100%',
-  maxWidth: '560px',
+  maxWidth: '640px',
   margin: '0 auto',
   padding: '14px',
   borderRadius: '8px',

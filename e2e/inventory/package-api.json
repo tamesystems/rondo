@@ -3,9 +3,9 @@
   "summary": {
     "packages": 10,
     "entryPoints": 40,
-    "total": 1458,
+    "total": 1459,
     "runtime": 475,
-    "type": 983
+    "type": 984
   },
   "packages": [
     "@tamesystems/durable-effects",
@@ -117,7 +117,7 @@
       "defaultPath": "./dist/scale.mjs",
       "report": "packages/floor-io/etc/floor-io.scale.api.md",
       "runtimeCount": 4,
-      "typeCount": 6
+      "typeCount": 7
     },
     {
       "packageName": "@tamesystems/floor-io",
@@ -3673,6 +3673,17 @@
       "kind": "function",
       "surface": "runtime",
       "report": "packages/floor-io/etc/floor-io.rfid.api.md"
+    },
+    {
+      "id": "@tamesystems/floor-io/scale#ParseScaleWeightOptions",
+      "packageName": "@tamesystems/floor-io",
+      "packageDir": "packages/floor-io",
+      "subpath": "./scale",
+      "specifier": "@tamesystems/floor-io/scale",
+      "name": "ParseScaleWeightOptions",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/floor-io/etc/floor-io.scale.api.md"
     },
     {
       "id": "@tamesystems/floor-io/scale#ScaleDriver",

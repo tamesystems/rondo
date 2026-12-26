@@ -322,7 +322,7 @@ export function buildHandheldCycleCountStack(existingIds: ReadonlySet<string>): 
       location: '',
       itemNumber: '',
       lotNumber: '',
-      countedQty: '0',
+      countedQty: '',
       countLines: [],
     },
     initialCard: 'count',

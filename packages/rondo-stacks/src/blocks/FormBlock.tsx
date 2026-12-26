@@ -188,6 +188,33 @@ function resolveQuantityLabel(
   return unitLabel !== '' ? `${baseLabel} (${unitLabel})` : baseLabel
 }
 
+function isQuantityDecDisabled(
+  field: FormFieldSpec,
+  isBlank: boolean,
+  parsed: number,
+  disabled: boolean,
+): boolean {
+  if (disabled) {
+    return true
+  }
+  if (isBlank) {
+    return field.min === undefined || field.min >= 0
+  }
+  return Number.isFinite(parsed) && field.min !== undefined && parsed <= field.min
+}
+
+function quantityStepperState(field: FormFieldSpec, value: string, disabled: boolean) {
+  const isBlank = value.trim() === ''
+  const parsed = isBlank ? Number.NaN : Number(value)
+  const hasNum = Number.isFinite(parsed)
+  const atMax = hasNum && field.max !== undefined && parsed >= field.max
+  return {
+    baseNum: hasNum ? parsed : (field.min ?? 0),
+    decDisabled: isQuantityDecDisabled(field, isBlank, parsed, disabled),
+    incDisabled: disabled || atMax,
+  }
+}
+
 function renderQuantityFieldControl(
   field: FormFieldSpec,
   value: string,
@@ -198,12 +225,9 @@ function renderQuantityFieldControl(
   onChange: (next: unknown) => void,
 ): RemixNode {
   const step = field.step ?? 1
-  const parsed = value.trim() === '' ? 0 : Number(value)
-  const safeNum = Number.isFinite(parsed) ? parsed : 0
+  const { baseNum, decDisabled, incDisabled } = quantityStepperState(field, value, disabled)
   const adjust = (delta: number) =>
-    onChange(String(clampQuantityValue(safeNum, delta, field.min, field.max)))
-  const decDisabled = disabled || (field.min !== undefined && safeNum <= field.min)
-  const incDisabled = disabled || (field.max !== undefined && safeNum >= field.max)
+    onChange(String(clampQuantityValue(baseNum, delta, field.min, field.max)))
   return (
     <div mix={handheldFieldWrap}>
       <div mix={quantityRow}>
@@ -216,9 +240,7 @@ function renderQuantityFieldControl(
             min={field.min}
             max={field.max}
             step={field.step}
-            placeholder={
-              trOpt(callbacks, `field.${field.id}.placeholder`, field.placeholder) ?? '0'
-            }
+            placeholder={trOpt(callbacks, `field.${field.id}.placeholder`, field.placeholder)}
             hint={trOpt(callbacks, `field.${field.id}.hint`, field.hint)}
             error={error}
             disabled={disabled}

@@ -345,6 +345,16 @@ export async function fetchSessionUbePdf(
   return downloadUbeReportPdf(e1.client, request)
 }
 
+const CLASSIC_PAGE_JSON_PROXY_RE = /only support json/i
+
+function formatUbePdfError(caught: unknown): string {
+  const msg = formatUbeStageError(caught)
+  if (CLASSIC_PAGE_JSON_PROXY_RE.test(msg)) {
+    return 'Inline PDF download is not supported directly through the EnterpriseOne Classic Page JSON proxy. Open Submitted Jobs (WSJ) in EnterpriseOne to view the report PDF.'
+  }
+  return msg
+}
+
 export async function downloadSessionUbePdf(
   host: SessionControllerHost,
   request: Parameters<typeof fetchSessionUbePdf>[1],
@@ -360,6 +370,6 @@ export async function downloadSessionUbePdf(
     }
     return { ok: true, fileName: fetched.fileName, dataUri: fetched.dataUri }
   } catch (caught: unknown) {
-    return { ok: false, error: formatUbeStageError(caught) }
+    return { ok: false, error: formatUbePdfError(caught) }
   }
 }

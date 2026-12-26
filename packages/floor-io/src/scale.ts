@@ -109,10 +109,26 @@ function measurementError(gross: number, tare: number, net: number): string | un
   return undefined
 }
 
-function parseScaleWeightRecord(rec: Record<string, unknown>): ScaleWeightReading | undefined {
+/**
+ * Parsing options for `parseScaleWeightValue`.
+ * @public
+ */
+export interface ParseScaleWeightOptions {
+  /** When true, refuse frames/records that omit explicit stability (`ST`/`US` or boolean `stable`) or tare weight. */
+  readonly strict?: boolean | undefined
+}
+
+function hasStrictScaleFields(rec: Record<string, unknown>, strict: boolean): boolean {
+  return !strict || ('stable' in rec && 'tareWeight' in rec)
+}
+
+function parseScaleWeightRecord(
+  rec: Record<string, unknown>,
+  strict: boolean,
+): ScaleWeightReading | undefined {
   const unit = typeof rec.unit === 'string' ? normalizeUnitToken(rec.unit) : undefined
   const stable = 'stable' in rec ? rec.stable : true
-  if (unit === undefined || typeof stable !== 'boolean') {
+  if (unit === undefined || typeof stable !== 'boolean' || !hasStrictScaleFields(rec, strict)) {
     return undefined
   }
   const tare = 'tareWeight' in rec ? parseWeight(rec.tareWeight) : 0
@@ -171,15 +187,15 @@ function parsePlainScalePacket(trimmed: string): ScaleWeightReading | undefined 
   }
 }
 
-function parseScaleWeightString(trimmed: string): ScaleWeightReading | undefined {
+function parseScaleWeightString(trimmed: string, strict: boolean): ScaleWeightReading | undefined {
   if (trimmed.startsWith('{')) {
     try {
-      return parseScaleWeightValue(JSON.parse(trimmed) as unknown)
+      return parseScaleWeightValue(JSON.parse(trimmed) as unknown, { strict })
     } catch {
       return undefined
     }
   }
-  return parseSerialScalePacket(trimmed) ?? parsePlainScalePacket(trimmed)
+  return parseSerialScalePacket(trimmed) ?? (strict ? undefined : parsePlainScalePacket(trimmed))
 }
 
 /**
@@ -187,18 +203,22 @@ function parseScaleWeightString(trimmed: string): ScaleWeightReading | undefined
  * `US,NT,12.4 kg`) or a structured JSON/object reading into a normalized `ScaleWeightReading`.
  * @public
  */
-export function parseScaleWeightValue(raw: unknown): ScaleWeightReading | undefined {
+export function parseScaleWeightValue(
+  raw: unknown,
+  options?: ParseScaleWeightOptions,
+): ScaleWeightReading | undefined {
+  const strict = options?.strict === true
   if (raw === null || raw === undefined) {
     return undefined
   }
   if (typeof raw === 'object' && !Array.isArray(raw)) {
-    return parseScaleWeightRecord(raw as Record<string, unknown>)
+    return parseScaleWeightRecord(raw as Record<string, unknown>, strict)
   }
   if (typeof raw !== 'string') {
     return undefined
   }
   const trimmed = raw.trim()
-  return trimmed === '' ? undefined : parseScaleWeightString(trimmed)
+  return trimmed === '' ? undefined : parseScaleWeightString(trimmed, strict)
 }
 
 function checkScaleWeightBounds(

@@ -45,15 +45,40 @@ function findFirstFormNode(record: unknown, formKey: string): Record<string, unk
   return undefined
 }
 
-function extractBrowseRowset(reply: unknown, formKey: string): Record<string, unknown>[] {
+function isBrowseTruncated(
+  reply: unknown,
+  node: Record<string, unknown> | undefined,
+  grid: Record<string, unknown>,
+  rowCount: number,
+): boolean {
+  const summary = isPlainRecord(grid['summary']) ? grid['summary'] : undefined
+  const reported = summary?.['records']
+  const hasMoreFlag =
+    (isPlainRecord(reply) && reply['moreRecords'] === true) ||
+    node?.['moreRecords'] === true ||
+    grid['moreRecords'] === true ||
+    summary?.['moreRecords'] === true
+  return (
+    hasMoreFlag ||
+    (typeof reported === 'number' && Number.isFinite(reported) && reported > rowCount)
+  )
+}
+
+function extractBrowsePageMeta(
+  reply: unknown,
+  formKey: string,
+): { readonly rows: Record<string, unknown>[]; readonly truncated: boolean } {
   const node = findFirstFormNode(reply, formKey)
   const data = node?.['data']
   const grid = isPlainRecord(data) ? data['gridData'] : undefined
   const rows = isPlainRecord(grid) ? grid['rowset'] : undefined
-  if (!Array.isArray(rows)) {
+  if (!isPlainRecord(grid) || !Array.isArray(rows)) {
     throw new Error('JD Edwards did not return a valid list of dropdown options.')
   }
-  return rows.filter(isPlainRecord)
+  return {
+    rows: rows.filter(isPlainRecord),
+    truncated: isBrowseTruncated(reply, node, grid, rows.length),
+  }
 }
 
 function makeUdcOption(code: string, description: string, description2: string): UdcOption {
@@ -89,7 +114,7 @@ export async function fetchUdcOptions(
   client: OrchestrationClient,
   systemCode: string,
   userDefinedCode: string,
-  maxPageSize = 200,
+  maxPageSize = 500,
 ): Promise<UdcOption[]> {
   const callService = requireAisService(client, 'Data Service (/dataservice.ais)')
   const sy = systemCode.trim().toUpperCase()
@@ -123,7 +148,12 @@ export async function fetchUdcOptions(
     },
   }
   const reply = await callService(DATA_SERVICE, payload, { version: SERVICE_VERSION_2 })
-  const rows = extractBrowseRowset(reply, 'fs_DATABROWSE_F0005')
+  const { rows, truncated } = extractBrowsePageMeta(reply, 'fs_DATABROWSE_F0005')
+  if (truncated) {
+    throw new Error(
+      `UDC table ${sy}/${rt} exceeded ${maxPageSize} entries and was truncated by JD Edwards.`,
+    )
+  }
   const seen = new Set<string>()
   const out: UdcOption[] = []
   for (const row of rows) {

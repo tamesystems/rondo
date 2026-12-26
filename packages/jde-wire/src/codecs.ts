@@ -36,7 +36,7 @@ const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ].*)?$/
 const ISO_TIME_RE =
   /^[T ](?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|24:00(?::00(?:\.0+)?)?)(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?$/
 const COMPACT_DATE_RE = /^(\d{4})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/
-const SLASH_DATE_RE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/
+const SLASH_DATE_RE = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/
 const YMD_SLASH_RE = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/
 const JULIAN_DATE_RE = /^(\d?)(\d{2})(\d{3})$/
 const ZERO_DATE_RE = /^0+$/
@@ -84,6 +84,14 @@ function parseJulianParts(text: string): JdeDateParts | undefined {
   }
 }
 
+function expandSlashYear(rawYear: string): number {
+  const parsed = Number(rawYear)
+  if (rawYear.length !== 2) {
+    return parsed
+  }
+  return parsed >= 50 ? 1900 + parsed : 2000 + parsed
+}
+
 function parseSlashParts(text: string, dateFormat: JdeDateOrder): JdeDateParts | undefined {
   const ymd = YMD_SLASH_RE.exec(text)
   if (ymd) {
@@ -98,7 +106,7 @@ function parseSlashParts(text: string, dateFormat: JdeDateOrder): JdeDateParts |
   }
   const first = Number(slash[1])
   const second = Number(slash[2])
-  const year = Number(slash[3])
+  const year = expandSlashYear(slash[3] ?? '')
   const month = dateFormat === 'DMY' ? second : first
   const day = dateFormat === 'DMY' ? first : second
   return isValidCalendarDate(year, month, day) ? { year, month, day } : undefined

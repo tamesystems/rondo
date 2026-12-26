@@ -296,7 +296,10 @@ export async function downloadSessionNativeAttachmentFile(
           return downloaded
         })
       } catch (caught: unknown) {
-        const errMsg = caught instanceof Error ? caught.message : String(caught)
+        const rawErr = caught instanceof Error ? caught.message : String(caught)
+        const errMsg = /only support json/i.test(rawErr)
+          ? 'Binary Media Object downloads are not supported directly through the EnterpriseOne Classic Page JSON proxy. Use a file-enabled orchestration or open the attachment in EnterpriseOne.'
+          : rawErr
         ticket.commit(() => {
           host.setStateRecord({
             ...host.getState(),

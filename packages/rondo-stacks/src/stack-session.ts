@@ -67,7 +67,12 @@ import {
   type MutationReconcileVerdict,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
-import { classifyThrown, type JdeOutcome, type JdeOutcomeStatus } from './classify.ts'
+import {
+  classifyBindingOutcome,
+  classifyThrown,
+  type JdeOutcome,
+  type JdeOutcomeStatus,
+} from './classify.ts'
 import {
   compareRows,
   evaluateReconcileEvidence,
@@ -1776,8 +1781,16 @@ export class StackSession {
       this.#scopedQueryStateKeys.add(plan.targetStateKey)
       this.#state = withClearedAttachmentPreview(this.#state, plan.targetStateKey, moValue)
       this.#onChange()
-    } catch {
-      // Background media-object auto-loads never corrupt operator state.
+    } catch (caught: unknown) {
+      if (!epochTicket.isCurrent() || this.#resourceGen.get(plan.id) !== gen) {
+        return
+      }
+      this.#notice = {
+        status: 'failure',
+        headline: ATTACHMENT_LOAD_FAILURE_HEADLINE,
+        guidance: caught instanceof Error ? caught.message : String(caught),
+      }
+      this.#onChange()
     }
   }
 
@@ -1966,6 +1979,15 @@ export class StackSession {
     const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
     this.#scopedQueryStateKeys.add(plan.targetStateKey)
     this.#state = { ...baseState, [plan.targetStateKey]: extracted }
+    const nextHref = extractNextPageHref(reply)
+    if (nextHref !== undefined) {
+      this.#nextPageLinks.set(plan.targetStateKey, { bindingKey: plan.binding, href: nextHref })
+    } else {
+      this.#nextPageLinks.delete(plan.targetStateKey)
+      if (isTruncatedJdeReply(reply)) {
+        this.#setIncompleteRowsNotice(countRenderedRows(extracted))
+      }
+    }
     if (cacheSpec !== undefined) {
       this.#recordLiveSnapshotRead({
         spec,
@@ -2359,6 +2381,18 @@ export class StackSession {
       async (ticket) => {
         try {
           const reply = await fetchDataServiceNextPage(e1.client, cursor.href)
+          const outcome = classifyBindingOutcome('query', reply)
+          if (outcome.status !== 'success') {
+            ticket.commit(() => {
+              this.#notice = {
+                status: outcome.status,
+                headline: 'Could not load next page',
+                guidance: outcome.message,
+              }
+              this.#onChange()
+            })
+            return false
+          }
           const applied = ticket.commit(() => {
             const nextRows: unknown = extractResult(binding, reply)
             const existing = Array.isArray(this.#state[rowsPath])
@@ -2477,6 +2511,8 @@ export class StackSession {
 
   #trackMetadataHydration(
     myRun: number,
+    epochTicket: SessionEpochTicket,
+    cardId: string,
     promise: Promise<unknown>,
     target: {
       readonly valueKey: string
@@ -2485,9 +2521,14 @@ export class StackSession {
       readonly headline: string
     },
   ): void {
+    const isActiveForCard = (): boolean =>
+      !this.#disposed &&
+      epochTicket.isCurrent() &&
+      myRun === this.#runSeq &&
+      (this.#currentCardId === cardId || this.#drawerCardId === cardId)
     void promise.then(
       (value) => {
-        if (this.#disposed || myRun !== this.#runSeq) {
+        if (!isActiveForCard()) {
           return
         }
         const next: Record<string, unknown> = {
@@ -2499,7 +2540,7 @@ export class StackSession {
         this.#onChange()
       },
       (caught: unknown) => {
-        if (this.#disposed || myRun !== this.#runSeq) {
+        if (!isActiveForCard()) {
           return
         }
         const raw = caught instanceof Error ? caught.message.trim() : String(caught).trim()
@@ -2528,6 +2569,7 @@ export class StackSession {
       return
     }
     const myRun = this.#runSeq
+    const epochTicket = this.#captureEpochTicket()
     for (const udc of collectCardUdcs(card.blocks)) {
       const valueKey = uiStateKey.udc(udc.sy, udc.rt)
       const errorKey = uiStateKey.udcError(udc.sy, udc.rt)
@@ -2545,6 +2587,8 @@ export class StackSession {
       const udcLabel = `Could not load dropdown options (${udc.sy}/${udc.rt})`
       this.#trackMetadataHydration(
         myRun,
+        epochTicket,
+        cardId,
         this.#resourceCache.load(udcCacheKey, async () => {
           const opts = await fetchUdcOptions(e1.client, udc.sy, udc.rt)
           return opts.map((opt) => ({
@@ -2557,12 +2601,18 @@ export class StackSession {
     }
     for (const metric of collectCardLiveMetrics(card.blocks)) {
       if (metric.watchlistId) {
-        this.#trackMetadataHydration(myRun, fetchWatchlistCount(e1.client, metric.watchlistId), {
-          valueKey: uiStateKey.watchlist(metric.id),
-          errorKey: uiStateKey.watchlistError(metric.id),
-          errorPrefix: 'Watchlist unavailable',
-          headline: `Could not load watchlist (${metric.watchlistId})`,
-        })
+        this.#trackMetadataHydration(
+          myRun,
+          epochTicket,
+          cardId,
+          fetchWatchlistCount(e1.client, metric.watchlistId),
+          {
+            valueKey: uiStateKey.watchlist(metric.id),
+            errorKey: uiStateKey.watchlistError(metric.id),
+            errorPrefix: 'Watchlist unavailable',
+            headline: `Could not load watchlist (${metric.watchlistId})`,
+          },
+        )
       } else if (metric.widgetId) {
         const effectMode = requireStackEffectMode(this.#env)
         if (isWriteBlockedEffectMode(effectMode)) {
@@ -2574,7 +2624,7 @@ export class StackSession {
           this.#onChange()
         } else {
           const value = executeWidget(e1.client, metric.widgetId).then(extractNumericWidgetValue)
-          this.#trackMetadataHydration(myRun, value, {
+          this.#trackMetadataHydration(myRun, epochTicket, cardId, value, {
             valueKey: uiStateKey.widget(metric.id),
             errorKey: uiStateKey.widgetError(metric.id),
             errorPrefix: 'Widget unavailable',
@@ -4379,7 +4429,7 @@ export class StackSession {
     this.#lastResponse = reply
     const extracted = extractResult(binding, reply)
     const nextHref = extractNextPageHref(reply)
-    if (action.targetStateKey !== undefined) {
+    if (action.targetStateKey !== undefined && outcome.status === 'success') {
       if (binding.mode === 'query') {
         this.#scopedQueryStateKeys.add(action.targetStateKey)
       }
@@ -5779,6 +5829,7 @@ export class StackSession {
       this.#formErrors = []
       this.#onChange()
       this.#triggerOnEnter(spec, action.cardId)
+      this.#hydrateCardServices(spec, action.cardId)
       this.#evaluateReactiveResources()
       return true
     }

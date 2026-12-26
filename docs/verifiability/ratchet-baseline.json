@@ -185,17 +185,17 @@
     {
       "id": "rondo-stacks:compare",
       "file": "packages/rondo-stacks/src/compare.ts",
-      "total": 195,
-      "killed": 178,
-      "crashed": 17,
+      "total": 205,
+      "killed": 190,
+      "crashed": 15,
       "compileError": 0,
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "killedPct": 91.28,
+      "killedPct": 92.68,
       "caughtPct": 100,
       "maxSurvivedCeiling": 0,
-      "maxCrashedCeiling": 17
+      "maxCrashedCeiling": 15
     },
     {
       "id": "rondo-stacks:field-rules",

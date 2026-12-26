@@ -76,9 +76,14 @@ function buildDataServiceConditions(
 ): Record<string, unknown>[] {
   const conditions: Record<string, unknown>[] = []
   for (const cond of spec.queryConditions ?? []) {
+    if (cond.field.trim() === '') {
+      continue
+    }
     const raw = resolvedInputs[cond.valueInput] ?? cond.defaultValue
-    const text = formatDisplayValue(raw).trim()
-    if (text === '' || cond.field.trim() === '') {
+    // Preserve explicit single-space JDE UDC codes (for example 41/L ' ' = Released).
+    const isExplicitSpace = typeof raw === 'string' && raw.length > 0 && raw.trim() === ''
+    const text = isExplicitSpace ? ' ' : formatDisplayValue(raw).trim()
+    if (text === '') {
       continue
     }
     conditions.push({

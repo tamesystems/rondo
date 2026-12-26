@@ -91,7 +91,13 @@ export function searchTableRows(
   )
 }
 
-/** Sorts rows by a column key using numeric ordering when both values are numbers, otherwise locale text. */
+const LEADING_ZERO_CODE_RE = /^0\d+$/
+
+function isLeadingZeroCode(text: string): boolean {
+  return LEADING_ZERO_CODE_RE.test(text)
+}
+
+/** Sorts rows by a column key using numeric ordering when both values are numbers (preserving lexical order for leading-zero text codes). */
 export function sortTableRows(
   rows: readonly Readonly<Record<string, unknown>>[],
   sort: TableSortState | undefined,
@@ -101,6 +107,7 @@ export function sortTableRows(
     return rows
   }
   const matchedColumn = columns?.find((col) => col.key === sort.key)
+  const numericColumn = isNumericFormat(matchedColumn?.format)
   const readSortValue = (row: Readonly<Record<string, unknown>>): string =>
     formatDisplayValue(
       matchedColumn !== undefined
@@ -119,6 +126,9 @@ export function sortTableRows(
     }
     if (bText === '') {
       return -1
+    }
+    if (!numericColumn && (isLeadingZeroCode(aText) || isLeadingZeroCode(bText))) {
+      return aText.localeCompare(bText, undefined, { sensitivity: 'base' }) * factor
     }
     const aNum = parseComparableNumber(aText)
     const bNum = parseComparableNumber(bText)
@@ -188,12 +198,19 @@ function applyDecimalShift(num: number, decimalShift: number | undefined): numbe
 }
 
 function formatCurrencyCell(scaled: number, options?: CellFormatOptions): string {
-  const currency = normalizeCurrencyCode(options?.currencyCode)
+  const rawCode = options?.currencyCode
+  if (rawCode !== undefined) {
+    const clean = rawCode.trim().toUpperCase()
+    if (!ISO_CURRENCY_RE.test(clean)) {
+      return formatNumberWithLocale(scaled, 2, options?.localePrefs)
+    }
+  }
+  const currency = normalizeCurrencyCode(rawCode)
   const intlLocale = options?.localePrefs?.locale || 'en-US'
   try {
     return new Intl.NumberFormat(intlLocale, { style: 'currency', currency }).format(scaled)
   } catch {
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(scaled)
+    return formatNumberWithLocale(scaled, 2, options?.localePrefs)
   }
 }
 
@@ -217,10 +234,14 @@ function resolveRowCurrency(
   row: Readonly<Record<string, unknown>>,
   column: Pick<TableColumnSpec, 'currencyCode' | 'currencyKey'>,
 ): string | undefined {
-  const rowCode = column.currencyKey
-    ? formatDisplayValue(readPath(row, column.currencyKey)).trim()
-    : ''
-  return rowCode !== '' ? rowCode : column.currencyCode
+  if (column.currencyKey) {
+    const rowCode = formatDisplayValue(readPath(row, column.currencyKey)).trim()
+    if (rowCode !== '') {
+      return rowCode
+    }
+    return column.currencyCode ?? ''
+  }
+  return column.currencyCode
 }
 
 function formatNumericCell(
@@ -247,9 +268,10 @@ function formatDateCell(
   if (isJdeUnsetDate(text)) {
     return ''
   }
-  const iso = parseJdeDateIso(text)
+  const order = localePrefs?.dateFormat ?? 'MDY'
+  const iso = parseJdeDateIso(text, order)
   if (iso !== undefined) {
-    return formatLocalizedJdeDate(iso, localePrefs ?? { dateFormat: 'MDY' })
+    return formatLocalizedJdeDate(iso, { dateFormat: order })
   }
   return text
 }

@@ -51,6 +51,16 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function hasGridSummaryMismatch(value: Record<string, unknown>): boolean {
+  const summary = value['summary']
+  const rowset = value['rowset']
+  if (!isPlainRecord(summary) || !Array.isArray(rowset)) {
+    return false
+  }
+  const reported = summary['records']
+  return typeof reported === 'number' && Number.isFinite(reported) && reported > rowset.length
+}
+
 function scanTruncatedFlag(value: unknown, depth: number): boolean {
   if (depth > 6) {
     return false
@@ -64,7 +74,8 @@ function scanTruncatedFlag(value: unknown, depth: number): boolean {
   if (
     value['moreRecords'] === true ||
     value['hasMoreRecords'] === true ||
-    value['truncated'] === true
+    value['truncated'] === true ||
+    hasGridSummaryMismatch(value)
   ) {
     return true
   }

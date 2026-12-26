@@ -409,9 +409,9 @@ describe('confidence report (R8-P5)', () => {
     expect(reportA.packageApi.status).toBe('passed')
     expect(reportA.packageApi.packages).toBe(10)
     expect(reportA.packageApi.entryPoints).toBe(40)
-    expect(reportA.packageApi.totalSymbols).toBe(1458)
+    expect(reportA.packageApi.totalSymbols).toBe(1459)
     expect(reportA.packageApi.witnessedRuntimeSymbols).toBe(475)
-    expect(reportA.packageApi.witnessedTypeSymbols).toBe(983)
+    expect(reportA.packageApi.witnessedTypeSymbols).toBe(984)
 
     expect(reportA.journeys.status).toBe('passed')
     expect(reportA.journeys.required).toBe(10)

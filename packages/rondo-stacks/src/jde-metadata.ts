@@ -104,8 +104,7 @@ export const JDE_DATA_DICTIONARY: readonly JdeDataDictionaryEntry[] = [
     description: 'Customer / Supplier / Employee AB#',
     fieldKind: 'text',
     maxLength: 8,
-    preserveLeadingZeros: true,
-    sampleValue: '00424200',
+    sampleValue: '424200',
   },
   {
     alias: 'DOCO',
@@ -113,8 +112,7 @@ export const JDE_DATA_DICTIONARY: readonly JdeDataDictionaryEntry[] = [
     description: 'Sales, Purchase, or Work Order #',
     fieldKind: 'text',
     maxLength: 8,
-    preserveLeadingZeros: true,
-    sampleValue: '00240118',
+    sampleValue: '240118',
   },
   {
     alias: 'DCTO',
@@ -158,7 +156,7 @@ export const JDE_DATA_DICTIONARY: readonly JdeDataDictionaryEntry[] = [
     description: 'Transaction / order quantity',
     fieldKind: 'quantity',
     maxLength: 15,
-    decimals: 2,
+    decimals: 4,
     sampleValue: '24',
   },
   {
