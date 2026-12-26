@@ -196,8 +196,11 @@ function ensureFreshStudioDist(distDir: string, root: string, version: string): 
   process.stdout.write(
     `Rebuilding apps/studio/dist (${builtVersion ?? 'missing'} -> ${version}) so the baked Classic Page version matches...\n`,
   )
-  const pnpmCmd = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
-  const built = spawnSync(pnpmCmd, ['run', 'studio:build'], { cwd: root, stdio: 'inherit' })
+  const built = spawnSync('pnpm', ['run', 'studio:build'], {
+    cwd: root,
+    shell: process.platform === 'win32',
+    stdio: 'inherit',
+  })
   if (built.status !== 0) {
     throw new Error('Failed rebuilding apps/studio/dist before Classic Page bake.')
   }

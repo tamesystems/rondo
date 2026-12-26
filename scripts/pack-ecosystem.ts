@@ -10,7 +10,7 @@ import { findEcosystemPackageDirs, type EcosystemPackageManifest } from './api-r
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const OUT_DIR = resolve(REPO_ROOT, 'release', 'packages')
-const PNPM_BIN = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+const PNPM_BIN = 'pnpm'
 
 interface PackedPackageRecord {
   readonly name: string
@@ -27,6 +27,7 @@ function packOne(packageDir: string, outDir: string): PackedPackageRecord {
   const out = execFileSync(PNPM_BIN, ['pack', '--pack-destination', outDir], {
     cwd: packageDir,
     encoding: 'utf8',
+    shell: process.platform === 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   const tgzPath = out

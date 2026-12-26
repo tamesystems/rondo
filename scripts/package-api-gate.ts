@@ -39,7 +39,7 @@ import { renderPackageApiJson } from './derive-package-api.ts'
 // 6. Evaluates 100% completeness and writes `.verifiability-cache/package-api-gate.json`.
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
-const PNPM_BIN = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+const PNPM_BIN = 'pnpm'
 const SYMLINK_TYPE: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir'
 
 export const DEFAULT_EXTERNAL_PEERS: readonly string[] = Object.freeze([

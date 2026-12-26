@@ -65,12 +65,13 @@ const STATIC_IMPORT_RE =
 const NODE_BUILTIN_RE = /^node:/
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
-const PNPM_BIN = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+const PNPM_BIN = 'pnpm'
 
 function runTool(cmd: string, args: readonly string[], cwd: string): string {
   return execFileSync(cmd, [...args], {
     cwd,
     encoding: 'utf8',
+    shell: process.platform === 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   })
 }
