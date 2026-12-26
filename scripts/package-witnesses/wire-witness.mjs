@@ -95,6 +95,12 @@
  *   readonly classifyMediaObjectUploadReply: (raw: unknown) => OutcomeLike
  *   readonly classifyUbeSubmitReply: (raw: unknown) => OutcomeLike
  *   readonly parseValidUbeJobNumber: (raw: unknown) => string | undefined
+ *   readonly REDACTED_VALUE: string
+ *   readonly createSecretString: (raw: string) => { readonly toString: () => string; readonly exposeSecret: () => string }
+ *   readonly isSensitiveFieldKey: (key: string) => boolean
+ *   readonly redactInlineSecrets: (text: string, opts?: Record<string, unknown>) => string
+ *   readonly redactDiagnosticValue: (value: unknown, opts?: Record<string, unknown>) => unknown
+ *   readonly pseudonymizeIdentifier: (value: string, salt: string, prefix?: string) => string
  * }} WireMod
  *
  * @typedef {{
@@ -822,6 +828,53 @@ function makeZodWitness(definePackageWitness) {
 }
 
 /**
+ * @param {DefineWitness} definePackageWitness
+ * @returns {WitnessDef}
+ */
+function makeRedactionWitness(definePackageWitness) {
+  return definePackageWitness({
+    id: 'jde-wire-secret-redaction',
+    symbols: [
+      '@tamesystems/jde-wire#REDACTED_VALUE',
+      '@tamesystems/jde-wire#createSecretString',
+      '@tamesystems/jde-wire#isSensitiveFieldKey',
+      '@tamesystems/jde-wire#pseudonymizeIdentifier',
+      '@tamesystems/jde-wire#redactDiagnosticValue',
+      '@tamesystems/jde-wire#redactInlineSecrets',
+    ],
+    async positive(ctx) {
+      const wire = await loadWire(ctx)
+      ctx.assert.equal(wire.REDACTED_VALUE, '[REDACTED]')
+      const secret = wire.createSecretString('secret-token-xyz')
+      ctx.assert.equal(secret.toString(), '[REDACTED]')
+      ctx.assert.equal(secret.exposeSecret(), 'secret-token-xyz')
+      ctx.assert.equal(wire.isSensitiveFieldKey('password'), true)
+      ctx.assert.equal(
+        wire.redactInlineSecrets('Authorization: Bearer topsecret123'),
+        'Authorization: [REDACTED]',
+      )
+      const scrubbed = /** @type {Record<string, unknown>} */ (
+        wire.redactDiagnosticValue({ token: 'abc', note: 'PS_TOKEN=secretval' })
+      )
+      ctx.assert.equal(scrubbed['token'], '[REDACTED]')
+      ctx.assert.equal(scrubbed['note'], 'PS_TOKEN=[REDACTED]')
+      const pseudo = wire.pseudonymizeIdentifier('zebra-tc58-492', 'salt-1', 'dev')
+      ctx.assert.match(pseudo, /^dev-[0-9a-f]{16}$/)
+      ctx.assert.notEqual(pseudo, 'zebra-tc58-492')
+    },
+    async negativeControl(ctx) {
+      const wire = await loadWire(ctx)
+      ctx.assert.equal(wire.isSensitiveFieldKey('orderNumber'), false)
+      ctx.assert.equal(wire.redactInlineSecrets('Order 240118 confirmed'), 'Order 240118 confirmed')
+      ctx.assert.notEqual(
+        wire.pseudonymizeIdentifier('zebra-a', 'salt-1', 'dev'),
+        wire.pseudonymizeIdentifier('zebra-b', 'salt-1', 'dev'),
+      )
+    },
+  })
+}
+
+/**
  * @param {{ readonly definePackageWitness: DefineWitness }} helpers
  * @returns {readonly WitnessDef[]}
  */
@@ -832,5 +885,6 @@ export default ({ definePackageWitness }) => [
   makeGridsAndEnvelopesWitness(definePackageWitness),
   makeOperationsAndUrlsWitness(definePackageWitness),
   makeServletEvidenceWitness(definePackageWitness),
+  makeRedactionWitness(definePackageWitness),
   makeZodWitness(definePackageWitness),
 ]

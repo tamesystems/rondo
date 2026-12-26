@@ -250,6 +250,59 @@ export function requireStackEffectMode(env: StackRuntimeEnv): StackEffectMode {
   return mode
 }
 
+/** True for host modes that must block every state-changing effect before claim or dispatch. */
+export function isWriteBlockedEffectMode(mode: StackEffectMode): boolean {
+  return mode === 'preview' || mode === 'design' || mode === 'read-only'
+}
+
+const EFFECT_MODE_DISPLAY_LABELS: Readonly<Record<StackEffectMode, string>> = {
+  live: 'Live',
+  preview: 'Preview',
+  simulation: 'Simulation',
+  design: 'Design',
+  'read-only': 'Read-only',
+  demo: 'Demo',
+}
+
+/** Operator-facing explanation when a write effect is refused by the active `StackEffectMode`. */
+export function formatWriteBlockedMessage(
+  mode: StackEffectMode,
+  label: string,
+  hostPolicyMessage?: string,
+): string {
+  if (mode === 'read-only' && hostPolicyMessage !== undefined && hostPolicyMessage.trim() !== '') {
+    return hostPolicyMessage
+  }
+  if (mode === 'preview') {
+    return `Blocked (simulated): "${label}" was blocked in Preview mode; nothing was sent.`
+  }
+  return `Blocked (${EFFECT_MODE_DISPLAY_LABELS[mode]} mode): "${label}" is disabled; nothing was sent.`
+}
+
+/**
+ * Capability-layer `effectMode` guard enforced before any durable write claim or transport handoff
+ * (R10.2 / M5). Physical label printing requires `'live'`; all other durable writes fail closed in
+ * `'preview'`, `'design'`, and `'read-only'` modes with `dispatch: 'not-sent'`.
+ */
+export function assertWritePermittedEffectMode(
+  mode: StackEffectMode,
+  intentKind: DurableWriteIntent['kind'],
+  label: string,
+  hostPolicyMessage?: string,
+): void {
+  if (intentKind === 'print' && mode !== 'live') {
+    throw new JdeConfigurationError(
+      `Label printing is disabled in ${EFFECT_MODE_DISPLAY_LABELS[mode]} mode; no label was sent to the printer.`,
+      { domainCode: 'EFFECT_MODE_BLOCKED' },
+    )
+  }
+  if (isWriteBlockedEffectMode(mode)) {
+    throw new JdeConfigurationError(formatWriteBlockedMessage(mode, label, hostPolicyMessage), {
+      domainCode: 'EFFECT_MODE_BLOCKED',
+    })
+  }
+}
+
 /** Creates a browser-backed runtime environment with a distinct frame owner ID and explicit effect mode. */
 export function defaultStackRuntimeEnv(
   ownerId: string | undefined,

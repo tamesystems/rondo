@@ -1,4 +1,5 @@
 import { ownEnumerableKeys, reserve, type InspectionBudget } from './inspection-budget.ts'
+import { isSensitiveFieldKey, REDACTED_VALUE, redactInlineSecrets } from './redact.ts'
 
 /**
  * Maximum nesting depth inspected in a JD Edwards reply envelope.
@@ -57,7 +58,6 @@ const FAILED_STATUSES: ReadonlySet<string> = new Set(['ERROR', 'FAIL', 'FAILED',
 const FAILED_MESSAGE_RE = /^(?:ERRORS?|FAIL(?:ED|URES?)?)\b/i
 const WARNING_MESSAGE_RE = /^WARN(?:INGS?)?\b/i
 const SERVICE_REQUEST_RE = /^ServiceRequest(?:\d+|:\s.+)?$/
-const SENSITIVE_KEY_RE = /token|password|passwd|secret|authorization|cookie|credential/i
 
 const STATUS_FIELDS: ReadonlySet<string> = new Set(['status', 'jde__status', 'errorCode'])
 const ERROR_FIELDS: ReadonlySet<string> = new Set([
@@ -165,9 +165,10 @@ function sanitizeSummaryNode(
     return value
   }
   if (typeof value === 'string') {
-    return value.length > SUMMARY_MAX_STRING_CHARS
-      ? `${value.slice(0, SUMMARY_MAX_STRING_CHARS - 3)}...`
-      : value
+    const clean = redactInlineSecrets(value)
+    return clean.length > SUMMARY_MAX_STRING_CHARS
+      ? `${clean.slice(0, SUMMARY_MAX_STRING_CHARS - 3)}...`
+      : clean
   }
   if (typeof value !== 'object') {
     return `[${typeof value}]`
@@ -196,8 +197,8 @@ function sanitizeSummaryRecord(
       break
     }
     count += 1
-    if (SENSITIVE_KEY_RE.test(key)) {
-      out[key] = '[REDACTED]'
+    if (isSensitiveFieldKey(key)) {
+      out[key] = REDACTED_VALUE
       continue
     }
     const val = ownField(record, key)
@@ -566,7 +567,7 @@ export function extractAisErrorMessage(value: unknown): string | undefined {
     }
     const found = extractRecordErrorMessage(item.node, budget)
     if (found !== undefined) {
-      return found
+      return redactInlineSecrets(found)
     }
     enqueueErrorMessageChildren(work, item.node, item.depth + 1, budget)
   }

@@ -25,7 +25,7 @@ import {
 
 import {
   applyConnectionSecretOverridesForSubmit,
-  assertConnectionExportAllowed,
+  assertComponentExportAllowed,
   type ConnectionSecretReplacement,
 } from './connection-editor-model.ts'
 import {
@@ -210,14 +210,14 @@ function connectionSaveAsBlockReason(
   doc: WorkbenchDoc,
   pendingSecrets?: readonly ConnectionSecretReplacement[],
 ): string | undefined {
-  if (doc.family !== 'connection') {
+  if (doc.family === 'orchestration') {
     return undefined
   }
   try {
-    assertConnectionExportAllowed(currentWireSnapshot(doc), pendingSecrets)
+    assertComponentExportAllowed(doc.family, currentWireSnapshot(doc), pendingSecrets)
     return undefined
   } catch (caught: unknown) {
-    return caught instanceof Error ? caught.message : 'Connection copy is blocked.'
+    return caught instanceof Error ? caught.message : 'Component copy is blocked.'
   }
 }
 
@@ -616,8 +616,9 @@ function renderPublishAndSaveAsCards(options: {
               {...actionProps(saveAs, st.busy, saveAsHint)}
               onPress={() =>
                 runAction('saveAs', () => {
-                  if (doc.family === 'connection') {
-                    assertConnectionExportAllowed(
+                  if (doc.family !== 'orchestration') {
+                    assertComponentExportAllowed(
+                      doc.family,
                       currentWireSnapshot(doc),
                       props.pendingConnectionSecrets,
                     )

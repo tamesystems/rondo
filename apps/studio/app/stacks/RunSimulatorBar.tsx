@@ -11,6 +11,7 @@ import {
   classifyJdeOutcome,
   detectReplyShape,
   explainJdeCallFailure,
+  isReadOnlyAisServiceCall,
   loadJdeUserRoles,
   runStackSmokeChecklist,
   walkBlockTree,
@@ -166,23 +167,16 @@ function describeServiceTarget(service: string, payload: unknown): string {
   return service
 }
 
-function isMutatingAisService(service: string): boolean {
-  const lower = service.toLowerCase()
-  return (
-    lower.includes('addtext') ||
-    lower.includes('upload') ||
-    lower.includes('formservice') ||
-    lower.includes('appstack') ||
-    lower.includes('report/execute')
-  )
-}
-
 export function resolveSimulatedMode(
-  call: { readonly kind: 'orchestration' | 'service'; readonly target: string },
+  call: {
+    readonly kind: 'orchestration' | 'service'
+    readonly target: string
+    readonly payload?: unknown
+  },
   mutationNames?: ReadonlySet<string>,
 ): 'read' | 'write' {
   if (call.kind === 'service') {
-    return isMutatingAisService(call.target) ? 'write' : 'read'
+    return isReadOnlyAisServiceCall(call.target, call.payload) ? 'read' : 'write'
   }
   return mutationNames?.has(call.target) ? 'write' : 'read'
 }

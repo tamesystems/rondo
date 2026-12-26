@@ -1,3 +1,4 @@
+import { isSensitiveFieldKey, REDACTED_VALUE, redactInlineSecrets } from '@tamesystems/jde-wire'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
 import { actionTreeRequiresFormValidation, projectReadOnlyActions } from './action-descriptors.ts'
@@ -48,7 +49,10 @@ export function summarizeInputs(inputs: Readonly<Record<string, unknown>>): stri
   }
   return pairs
     .map(([key, value]) => {
-      const text = formatDisplayValue(value)
+      if (isSensitiveFieldKey(key)) {
+        return `${key}=${REDACTED_VALUE}`
+      }
+      const text = redactInlineSecrets(formatDisplayValue(value))
       return `${key}=${text.length > 40 ? `${text.slice(0, 40)}…` : text}`
     })
     .join(', ')

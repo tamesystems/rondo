@@ -1,4 +1,4 @@
-import { assertNever } from '@tamesystems/rondo-host'
+import { assertNever, isSensitiveFieldKey } from '@tamesystems/rondo-host'
 
 import * as IR from './graph-ir.ts'
 import { resolveStudioWriteAuthority } from './lifecycle-permissions.ts'
@@ -514,6 +514,66 @@ export function assertConnectionExportAllowed(
   if (readConnectionEditorModel(raw).hasMaskedSecrets) {
     throw new Error(
       'Connections with server-masked secrets cannot be copied with Save As or exported to Git.',
+    )
+  }
+}
+
+function isExportBlockingSecretEntry(key: string, entry: unknown, sensitivePair: boolean): boolean {
+  if (typeof entry !== 'string') {
+    return false
+  }
+  if (isMaskedServerSecret(entry)) {
+    return true
+  }
+  return (isSensitiveFieldKey(key) || (sensitivePair && key === 'value')) && entry.trim() !== ''
+}
+
+function recordHasExportBlockingSecrets(
+  rec: Record<string, unknown>,
+  seen: Set<object>,
+  depth: number,
+): boolean {
+  const nameField = rec['name']
+  const sensitivePair = typeof nameField === 'string' && isSensitiveFieldKey(nameField)
+  for (const [key, entry] of Object.entries(rec)) {
+    if (isExportBlockingSecretEntry(key, entry, sensitivePair)) {
+      return true
+    }
+    if (snapshotHasExportBlockingSecrets(entry, seen, depth + 1)) {
+      return true
+    }
+  }
+  return false
+}
+
+function snapshotHasExportBlockingSecrets(
+  value: unknown,
+  seen: Set<object> = new Set(),
+  depth = 0,
+): boolean {
+  if (depth > 24 || value === null || typeof value !== 'object' || seen.has(value)) {
+    return false
+  }
+  seen.add(value)
+  if (Array.isArray(value)) {
+    return value.some((item) => snapshotHasExportBlockingSecrets(item, seen, depth + 1))
+  }
+  return recordHasExportBlockingSecrets(value as Record<string, unknown>, seen, depth)
+}
+
+/** Refuses Save As or Git review bundle export when masked or plaintext secrets exist in any component family. */
+export function assertComponentExportAllowed(
+  family: S,
+  raw: Rec,
+  pendingSecrets: readonly ConnectionSecretReplacement[] = [],
+): void {
+  if (family === 'connection') {
+    assertConnectionExportAllowed(raw, pendingSecrets)
+    return
+  }
+  if (snapshotHasExportBlockingSecrets(raw)) {
+    throw new Error(
+      'Components containing masked or plaintext secrets cannot be copied with Save As or exported to Git.',
     )
   }
 }

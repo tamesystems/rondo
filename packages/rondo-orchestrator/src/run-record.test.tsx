@@ -68,8 +68,8 @@ it('reports validation errors for a nonnumeric quantity', async () => {
   await click('Raw JSON')
   await edit('{"Quantity": "many"}')
   await click('Start dry run')
-  expect(container.querySelector('[title="Validation failed"]')?.textContent).toBe(
-    'Validation failed',
+  expect(container.querySelector('[title="Local dry-run failed"]')?.textContent).toBe(
+    'Local dry-run failed',
   )
 })
 
@@ -79,7 +79,7 @@ it('marks a dry run stale on payload and rule edits and restores matching inputs
   await click('Raw JSON')
   const original = payload().value
   await click('Start dry run')
-  expect(container.textContent).toContain('Validation passed')
+  expect(container.textContent).toContain('Local dry-run passed')
   await edit('{"Quantity": 777}')
   const stale = () => container.textContent?.includes('Dry run is out of date')
   expect(stale()).toBe(true)
@@ -154,7 +154,7 @@ it('refuses a different service replay without disturbing Ops, payload, trace or
   expect(container.textContent).toContain('Failed runs (')
   await click('Test')
   expect(payload().value).toBe(original)
-  expect(container.textContent).toContain('Validation passed')
+  expect(container.textContent).toContain('Local dry-run passed')
   await click('Flow')
   expect(container.querySelector('[data-step-id="step_lookup_lot"]')?.textContent).toContain(
     'Paused here',

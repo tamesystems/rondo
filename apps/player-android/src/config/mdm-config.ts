@@ -18,6 +18,7 @@ export interface AndroidOidcConfig {
   readonly issuer?: string | undefined
   readonly authorizeEndpoint?: string | undefined
   readonly tokenEndpoint?: string | undefined
+  readonly jwksUri?: string | undefined
   readonly clientId: string
   readonly scope?: string | undefined
   readonly redirectScheme?: string | undefined

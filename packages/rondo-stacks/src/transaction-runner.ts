@@ -631,6 +631,7 @@ async function uploadSingleTransactionBlob(options: {
         client: hooks.e1.client,
         mediaUploadBytes: stored.bytes,
         expectedKind: 'moUpload',
+        effectMode: hooks.env.effectMode,
         onHandoffCommitted: options.markRemoteAttempted,
       })
       if (executed.kind !== 'moUpload') {

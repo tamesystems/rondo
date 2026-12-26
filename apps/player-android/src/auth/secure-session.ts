@@ -2,10 +2,10 @@ import {
   connectAisRest,
   createAisTokenAuthClient,
   createOidcTokenManager,
-  decodeJwtClaims,
   discoverOidcProvider,
   exchangeOidcAuthorizationCode,
   parseAisEndpoint,
+  verifyOidcIdToken,
   type AisSessionExpiredError,
   type AisTokenSession,
   type EnterpriseOne,
@@ -49,6 +49,7 @@ export interface ConnectSessionOptions {
 
 const SESSION_STORAGE_KEY = 'e1_player_ais_session_v1'
 const PENDING_PKCE_STORAGE_KEY = 'e1_player_oidc_pkce_pending_v1'
+const PENDING_PKCE_TTL_MS = 10 * 60_000
 const DEFAULT_DEVICE_NAME = 'E1PlayerAndroid'
 const PKCE_RANDOM_BYTES = 32
 
@@ -56,8 +57,11 @@ export type OidcPkceErrorCode =
   | 'state-missing'
   | 'state-mismatch'
   | 'state-replayed'
+  | 'state-expired'
+  | 'issuer-mismatch'
   | 'nonce-missing'
   | 'nonce-mismatch'
+  | 'id-token-invalid'
 
 /** Typed refusal for a missing, mismatched or replayed OIDC PKCE state or nonce. */
 export class OidcPkceError extends Error {
@@ -77,6 +81,7 @@ export function isOidcPkceError(value: unknown): value is OidcPkceError {
 interface PendingPkceRequest {
   readonly state: string
   readonly nonce: string
+  readonly createdAt: number
 }
 
 export interface OidcAuthorizationLaunchOptions {
@@ -93,6 +98,7 @@ export interface OidcAuthorizationLaunchResult {
   readonly codeVerifier: string
   readonly redirectUri: string
   readonly state?: string | undefined
+  readonly iss?: string | undefined
 }
 
 async function defaultSecureStore(): Promise<SecureKeyValueStore> {
@@ -342,7 +348,10 @@ function parsePendingPkceRequest(raw: string | null): PendingPkceRequest | undef
     const rec = parsed as Record<string, unknown>
     const state = readOptionalString(rec, 'state')
     const nonce = readOptionalString(rec, 'nonce')
-    return state !== undefined && nonce !== undefined ? { state, nonce } : undefined
+    const createdAt = readOptionalNumber(rec, 'createdAt')
+    return state !== undefined && nonce !== undefined && createdAt !== undefined
+      ? { state, nonce, createdAt }
+      : undefined
   } catch {
     return undefined
   }
@@ -369,6 +378,7 @@ function assertPkceResponseState(
   expectedState: string,
   expectedNonce: string,
   pending: PendingPkceRequest | undefined,
+  nowMs: number,
 ): void {
   if (returnedState === undefined || returnedState.trim() === '') {
     throw new OidcPkceError(
@@ -380,6 +390,12 @@ function assertPkceResponseState(
     throw new OidcPkceError(
       'state-replayed',
       'Sign-in could not be verified because this sign-in request is no longer active. Try signing in again.',
+    )
+  }
+  if (nowMs < pending.createdAt || nowMs - pending.createdAt > PENDING_PKCE_TTL_MS) {
+    throw new OidcPkceError(
+      'state-expired',
+      'Sign-in request expired before the identity provider responded. Try signing in again.',
     )
   }
   const matchesRequest =
@@ -394,46 +410,73 @@ function assertPkceResponseState(
   }
 }
 
-function assertIdTokenNonceMatches(tokens: OidcTokenSet, expectedNonce: string): void {
-  const returnedNonce = decodeJwtClaims(tokens.idToken)?.['nonce']
-  if (typeof returnedNonce !== 'string' || returnedNonce.trim() === '') {
+function assertCallbackIssuerMatches(
+  returnedIss: string | undefined,
+  expectedIssuer: string | undefined,
+): void {
+  if (returnedIss === undefined || returnedIss.trim() === '') {
+    return
+  }
+  if (
+    expectedIssuer === undefined ||
+    !constantTimeStringEquals(returnedIss.trim(), expectedIssuer)
+  ) {
     throw new OidcPkceError(
-      'nonce-missing',
-      'Sign-in could not be verified because the identity token did not include a nonce value. Try signing in again.',
+      'issuer-mismatch',
+      'Sign-in could not be verified because the callback issuer did not match the configured identity provider.',
     )
   }
-  if (!constantTimeStringEquals(returnedNonce, expectedNonce)) {
-    throw new OidcPkceError(
-      'nonce-mismatch',
-      'Sign-in could not be verified because the identity token did not match this sign-in request. Try signing in again.',
-    )
+}
+
+interface ResolvedOidcEndpoints {
+  readonly issuer: string
+  readonly authorizeEndpoint: string
+  readonly tokenEndpoint: string
+  readonly jwksUri: string
+}
+
+function parseExplicitOidcEndpoints(
+  oidc: AndroidOidcConfig,
+  allowInsecureHttp: boolean | undefined,
+): ResolvedOidcEndpoints | undefined {
+  if (!oidc.authorizeEndpoint || !oidc.tokenEndpoint || !oidc.jwksUri || !oidc.issuer) {
+    return undefined
+  }
+  return {
+    issuer: oidc.issuer,
+    authorizeEndpoint: parseAisEndpoint(oidc.authorizeEndpoint, { allowInsecureHttp }),
+    tokenEndpoint: parseAisEndpoint(oidc.tokenEndpoint, { allowInsecureHttp }),
+    jwksUri: parseAisEndpoint(oidc.jwksUri, { allowInsecureHttp }),
   }
 }
 
 async function resolveOidcEndpoints(
   oidc: AndroidOidcConfig,
   opts?: ConnectSessionOptions,
-): Promise<{ readonly authorizeEndpoint: string; readonly tokenEndpoint: string }> {
-  if (oidc.authorizeEndpoint && oidc.tokenEndpoint) {
-    return {
-      authorizeEndpoint: parseAisEndpoint(oidc.authorizeEndpoint, {
-        allowInsecureHttp: opts?.allowInsecureHttp,
-      }),
-      tokenEndpoint: parseAisEndpoint(oidc.tokenEndpoint, {
-        allowInsecureHttp: opts?.allowInsecureHttp,
-      }),
-    }
+): Promise<ResolvedOidcEndpoints> {
+  const explicit = parseExplicitOidcEndpoints(oidc, opts?.allowInsecureHttp)
+  if (explicit !== undefined) {
+    return explicit
   }
   if (!oidc.issuer) {
-    throw new Error('OIDC configuration requires either an issuer URL or explicit endpoints.')
+    throw new Error('OIDC configuration requires an issuer URL to verify identity tokens.')
   }
   const discovery = await discoverOidcProvider(oidc.issuer, {
     fetch: opts?.fetch,
     allowInsecureHttp: opts?.allowInsecureHttp,
   })
+  const jwksUri = oidc.jwksUri ?? discovery.jwksUri
+  if (!jwksUri) {
+    throw new OidcPkceError(
+      'id-token-invalid',
+      'Identity provider discovery document is missing jwks_uri required to verify ID tokens.',
+    )
+  }
   return {
+    issuer: discovery.issuer,
     authorizeEndpoint: oidc.authorizeEndpoint ?? discovery.authorizationEndpoint,
     tokenEndpoint: oidc.tokenEndpoint ?? discovery.tokenEndpoint,
+    jwksUri: parseAisEndpoint(jwksUri, { allowInsecureHttp: opts?.allowInsecureHttp }),
   }
 }
 
@@ -476,6 +519,45 @@ function buildOidcStoredSession(params: {
  * 3. Exchanges `code` + `code_verifier` at `token_endpoint`.
  * 4. Persists access + refresh tokens in `expo-secure-store` and returns an auto-refreshing `EnterpriseOne` client.
  */
+async function verifyExchangedOidcUser(params: {
+  readonly idToken: string | undefined
+  readonly issuer: string
+  readonly clientId: string
+  readonly nonce: string
+  readonly jwksUri: string
+  readonly now: () => number
+  readonly connectOptions?: Omit<ConnectSessionOptions, 'store'> | undefined
+}): Promise<{ readonly userId: string; readonly userName?: string | undefined }> {
+  try {
+    const verified = await verifyOidcIdToken({
+      idToken: params.idToken,
+      expectedIssuer: params.issuer,
+      expectedAudience: params.clientId,
+      expectedNonce: params.nonce,
+      jwksUri: params.jwksUri,
+      fetch: params.connectOptions?.fetch,
+      now: params.now,
+      allowInsecureHttp: params.connectOptions?.allowInsecureHttp,
+    })
+    return { userId: verified.userId, userName: verified.userName }
+  } catch (verifyErr: unknown) {
+    const msg = verifyErr instanceof Error ? verifyErr.message : String(verifyErr)
+    if (/missing the expected nonce/i.test(msg)) {
+      throw new OidcPkceError(
+        'nonce-missing',
+        'Sign-in could not be verified because the identity token did not include a nonce value. Try signing in again.',
+      )
+    }
+    if (/nonce does not match/i.test(msg)) {
+      throw new OidcPkceError(
+        'nonce-mismatch',
+        'Sign-in could not be verified because the identity token did not match this sign-in request. Try signing in again.',
+      )
+    }
+    throw new OidcPkceError('id-token-invalid', msg)
+  }
+}
+
 export async function signInWithOidcPkce(
   req: OidcPkceSignInRequest,
   store?: SecureKeyValueStore,
@@ -485,13 +567,17 @@ export async function signInWithOidcPkce(
     allowInsecureHttp: connectOptions?.allowInsecureHttp,
   })
   const secureStore = store ?? (await defaultSecureStore())
-  const { authorizeEndpoint, tokenEndpoint } = await resolveOidcEndpoints(req.oidc, connectOptions)
+  const now = connectOptions?.now ?? Date.now
+  const { issuer, authorizeEndpoint, tokenEndpoint, jwksUri } = await resolveOidcEndpoints(
+    req.oidc,
+    connectOptions,
+  )
   const launcher = req.launchAuth ?? launchOidcAuthorizationUrl
   const state = await generatePkceRandomToken()
   const nonce = await generatePkceRandomToken()
   await secureStore.setItemAsync(
     PENDING_PKCE_STORAGE_KEY,
-    JSON.stringify({ state, nonce } satisfies PendingPkceRequest),
+    JSON.stringify({ state, nonce, createdAt: now() } satisfies PendingPkceRequest),
   )
   try {
     const authResult = await launcher({
@@ -502,8 +588,9 @@ export async function signInWithOidcPkce(
       state,
       nonce,
     })
+    assertCallbackIssuerMatches(authResult.iss, issuer)
     const pending = await readPendingPkceRequest(secureStore)
-    assertPkceResponseState(authResult.state, state, nonce, pending)
+    assertPkceResponseState(authResult.state, state, nonce, pending, now())
     await secureStore.deleteItemAsync(PENDING_PKCE_STORAGE_KEY)
     const exchanged = await exchangeOidcAuthorizationCode({
       tokenEndpoint,
@@ -512,16 +599,24 @@ export async function signInWithOidcPkce(
       codeVerifier: authResult.codeVerifier,
       redirectUri: authResult.redirectUri,
       fetch: connectOptions?.fetch,
-      now: connectOptions?.now,
+      now,
       allowInsecureHttp: connectOptions?.allowInsecureHttp,
     })
-    assertIdTokenNonceMatches(exchanged.tokens, nonce)
+    const verifiedUser = await verifyExchangedOidcUser({
+      idToken: exchanged.tokens.idToken,
+      issuer,
+      clientId: req.oidc.clientId,
+      nonce,
+      jwksUri,
+      now,
+      connectOptions,
+    })
     const session = buildOidcStoredSession({
       baseUrl: endpoint,
       tokenEndpoint,
       clientId: req.oidc.clientId,
       tokens: exchanged.tokens,
-      user: exchanged.user,
+      user: verifiedUser,
       environment: req.environment,
       role: req.role,
     })

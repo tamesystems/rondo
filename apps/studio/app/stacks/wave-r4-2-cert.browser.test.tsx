@@ -251,20 +251,19 @@ describe('R4-2 AT3: Run mode is honest about sample data and offline in real Chr
     ['ignition', 1280, LINE_STAGING_STACK],
     ['handheld', 760, LOT_TRANSFER_STACK],
   ] as const)(
-    'shows sample data without a green dot in the %s preview at %ipx wide',
+    'labels live embedded E1 runs honestly as Live E1 session in the %s preview at %ipx wide',
     async (preview, width, spec) => {
       await page.viewport(width, 800)
       const { host } = mountWorkbench(spec, { initialMode: 'run', initialPreview: preview })
       await nextFrames()
       const title = [...strip(host).querySelectorAll<HTMLElement>('span')].find(
-        (el) => el.textContent === 'E1 session · sample data',
+        (el) => el.textContent === 'Live E1 session',
       )!
       expect(title).toBeDefined()
       expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth)
       const dot = title.previousElementSibling as HTMLElement
       expect(dot.getAttribute('aria-hidden')).toBe('true')
-      expect(getComputedStyle(dot).backgroundColor).not.toBe(paintedColor(host, color.successText))
-      expect(strip(host).textContent).not.toContain('Live AIS')
+      expect(strip(host).textContent).not.toContain('sample data')
     },
   )
 

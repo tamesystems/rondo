@@ -317,7 +317,9 @@ function buildTransactionHooks(
           | undefined,
       }),
     invokeMutationStep: (binding: MutationBinding, attempt: ClaimedAttempt) =>
-      host.withCloseGuard(true, () => invokeMutation(e1, binding, attempt)),
+      host.withCloseGuard(true, () =>
+        invokeMutation(e1, binding, attempt, { effectMode: host.env.effectMode }),
+      ),
     onApplyTargetState: (stateKey: string, value: unknown) => {
       ticket.commit(() => {
         host.setStateRecord({ ...host.getState(), [stateKey]: value })
@@ -1508,7 +1510,9 @@ export async function syncSessionOfflineQueue(
               const startedAt = host.env.now()
               const invoked =
                 binding.mode === 'mutation'
-                  ? await invokeMutation(ticketE1, binding, attempt)
+                  ? await invokeMutation(ticketE1, binding, attempt, {
+                      effectMode: host.env.effectMode,
+                    })
                   : await invokeQuery(ticketE1, binding, entry.resolvedInputs, {
                       preparedPayload: entry.payload,
                     })

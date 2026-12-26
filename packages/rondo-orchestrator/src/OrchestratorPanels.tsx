@@ -902,9 +902,9 @@ export function renderContractTesterTab(props: ContractTesterPanelProps): RemixN
           <div mix={rowBetween}>
             <div mix={cardTitle}>Dry run results by step</div>
             <StatusBadge
-              tone={props.dryRun.valid ? 'success' : 'danger'}
+              tone={props.dryRun.valid ? 'info' : 'danger'}
               icon={props.dryRun.valid ? 'checkCircle' : 'xCircle'}
-              label={props.dryRun.valid ? 'Validation passed' : 'Validation failed'}
+              label={props.dryRun.valid ? 'Local dry-run passed' : 'Local dry-run failed'}
             />
           </div>
           {props.dryRunOutOfDate ? (

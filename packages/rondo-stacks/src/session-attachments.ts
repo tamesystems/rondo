@@ -154,6 +154,7 @@ export async function addSessionNativeAttachmentNote(
       const executed = await executeIntent(attempt, {
         client: activeE1.client,
         expectedKind: 'moText',
+        effectMode: host.env.effectMode,
       })
       if (executed.kind !== 'moText') {
         throw new Error(`Unexpected write intent kind "${executed.kind}" for Media Object text.`)
@@ -215,6 +216,7 @@ export async function uploadSessionNativeAttachmentFile(
         client: activeE1.client,
         mediaUploadBytes: file.bytes,
         expectedKind: 'moUpload',
+        effectMode: host.env.effectMode,
       })
       if (executed.kind !== 'moUpload') {
         throw new Error(`Unexpected write intent kind "${executed.kind}" for Media Object upload.`)
@@ -413,7 +415,7 @@ export async function sendSessionEmailSummary(
       const activeE1 = ticket.e1 ?? e1
       const invoked =
         binding.mode === 'mutation'
-          ? await invokeMutation(activeE1, binding, attempt)
+          ? await invokeMutation(activeE1, binding, attempt, { effectMode: host.env.effectMode })
           : await invokeQuery(activeE1, binding, inputs)
       if (invoked.kind === 'thrown') {
         throw invoked.error

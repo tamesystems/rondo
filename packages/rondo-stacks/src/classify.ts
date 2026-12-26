@@ -3,6 +3,9 @@ import {
   classifyMutationOutcome,
   classifyReadOutcome,
   isJdeError,
+  isSensitiveFieldKey,
+  REDACTED_VALUE,
+  redactInlineSecrets,
   type JdeMutationConfirmationEvidence,
   type JdeMutationOutcome,
   type JdeOperationEffect,
@@ -39,17 +42,25 @@ const MISSING_ACK_MESSAGE = 'JD Edwards replied without confirming the update.'
 const FAILURE_MESSAGE = 'JD Edwards reported a failure for this request.'
 const EXPIRED_MESSAGE = 'Your EnterpriseOne session expired. Sign in again to continue.'
 
+function redactSerializedField(key: string, value: unknown): unknown {
+  if (key !== '' && isSensitiveFieldKey(key)) {
+    return REDACTED_VALUE
+  }
+  return typeof value === 'string' ? redactInlineSecrets(value) : value
+}
+
 function serialize(response: unknown): string {
   let nodeCount = 0
   let textChars = 0
   return (
     JSON.stringify(response, (key, value: unknown) => {
       nodeCount += 1
-      textChars += key.length + (typeof value === 'string' ? value.length : 0)
+      const safeVal = redactSerializedField(key, value)
+      textChars += key.length + (typeof safeVal === 'string' ? safeVal.length : 0)
       if (nodeCount > RESPONSE_NODE_COUNT_MAX || textChars > RESPONSE_CHARS_MAX) {
         throw new Error('The response is too large to read')
       }
-      return value
+      return safeVal
     }) ?? ''
   )
 }
@@ -181,7 +192,7 @@ export function hasNotSentEvidence(error: unknown): boolean {
  *   expired session, untyped `Error`, or non-Error throw) to `uncertain` (`status: 'unknown'`).
  */
 export function classifyThrown(error: unknown): ClassifiedThrownError {
-  const message = error instanceof Error ? error.message : String(error)
+  const message = redactInlineSecrets(error instanceof Error ? error.message : String(error))
   if (hasNotSentEvidence(error)) {
     return {
       outcome: 'rejected',

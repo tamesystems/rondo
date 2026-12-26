@@ -31,6 +31,7 @@ export interface OidcDiscoveryDocument {
   readonly issuer: string
   readonly authorizationEndpoint: string
   readonly tokenEndpoint: string
+  readonly jwksUri?: string | undefined
   readonly userinfoEndpoint?: string | undefined
 }
 
@@ -430,10 +431,12 @@ export async function discoverOidcProvider(
     )
   }
   const userinfoEp = readNonEmptyString(reply.body, 'userinfo_endpoint')
+  const jwksEp = readNonEmptyString(reply.body, 'jwks_uri')
   return {
     issuer: issuerUrl,
     authorizationEndpoint: parseAisEndpoint(authEp, options),
     tokenEndpoint: parseAisEndpoint(tokenEp, options),
+    ...(jwksEp ? { jwksUri: parseAisEndpoint(jwksEp, options) } : {}),
     ...(userinfoEp ? { userinfoEndpoint: parseAisEndpoint(userinfoEp, options) } : {}),
   }
 }

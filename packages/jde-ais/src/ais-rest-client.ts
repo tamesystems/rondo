@@ -3,6 +3,7 @@ import {
   JdeError,
   mapAisServiceUrl,
   parseAisEndpoint,
+  redactInlineSecrets,
   type AisOrchestrationVersion,
   type ParseAisEndpointOptions,
 } from '@tamesystems/jde-wire'
@@ -182,7 +183,7 @@ async function readErrorSummary(response: FetchResponseLike, max?: number): Prom
           .then((body) => body.text)
           .catch(() => '')
       : (await readOperationResponseText(response, max)).slice(0, ERROR_BODY_CHARS_MAX)
-  return `HTTP ${response.status} ${response.statusText ?? ''} ${text}`.trim()
+  return redactInlineSecrets(`HTTP ${response.status} ${response.statusText ?? ''} ${text}`.trim())
 }
 
 async function assertHttpResponseOk(

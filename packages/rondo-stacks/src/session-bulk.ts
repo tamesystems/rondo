@@ -321,7 +321,9 @@ async function dispatchDurableBulkRow(options: {
       createId: () => createUniqueToken('bl-rev'),
       isRejectedError: isThrownNotSentRejection,
       dispatch: async (attempt): Promise<DispatchResult<InvokeBindingReplied>> => {
-        const invoked = await invokeMutation(e1, binding, attempt)
+        const invoked = await invokeMutation(e1, binding, attempt, {
+          effectMode: host.env.effectMode,
+        })
         if (invoked.kind === 'replied') {
           capturedReply = invoked.reply
           hasReply = true

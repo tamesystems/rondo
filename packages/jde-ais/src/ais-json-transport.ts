@@ -1,4 +1,4 @@
-import { classifyReply, isInvalidAisTokenReply } from '@tamesystems/jde-wire'
+import { classifyReply, isInvalidAisTokenReply, redactInlineSecrets } from '@tamesystems/jde-wire'
 
 import { AisSessionExpiredError, OutcomeUnknownError } from './errors.ts'
 import {
@@ -116,7 +116,7 @@ function extractHttpErrorText(parsed: unknown, label: string, status: number): s
   if (isPlainRecord(parsed)) {
     const msg = parsed['message']
     if (typeof msg === 'string' && msg.trim() !== '') {
-      return msg
+      return redactInlineSecrets(msg)
     }
   }
   return `${label} failed with HTTP ${status}.`

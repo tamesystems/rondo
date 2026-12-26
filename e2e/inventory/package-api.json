@@ -3,9 +3,9 @@
   "summary": {
     "packages": 10,
     "entryPoints": 40,
-    "total": 1444,
-    "runtime": 467,
-    "type": 977
+    "total": 1458,
+    "runtime": 475,
+    "type": 983
   },
   "packages": [
     "@tamesystems/durable-effects",
@@ -193,8 +193,8 @@
       "typesPath": "./dist/auth.d.mts",
       "defaultPath": "./dist/auth.mjs",
       "report": "packages/jde-ais/etc/jde-ais.auth.api.md",
-      "runtimeCount": 15,
-      "typeCount": 29
+      "runtimeCount": 17,
+      "typeCount": 33
     },
     {
       "packageName": "@tamesystems/jde-ais",
@@ -446,8 +446,8 @@
       "typesPath": "./dist/index.d.mts",
       "defaultPath": "./dist/index.mjs",
       "report": "packages/jde-wire/etc/jde-wire.api.md",
-      "runtimeCount": 56,
-      "typeCount": 40
+      "runtimeCount": 62,
+      "typeCount": 42
     },
     {
       "packageName": "@tamesystems/jde-wire",
@@ -6370,6 +6370,39 @@
       "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
     },
     {
+      "id": "@tamesystems/jde-ais/auth#OidcIdTokenVerifyOptions",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./auth",
+      "specifier": "@tamesystems/jde-ais/auth",
+      "name": "OidcIdTokenVerifyOptions",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-ais/auth#OidcJwk",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./auth",
+      "specifier": "@tamesystems/jde-ais/auth",
+      "name": "OidcJwk",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-ais/auth#OidcJwkSet",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./auth",
+      "specifier": "@tamesystems/jde-ais/auth",
+      "name": "OidcJwkSet",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
+    },
+    {
       "id": "@tamesystems/jde-ais/auth#OidcRefreshRequest",
       "packageName": "@tamesystems/jde-ais",
       "packageDir": "packages/jde-ais",
@@ -6458,6 +6491,17 @@
       "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
     },
     {
+      "id": "@tamesystems/jde-ais/auth#VerifiedOidcIdentity",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./auth",
+      "specifier": "@tamesystems/jde-ais/auth",
+      "name": "VerifiedOidcIdentity",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
+    },
+    {
       "id": "@tamesystems/jde-ais/auth#createAisTokenAuthClient",
       "packageName": "@tamesystems/jde-ais",
       "packageDir": "packages/jde-ais",
@@ -6524,6 +6568,17 @@
       "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
     },
     {
+      "id": "@tamesystems/jde-ais/auth#fetchOidcJwks",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./auth",
+      "specifier": "@tamesystems/jde-ais/auth",
+      "name": "fetchOidcJwks",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
+    },
+    {
       "id": "@tamesystems/jde-ais/auth#isAisAuthError",
       "packageName": "@tamesystems/jde-ais",
       "packageDir": "packages/jde-ais",
@@ -6563,6 +6618,17 @@
       "subpath": "./auth",
       "specifier": "@tamesystems/jde-ais/auth",
       "name": "refreshOidcTokens",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-ais/auth#verifyOidcIdToken",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./auth",
+      "specifier": "@tamesystems/jde-ais/auth",
+      "name": "verifyOidcIdToken",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
@@ -15467,6 +15533,17 @@
       "report": "packages/jde-wire/etc/jde-wire.api.md"
     },
     {
+      "id": "@tamesystems/jde-wire#REDACTED_VALUE",
+      "packageName": "@tamesystems/jde-wire",
+      "packageDir": "packages/jde-wire",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-wire",
+      "name": "REDACTED_VALUE",
+      "kind": "const",
+      "surface": "runtime",
+      "report": "packages/jde-wire/etc/jde-wire.api.md"
+    },
+    {
       "id": "@tamesystems/jde-wire#REPLY_DEPTH_MAX",
       "packageName": "@tamesystems/jde-wire",
       "packageDir": "packages/jde-wire",
@@ -15497,6 +15574,28 @@
       "name": "RESPONSE_BYTES_MAX",
       "kind": "const",
       "surface": "runtime",
+      "report": "packages/jde-wire/etc/jde-wire.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-wire#RedactDiagnosticOptions",
+      "packageName": "@tamesystems/jde-wire",
+      "packageDir": "packages/jde-wire",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-wire",
+      "name": "RedactDiagnosticOptions",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-wire/etc/jde-wire.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-wire#SecretString",
+      "packageName": "@tamesystems/jde-wire",
+      "packageDir": "packages/jde-wire",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-wire",
+      "name": "SecretString",
+      "kind": "interface",
+      "surface": "type",
       "report": "packages/jde-wire/etc/jde-wire.api.md"
     },
     {
@@ -15775,6 +15874,17 @@
       "report": "packages/jde-wire/etc/jde-wire.api.md"
     },
     {
+      "id": "@tamesystems/jde-wire#createSecretString",
+      "packageName": "@tamesystems/jde-wire",
+      "packageDir": "packages/jde-wire",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-wire",
+      "name": "createSecretString",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-wire/etc/jde-wire.api.md"
+    },
+    {
       "id": "@tamesystems/jde-wire#decodeOperationResponse",
       "packageName": "@tamesystems/jde-wire",
       "packageDir": "packages/jde-wire",
@@ -16006,6 +16116,17 @@
       "report": "packages/jde-wire/etc/jde-wire.api.md"
     },
     {
+      "id": "@tamesystems/jde-wire#isSensitiveFieldKey",
+      "packageName": "@tamesystems/jde-wire",
+      "packageDir": "packages/jde-wire",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-wire",
+      "name": "isSensitiveFieldKey",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-wire/etc/jde-wire.api.md"
+    },
+    {
       "id": "@tamesystems/jde-wire#isStandardSchema",
       "packageName": "@tamesystems/jde-wire",
       "packageDir": "packages/jde-wire",
@@ -16144,6 +16265,39 @@
       "subpath": ".",
       "specifier": "@tamesystems/jde-wire",
       "name": "parseValidUbeJobNumber",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-wire/etc/jde-wire.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-wire#pseudonymizeIdentifier",
+      "packageName": "@tamesystems/jde-wire",
+      "packageDir": "packages/jde-wire",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-wire",
+      "name": "pseudonymizeIdentifier",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-wire/etc/jde-wire.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-wire#redactDiagnosticValue",
+      "packageName": "@tamesystems/jde-wire",
+      "packageDir": "packages/jde-wire",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-wire",
+      "name": "redactDiagnosticValue",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-wire/etc/jde-wire.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-wire#redactInlineSecrets",
+      "packageName": "@tamesystems/jde-wire",
+      "packageDir": "packages/jde-wire",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-wire",
+      "name": "redactInlineSecrets",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde-wire/etc/jde-wire.api.md"

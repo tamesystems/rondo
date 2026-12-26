@@ -18,6 +18,13 @@ export {
   isAisSessionExpiredError,
 } from './errors.ts'
 export type { AisAuthErrorCode, AisAuthErrorDetails, AisDispatchState } from './errors.ts'
+export { fetchOidcJwks, verifyOidcIdToken } from './oidc-verify.ts'
+export type {
+  OidcIdTokenVerifyOptions,
+  OidcJwk,
+  OidcJwkSet,
+  VerifiedOidcIdentity,
+} from './oidc-verify.ts'
 export {
   createOidcTokenManager,
   decodeJwtClaims,

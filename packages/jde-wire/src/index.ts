@@ -55,6 +55,15 @@ export type {
   PartialCommitEvidence,
 } from './operation.ts'
 export {
+  createSecretString,
+  isSensitiveFieldKey,
+  pseudonymizeIdentifier,
+  REDACTED_VALUE,
+  redactDiagnosticValue,
+  redactInlineSecrets,
+} from './redact.ts'
+export type { RedactDiagnosticOptions, SecretString } from './redact.ts'
+export {
   classifyMutationOutcome,
   classifyOutcome,
   classifyReadOutcome,

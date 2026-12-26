@@ -713,6 +713,13 @@ function renderPlayerBody(options: PlayerBodyOptions): RemixNode {
     return (
       <div mix={[stackGap, options.measureViewport]}>
         {runningAppChrome(options, e1, activeSpec)}
+        {options.launcher.isOfflineMock ? (
+          <Banner
+            tone="info"
+            headline="Simulated offline preview"
+            guidance="Running against the local JDE mock; nothing is sent to JD Edwards."
+          />
+        ) : null}
         {options.personalizeOpen
           ? renderPlayerPersonalizePanel({
               spec: activeSpec,
@@ -725,7 +732,7 @@ function renderPlayerBody(options: PlayerBodyOptions): RemixNode {
         <StackRenderer
           spec={applyPersonalizeOverlay(activeSpec, options.personalizeOverlay)}
           enterpriseOne={e1}
-          effectMode="live"
+          effectMode={options.launcher.isOfflineMock ? 'demo' : 'live'}
           roles={options.roles}
           viewport={options.viewport}
           operatingContext={options.operatingContext}
@@ -929,6 +936,7 @@ function renderTrustConfigurationError(
 function renderEmbeddedPlayer(
   spec: StackSpec,
   e1: EnterpriseOne,
+  isOfflineMock: boolean,
   theme: ThemeMode,
   operatingContext: HostOperatingContext | undefined,
   onSwitchBranchPlant: (branchPlant: string) => void,
@@ -943,10 +951,17 @@ function renderEmbeddedPlayer(
       class={theme === 'dark' ? 'oj-color-invert' : undefined}
       mix={[embedMain, measureViewport]}
     >
+      {isOfflineMock ? (
+        <Banner
+          tone="info"
+          headline="Simulated offline preview"
+          guidance="Running against the local JDE mock; nothing is sent to JD Edwards."
+        />
+      ) : null}
       <StackRenderer
         spec={spec}
         enterpriseOne={e1}
-        effectMode="live"
+        effectMode={isOfflineMock ? 'demo' : 'live'}
         roles={roles}
         viewport={viewport}
         operatingContext={operatingContext}
@@ -1068,16 +1083,20 @@ function createPlayerCatalogLoader(options: {
   }
 }
 
+function resolveInitialPlayerTheme(): ThemeMode {
+  const urlTheme =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('theme') : null
+  if (urlTheme === 'dark' || urlTheme === 'light' || urlTheme === 'high-contrast') {
+    return urlTheme
+  }
+  return readSavedTheme()
+}
+
 /** Mode A Single-Deploy HyperCard Player: loads authorized Stacks from JDE Media Objects. */
 export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
   const st = createInitialPlayerState()
   const onRender = () => requestRender(handle)
-  const urlTheme =
-    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('theme') : null
-  let theme: ThemeMode =
-    urlTheme === 'dark' || urlTheme === 'light' || urlTheme === 'high-contrast'
-      ? urlTheme
-      : readSavedTheme()
+  let theme: ThemeMode = resolveInitialPlayerTheme()
   let personalizeOpen = false
   let moreOpen = false
   let personalizeOverlay: StackPersonalizeOverlay = { hiddenColumns: [] }
@@ -1133,6 +1152,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
       return renderEmbeddedPlayer(
         st.activeSpec,
         e1,
+        conn.isOfflineMock,
         theme,
         activeOperatingContext,
         switchBranchPlant,

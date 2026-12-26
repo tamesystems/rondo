@@ -32,7 +32,7 @@ import {
   type WorkflowDoc,
 } from './component-codecs.ts'
 import {
-  assertConnectionExportAllowed,
+  assertComponentExportAllowed,
   isConnectionSecretWirePath,
   type ConnectionSecretReplacement,
 } from './connection-editor-model.ts'
@@ -1663,9 +1663,7 @@ export function buildWorkbenchGitBundle(
     )
   }
   const wire = currentWireSnapshot(doc)
-  if (doc.family === 'connection') {
-    assertConnectionExportAllowed(wire, options?.pendingConnectionSecrets)
-  }
+  assertComponentExportAllowed(doc.family, wire, options?.pendingConnectionSecrets)
   const id = workbenchDocumentIdentity(doc)
   const diffs = diffWorkbenchDocEntries(doc)
   const slug =

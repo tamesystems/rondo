@@ -54,6 +54,9 @@ export function commitsRowsSeparately(input: {
 }): boolean;
 
 // @public
+export function createSecretString(value: string): SecretString;
+
+// @public
 export function decodeOperationResponse<Input, Output>(operation: JdeOperation<Input, Output>, raw: unknown, partialCommit?: PartialCommitEvidence): DecodeOperationResult<Output>;
 
 // @public
@@ -189,6 +192,9 @@ export function isMutationConfirmationEvidence(value: unknown): value is JdeMuta
 
 // @public
 export function isNamedFormAck(value: unknown, formKey: `fs_${string}`, predicate?: (body: unknown) => boolean): boolean;
+
+// @public
+export function isSensitiveFieldKey(key: string): boolean;
 
 // @public
 export function isStandardSchema(value: unknown): value is StandardSchemaV1;
@@ -425,6 +431,26 @@ export interface PartialCommitEvidence {
 }
 
 // @public
+export function pseudonymizeIdentifier(value: string, salt: string, prefix?: string): string;
+
+// @public
+export interface RedactDiagnosticOptions {
+    // (undocumented)
+    readonly knownSecrets?: readonly string[] | undefined;
+    // (undocumented)
+    readonly maxDepth?: number | undefined;
+}
+
+// @public
+export function redactDiagnosticValue(value: unknown, options?: RedactDiagnosticOptions): unknown;
+
+// @public
+export const REDACTED_VALUE = "[REDACTED]";
+
+// @public
+export function redactInlineSecrets(text: string, knownSecrets?: readonly string[]): string;
+
+// @public
 export const REPLY_DEPTH_MAX: number;
 
 // @public
@@ -432,6 +458,20 @@ export const REPLY_NODES_MAX: number;
 
 // @public
 export const RESPONSE_BYTES_MAX: number;
+
+// @public
+export interface SecretString {
+    // (undocumented)
+    [Symbol.toPrimitive](): string;
+    // (undocumented)
+    exposeSecret(): string;
+    // (undocumented)
+    toJSON(): string;
+    // (undocumented)
+    toString(): string;
+    // (undocumented)
+    valueOf(): string;
+}
 
 // @public
 export interface ServletEndpointEvidence {

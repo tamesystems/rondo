@@ -84,10 +84,10 @@ function mountRun(spec: StackSpec, preview: StagePreviewMode) {
 const sessionStrip = (host: HTMLElement) =>
   host.querySelector<HTMLElement>('[aria-label="Run-mode simulator"]')
 
-describe('R4-2 AT3: the Run session strip says sample data until Studio holds AIS', () => {
-  it('says Live only for a session that is not the mock and has its own AIS connection', () => {
+describe('R4-2 AT3 / GC-1.4: the Run session strip matches active effectMode truthfully', () => {
+  it('says sample data only for the offline mock and labels embedded E1 runs as live', () => {
     expect(resolveRunConnectionLabel(false, true)).toBe('Live AIS')
-    expect(resolveRunConnectionLabel(false, false)).toBe('E1 session · sample data')
+    expect(resolveRunConnectionLabel(false, false)).toBe('Live E1 session')
     expect(resolveRunConnectionLabel(true, false)).toBe('Offline Sandbox · sample data')
     // The offline mock is never live, whatever the toolbar holds.
     expect(resolveRunConnectionLabel(true, true)).toBe('Offline Sandbox · sample data')
@@ -97,13 +97,16 @@ describe('R4-2 AT3: the Run session strip says sample data until Studio holds AI
     ['desktop', LOT_TRANSFER_STACK],
     ['handheld', LOT_TRANSFER_STACK],
     ['ignition', LINE_STAGING_STACK],
-  ] as const)('marks the %s preview as sample data, like Design', (preview, spec) => {
-    const { host } = mountRun(spec, preview)
-    expect(buttonByText(host, 'Connect AIS')).toBeDefined()
-    const strip = sessionStrip(host)
-    expect(strip?.textContent).toContain('E1 session · sample data')
-    expect(strip?.textContent).not.toContain('Live AIS')
-  })
+  ] as const)(
+    'labels the %s preview truthfully as Live E1 session when effectMode is live',
+    (preview, spec) => {
+      const { host } = mountRun(spec, preview)
+      expect(buttonByText(host, 'Connect AIS')).toBeDefined()
+      const strip = sessionStrip(host)
+      expect(strip?.textContent).toContain('Live E1 session')
+      expect(strip?.textContent).not.toContain('sample data')
+    },
+  )
 
   it('shows a one-line offline notice with the queued count and no outbox jargon', () => {
     const { host, root } = mountRun(LOT_TRANSFER_STACK, 'handheld')

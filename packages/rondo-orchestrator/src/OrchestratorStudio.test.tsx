@@ -766,8 +766,8 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     clickButton(container, 'Start dry run')
     await flushMicrotasks()
-    expect(container.querySelector('[title="Validation passed"]')?.textContent).toBe(
-      'Validation passed',
+    expect(container.querySelector('[title="Local dry-run passed"]')?.textContent).toBe(
+      'Local dry-run passed',
     )
 
     clickButton(container, 'Run all tests locally')

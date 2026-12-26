@@ -1,3 +1,9 @@
+import {
+  isSensitiveFieldKey,
+  REDACTED_VALUE,
+  redactDiagnosticValue,
+  redactInlineSecrets,
+} from '@tamesystems/jde-wire'
 import type { EnterpriseUser } from '@tamesystems/rondo-host'
 
 import type { StackSpec } from './spec.ts'
@@ -13,9 +19,14 @@ export interface SupportBundleOptions {
   readonly notice?: ExecutionNotice | undefined
   readonly activeFilters?: Readonly<Record<string, unknown>> | undefined
   readonly timestamp?: string | undefined
+  /** Optional active session secrets to sweep verbatim from every rendered field. */
+  readonly knownSecrets?: readonly string[] | undefined
 }
 
-function summarizeActiveFilters(filters: Readonly<Record<string, unknown>> | undefined): string {
+function summarizeActiveFilters(
+  filters: Readonly<Record<string, unknown>> | undefined,
+  knownSecrets?: readonly string[],
+): string {
   if (filters === undefined) {
     return 'None'
   }
@@ -33,29 +44,38 @@ function summarizeActiveFilters(filters: Readonly<Record<string, unknown>> | und
   if (pairs.length === 0) {
     return 'None'
   }
-  return pairs.map(([key, val]) => `${key}=${JSON.stringify(val)}`).join(', ')
+  return pairs
+    .map(([key, val]) => {
+      if (isSensitiveFieldKey(key)) {
+        return `${key}=${JSON.stringify(REDACTED_VALUE)}`
+      }
+      const redacted = redactDiagnosticValue(val, { knownSecrets })
+      return `${key}=${JSON.stringify(redacted)}`
+    })
+    .join(', ')
 }
 
 /** Generates a paste-ready ServiceNow / Jira diagnostic report from the live Stack session. */
 export function buildSupportBundle(options: SupportBundleOptions): string {
-  const { spec, user, activeCardId, activity, notice, activeFilters } = options
+  const { spec, user, activeCardId, activity, notice, activeFilters, knownSecrets } = options
   const activeCard = spec.cards.find((c) => c.id === activeCardId)
   const ts = options.timestamp ?? new Date().toISOString()
+  const scrub = (text: string) => redactInlineSecrets(text, knownSecrets)
   const lines: string[] = [
-    `# E1 Stack Support Bundle — ${spec.meta.title}`,
+    `# E1 Stack Support Bundle — ${scrub(spec.meta.title)}`,
     '',
-    `- **Captured:** ${ts}`,
-    `- **Stack ID:** \`${spec.meta.id}\` (v${spec.version})`,
-    `- **Active Card:** ${activeCard?.title ?? activeCardId} (\`${activeCardId}\`)`,
-    `- **JDE User:** ${user.userId || '(unknown)'} · **Environment:** ${user.environment ?? '(unknown)'}`,
-    `- **Active Filters:** ${summarizeActiveFilters(activeFilters)}`,
+    `- **Captured:** ${scrub(ts)}`,
+    `- **Stack ID:** \`${scrub(spec.meta.id)}\` (v${spec.version})`,
+    `- **Active Card:** ${scrub(activeCard?.title ?? activeCardId)} (\`${scrub(activeCardId)}\`)`,
+    `- **JDE User:** ${user.userId ? scrub(user.userId) : '(unknown)'} · **Environment:** ${user.environment ? scrub(user.environment) : '(unknown)'}`,
+    `- **Active Filters:** ${summarizeActiveFilters(activeFilters, knownSecrets)}`,
   ]
   if (notice !== undefined) {
     lines.push(
-      `- **Last Notice (${notice.status.toUpperCase()}):** ${notice.headline} — ${notice.guidance}`,
+      `- **Last Notice (${notice.status.toUpperCase()}):** ${scrub(notice.headline)} — ${scrub(notice.guidance)}`,
     )
     if (notice.technicalDetail !== undefined) {
-      lines.push(`- **Technical Detail:** ${notice.technicalDetail}`)
+      lines.push(`- **Technical Detail:** ${scrub(notice.technicalDetail)}`)
     }
   }
   lines.push('', `## Recent JD Edwards Calls (${Math.min(activity.length, 15)})`)
@@ -64,7 +84,7 @@ export function buildSupportBundle(options: SupportBundleOptions): string {
   } else {
     for (const entry of activity.slice(0, 15)) {
       lines.push(
-        `- \`[${entry.timestamp}]\` **${entry.status.toUpperCase()}** \`${entry.orchestration}\` (${entry.durationMs}ms) — ${entry.inputsSummary} · ${entry.message}`,
+        `- \`[${scrub(entry.timestamp)}]\` **${entry.status.toUpperCase()}** \`${scrub(entry.orchestration)}\` (${entry.durationMs}ms) — ${scrub(entry.inputsSummary)} · ${scrub(entry.message)}`,
       )
     }
   }

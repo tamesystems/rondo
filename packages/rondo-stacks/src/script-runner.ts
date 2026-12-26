@@ -187,12 +187,15 @@ async function invokeDurableScriptMutation(options: {
     executionEnvelope: bridge.executionEnvelope,
     now: bridge.env.now(),
   })
+  const runtimeEnv = bridge.env
   const dispatched = await dispatchPreparedMutation<InvokeBindingReplied>({
     unit,
-    env: bridge.env,
+    env: runtimeEnv,
     beforeSend: bridge.beforeSend,
     send: async (attempt) => {
-      const invoked = await invokeMutation(bridge.enterpriseOne, binding, attempt)
+      const invoked = await invokeMutation(bridge.enterpriseOne, binding, attempt, {
+        effectMode: runtimeEnv.effectMode,
+      })
       if (invoked.kind === 'thrown') {
         throw invoked.error
       }

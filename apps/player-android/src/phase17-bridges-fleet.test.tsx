@@ -402,7 +402,8 @@ describe('Phase 17 — Native Device Bridges, Canvas Signature, UBE PDF, Alerts 
       environment: string
       fleetHealth: { totalCalls: number }
     }
-    expect(parsedBundle.deviceId).toBe(inDevice)
+    expect(parsedBundle.deviceId).toMatch(/^dev-[0-9a-f]{16}$/)
+    expect(parsedBundle.deviceId).not.toBe(inDevice)
     expect(parsedBundle.environment).toBe('JPD920')
     expect(parsedBundle.fleetHealth.totalCalls).toBe(0)
   })

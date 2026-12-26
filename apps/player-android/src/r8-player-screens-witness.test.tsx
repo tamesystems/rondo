@@ -57,11 +57,13 @@ async function flush(turns = 8): Promise<void> {
   }
 }
 
-function createMemoryRuntimeEnv(): StackRuntimeEnv {
+function createMemoryRuntimeEnv(
+  effectMode: StackRuntimeEnv['effectMode'] = 'read-only',
+): StackRuntimeEnv {
   const map = new Map<string, string>()
   return {
     ownerId: 'r8-android-witness',
-    effectMode: 'read-only',
+    effectMode,
     now: () => Date.now(),
     locks: () => undefined,
     storage: () => ({
@@ -281,7 +283,7 @@ describe('R8 Android Player screens witness', () => {
           initialEnterpriseOne={expiredHost}
           initialStacks={[buildReauthSpec()]}
           onReauthenticate={async () => refreshedHost}
-          runtimeEnv={createMemoryRuntimeEnv()}
+          runtimeEnv={createMemoryRuntimeEnv('live')}
           secureStore={createFakeSecureStore()}
         />,
       )

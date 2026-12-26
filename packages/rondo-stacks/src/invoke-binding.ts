@@ -20,6 +20,7 @@ import {
   type OrchestrationPayload,
 } from '@tamesystems/rondo-host'
 
+import type { StackEffectMode } from './bulk-recovery.ts'
 import {
   classifyBindingOutcome,
   classifyJdeMutationOutcome,
@@ -309,6 +310,7 @@ async function executeValidatedMutation(
   e1: EnterpriseOne,
   binding: MutationBinding,
   attempt: ClaimedAttempt,
+  effectMode?: StackEffectMode,
 ): Promise<InvokeMutationResult> {
   try {
     const expectedKind = binding.formService !== undefined ? 'formService' : 'orchestration'
@@ -316,6 +318,7 @@ async function executeValidatedMutation(
       e1,
       expectedKind,
       expectedOrchestration: binding.name,
+      ...(effectMode !== undefined ? { effectMode } : {}),
     })
     if (executed.kind === 'formService') {
       const outcome = classifyFormServiceRawReply(
@@ -418,6 +421,7 @@ export async function invokeMutation(
   e1: EnterpriseOne,
   binding: MutationBinding,
   attempt: ClaimedAttempt,
+  options?: { readonly effectMode?: StackEffectMode | undefined },
 ): Promise<InvokeMutationResult> {
   const intentError = validateBindingIntent(binding)
   if (intentError !== undefined) {
@@ -436,7 +440,7 @@ export async function invokeMutation(
     )
   }
   if (!binding.confirmationEvidence?.requireReadback) {
-    return executeValidatedMutation(e1, binding, attempt)
+    return executeValidatedMutation(e1, binding, attempt, options?.effectMode)
   }
   // Only a clean write satisfying all reply criteria can advance to the separate read.
   const { requireReadback, ...criteria } = binding.confirmationEvidence
@@ -449,6 +453,7 @@ export async function invokeMutation(
         : undefined,
     },
     attempt,
+    options?.effectMode,
   )
   if (result.kind === 'thrown' || result.outcome.status !== 'success') {
     return result

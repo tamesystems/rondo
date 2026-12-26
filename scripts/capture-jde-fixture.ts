@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
+import { sanitizeCapturedPayload } from '../packages/jde-testing/src/sanitize.ts'
+
 import {
   CAPTURE_ENVIRONMENTS,
   CAPTURE_KINDS,
@@ -16,50 +18,9 @@ import {
 // Usage:
 //   pnpm capture:jde --page=stacks --orchestration=ORCH --env=JDV920 --input=reply.json [--kind=ordinary|grouped] [--status=200]
 
-const SENSITIVE_KEY =
-  /(?:PASSWORD|PASSWD|SECRET|TOKEN|AUTHORIZATION|COOKIE|USERNAME|USERID|WORKSTNID|WORKSTATION(?:ID)?|CLOCK(?:NO|NUM(?:BER)?)|EMPLOYEE(?:ID|NUMBER|NUM)?|EMPID|EMAIL|DEVICENAME|ADDRESSNUMBER|ABNUMBER|AN8|SSN|ALPH|TORG|USER|UPMJ|JASHOST|DEFAULTJASSERVER|HOSTNAME|MACHINENAME|SERVERHOST|EXEHOST)$/i
-
-const EXACT_SENSITIVE_KEY = /^(?:RID|JOBN)$/i
-
-const PRIVATE_TEXT =
-  /\b(?:Bearer\s+\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<![?&])(?:user(?:name|[ _]id)?|clock(?:[ _]number)?|employee(?:[ _]id)?|password|token|secret)\s*[:=#]\s*[^,;&\s]+)/gi
-
-const URL_ORIGIN = /\bhttps?:\/\/(?!ais\.example\.com\b)[^/\s"']+/gi
-const URL_QUERY_SECRET = /([?&](?:token|deviceName|password|secret|rid)=)[^&#\s"']+/gi
-
-function isSensitiveKey(name: string): boolean {
-  const normalized = name.replace(/\s*\[[^\]]+\]\s*$/, '').replaceAll(/[^a-z0-9]/gi, '')
-  return EXACT_SENSITIVE_KEY.test(normalized) || SENSITIVE_KEY.test(normalized)
-}
-
-function redactValue(entry: unknown): unknown {
-  return typeof entry === 'number' ? 0 : '[REDACTED]'
-}
-
 /** Recursively redacts sensitive field names, name/value AIS input tuples, and inline secrets/PII. */
 export function sanitizeJdePayload(value: unknown): unknown {
-  if (typeof value === 'string') {
-    return value
-      .replaceAll(URL_QUERY_SECRET, '$1[REDACTED]')
-      .replaceAll(URL_ORIGIN, 'https://ais.example.com')
-      .replaceAll(PRIVATE_TEXT, '[REDACTED]')
-  }
-  if (Array.isArray(value)) {
-    return value.map(sanitizeJdePayload)
-  }
-  if (value === null || typeof value !== 'object') {
-    return value
-  }
-  const record = value as Record<string, unknown>
-  const isSensitiveTuple = typeof record.name === 'string' && isSensitiveKey(record.name)
-  return Object.fromEntries(
-    Object.entries(record).map(([key, entry]) => [
-      key,
-      isSensitiveKey(key) || (isSensitiveTuple && key === 'value')
-        ? redactValue(entry)
-        : sanitizeJdePayload(entry),
-    ]),
-  )
+  return sanitizeCapturedPayload(value)
 }
 
 export interface CaptureOptions {

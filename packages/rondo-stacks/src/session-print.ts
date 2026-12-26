@@ -222,7 +222,11 @@ async function runSessionPrintZpl(
         env: host.env,
         beforeSend: () => ticket.isCurrent(),
         send: async (attempt) => {
-          const execution = await executeIntent(attempt, { printer, expectedKind: 'print' })
+          const execution = await executeIntent(attempt, {
+            printer,
+            expectedKind: 'print',
+            effectMode: host.env.effectMode,
+          })
           return {
             acknowledged: execution.kind === 'print' && execution.receipt.acknowledged,
           }

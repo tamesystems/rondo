@@ -1,9 +1,29 @@
-import { describe, expect, it, vi } from 'vite-plus/test'
+import { beforeAll, describe, expect, it, vi } from 'vite-plus/test'
 
 import { OidcPkceError, signInWithOidcPkce, type SecureKeyValueStore } from './secure-session.ts'
 
 const PENDING_KEY = 'e1_player_oidc_pkce_pending_v1'
 const SESSION_KEY = 'e1_player_ais_session_v1'
+const FIXED_NOW_MS = 1_700_000_000_000
+const FIXED_NOW_SEC = Math.floor(FIXED_NOW_MS / 1_000)
+
+let signingKey!: CryptoKey
+let publicJwk!: Record<string, unknown>
+
+beforeAll(async () => {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+    'sign',
+    'verify',
+  ])
+  signingKey = pair.privateKey
+  publicJwk = {
+    ...((await crypto.subtle.exportKey('jwk', pair.publicKey)) as Record<string, unknown>),
+    kty: 'EC',
+    kid: 'idp-ec-1',
+    use: 'sig',
+    alg: 'ES256',
+  }
+})
 
 function createMemoryStore(): SecureKeyValueStore & { readonly map: Map<string, string> } {
   const map = new Map<string, string>()
@@ -21,15 +41,29 @@ function createMemoryStore(): SecureKeyValueStore & { readonly map: Map<string, 
   }
 }
 
-function fakeJwt(claims: Record<string, unknown>): string {
+async function signedJwt(claims: Record<string, unknown>, tamper = false): Promise<string> {
   const encode = (value: unknown) =>
     Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')
-  return `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode(claims)}.sig`
+  const header = { alg: 'ES256', typ: 'JWT', kid: 'idp-ec-1' }
+  const input = `${encode(header)}.${encode(claims)}`
+  const sig = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      signingKey,
+      new TextEncoder().encode(input),
+    ),
+  )
+  if (tamper && sig.length > 0) {
+    sig[0] = (sig[0] ?? 0) ^ 0xff
+  }
+  return `${input}.${Buffer.from(sig).toString('base64url')}`
 }
 
 interface TokenResponseOptions {
   readonly nonceForCode: (code: string) => string | undefined
   readonly token?: string
+  readonly tamperSignature?: boolean
+  readonly issuerOverride?: string
 }
 
 function createOidcFetch(options: TokenResponseOptions) {
@@ -49,9 +83,16 @@ function createOidcFetch(options: TokenResponseOptions) {
           issuer: 'https://idp.example.com',
           authorization_endpoint: 'https://idp.example.com/authorize',
           token_endpoint: 'https://idp.example.com/token',
+          jwks_uri: 'https://idp.example.com/jwks.json',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       )
+    }
+    if (href === 'https://idp.example.com/jwks.json') {
+      return new Response(JSON.stringify({ keys: [publicJwk] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
     }
     if (href === 'https://idp.example.com/token') {
       const body = typeof init?.body === 'string' ? init.body : ''
@@ -59,13 +100,20 @@ function createOidcFetch(options: TokenResponseOptions) {
       const code = params.get('code') ?? ''
       const nonce = options.nonceForCode(code)
       calls.push({ code, nonce })
+      const claims: Record<string, unknown> = {
+        iss: options.issuerOverride ?? 'https://idp.example.com',
+        aud: 'e1-android',
+        sub: 'SUB-1',
+        exp: FIXED_NOW_SEC + 3600,
+        ...(nonce === undefined ? {} : { nonce }),
+      }
       return new Response(
         JSON.stringify({
           access_token: options.token ?? 'access-token-1',
           refresh_token: 'refresh-token-1',
           token_type: 'Bearer',
           expires_in: 3600,
-          id_token: fakeJwt(nonce === undefined ? { sub: 'SUB-1' } : { sub: 'SUB-1', nonce }),
+          id_token: await signedJwt(claims, options.tamperSignature),
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       )
@@ -87,6 +135,7 @@ function captureNonceFrom(
     readonly codeVerifier: string
     readonly redirectUri: string
     readonly state?: string | undefined
+    readonly iss?: string | undefined
   }>,
 ): {
   readonly launchAuth: (options: {
@@ -99,6 +148,7 @@ function captureNonceFrom(
     readonly codeVerifier: string
     readonly redirectUri: string
     readonly state?: string | undefined
+    readonly iss?: string | undefined
   }>
   readonly nonceByCode: Map<string, string>
 } {
@@ -113,8 +163,8 @@ function captureNonceFrom(
   }
 }
 
-describe('Android OIDC PKCE state and nonce validation', () => {
-  it('generates state and nonce, persists them only for the in-flight request, and clears them on success', async () => {
+describe('Android OIDC PKCE state, nonce, and cryptographic JWKS validation', () => {
+  it('generates state and nonce, verifies ID token via JWKS, and clears pending state on success', async () => {
     const store = createMemoryStore()
     const observed: { readonly state: string; readonly nonce: string }[] = []
     const { launchAuth, nonceByCode } = captureNonceFrom(async (options) => {
@@ -125,6 +175,7 @@ describe('Android OIDC PKCE state and nonce validation', () => {
         codeVerifier: 'verifier-happy',
         redirectUri: 'e1player://auth/callback',
         state: options.state,
+        iss: 'https://idp.example.com',
       }
     })
     const { fetch } = createOidcFetch({
@@ -134,7 +185,7 @@ describe('Android OIDC PKCE state and nonce validation', () => {
 
     const signedIn = await signInWithOidcPkce({ ...baseRequest, launchAuth }, store, {
       fetch,
-      now: () => 1_700_000_000_000,
+      now: () => FIXED_NOW_MS,
     })
 
     expect(observed).toHaveLength(1)
@@ -144,6 +195,82 @@ describe('Android OIDC PKCE state and nonce validation', () => {
     expect(signedIn.session.token).toBe('token-happy')
     expect(store.map.has(PENDING_KEY)).toBe(false)
     expect(store.map.has(SESSION_KEY)).toBe(true)
+  })
+
+  it('refuses a tampered ID token signature and stores nothing', async () => {
+    const store = createMemoryStore()
+    const { launchAuth, nonceByCode } = captureNonceFrom(async (options) => ({
+      code: 'code-tampered',
+      codeVerifier: 'verifier-tampered',
+      redirectUri: 'e1player://auth/callback',
+      state: options.state,
+    }))
+    const { fetch } = createOidcFetch({
+      nonceForCode: (code) => nonceByCode.get(code),
+      tamperSignature: true,
+    })
+
+    const error = await signInWithOidcPkce({ ...baseRequest, launchAuth }, store, {
+      fetch,
+      now: () => FIXED_NOW_MS,
+    }).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(OidcPkceError)
+    expect((error as OidcPkceError).code).toBe('id-token-invalid')
+    expect(store.map.has(SESSION_KEY)).toBe(false)
+  })
+
+  it('refuses a callback issuer mismatch (RFC 9207) before token exchange', async () => {
+    const store = createMemoryStore()
+    const { fetch, calls } = createOidcFetch({ nonceForCode: () => undefined })
+
+    const error = await signInWithOidcPkce(
+      {
+        ...baseRequest,
+        launchAuth: async (options) => ({
+          code: 'code-bad-iss',
+          codeVerifier: 'verifier-bad-iss',
+          redirectUri: 'e1player://auth/callback',
+          state: options.state,
+          iss: 'https://attacker-idp.example.com',
+        }),
+      },
+      store,
+      { fetch, now: () => FIXED_NOW_MS },
+    ).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(OidcPkceError)
+    expect((error as OidcPkceError).code).toBe('issuer-mismatch')
+    expect(calls).toHaveLength(0)
+    expect(store.map.has(SESSION_KEY)).toBe(false)
+  })
+
+  it('refuses an expired pending PKCE request', async () => {
+    const store = createMemoryStore()
+    let clock = FIXED_NOW_MS
+    const { fetch, calls } = createOidcFetch({ nonceForCode: () => undefined })
+
+    const error = await signInWithOidcPkce(
+      {
+        ...baseRequest,
+        launchAuth: async (options) => {
+          clock += 11 * 60_000
+          return {
+            code: 'code-expired',
+            codeVerifier: 'verifier-expired',
+            redirectUri: 'e1player://auth/callback',
+            state: options.state,
+          }
+        },
+      },
+      store,
+      { fetch, now: () => clock },
+    ).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(OidcPkceError)
+    expect((error as OidcPkceError).code).toBe('state-expired')
+    expect(calls).toHaveLength(0)
+    expect(store.map.has(SESSION_KEY)).toBe(false)
   })
 
   it('refuses a response with missing state and stores nothing', async () => {
@@ -160,7 +287,7 @@ describe('Android OIDC PKCE state and nonce validation', () => {
         }),
       },
       store,
-      { fetch },
+      { fetch, now: () => FIXED_NOW_MS },
     ).catch((caught: unknown) => caught)
 
     expect(error).toBeInstanceOf(OidcPkceError)
@@ -185,7 +312,7 @@ describe('Android OIDC PKCE state and nonce validation', () => {
         }),
       },
       store,
-      { fetch },
+      { fetch, now: () => FIXED_NOW_MS },
     ).catch((caught: unknown) => caught)
 
     expect(error).toBeInstanceOf(OidcPkceError)
@@ -212,7 +339,10 @@ describe('Android OIDC PKCE state and nonce validation', () => {
       token: 'token-first',
     })
 
-    const first = await signInWithOidcPkce({ ...baseRequest, launchAuth }, store, { fetch })
+    const first = await signInWithOidcPkce({ ...baseRequest, launchAuth }, store, {
+      fetch,
+      now: () => FIXED_NOW_MS,
+    })
     expect(first.session.token).toBe('token-first')
     expect(store.map.has(PENDING_KEY)).toBe(false)
 
@@ -230,7 +360,7 @@ describe('Android OIDC PKCE state and nonce validation', () => {
         }),
       },
       store,
-      { fetch: replayFetch },
+      { fetch: replayFetch, now: () => FIXED_NOW_MS },
     ).catch((caught: unknown) => caught)
 
     expect(replayError).toBeInstanceOf(OidcPkceError)
@@ -266,7 +396,7 @@ describe('Android OIDC PKCE state and nonce validation', () => {
           },
         },
         store,
-        { fetch },
+        { fetch, now: () => FIXED_NOW_MS },
       ).catch((caught: unknown) => caught)
 
       expect(error).toBeInstanceOf(OidcPkceError)
@@ -311,7 +441,7 @@ describe('Android OIDC PKCE state and nonce validation', () => {
         },
       },
       store,
-      { fetch: createOidcFetch({ nonceForCode: () => undefined }).fetch },
+      { fetch: createOidcFetch({ nonceForCode: () => undefined }).fetch, now: () => FIXED_NOW_MS },
     )
     await vi.waitFor(() => expect(firstState).not.toBe(''))
 
@@ -338,7 +468,7 @@ describe('Android OIDC PKCE state and nonce validation', () => {
         },
       },
       store,
-      { fetch: secondFetch },
+      { fetch: secondFetch, now: () => FIXED_NOW_MS },
     )
     await vi.waitFor(() => expect(secondStarted).toBe(true))
 

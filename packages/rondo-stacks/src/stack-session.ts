@@ -49,7 +49,9 @@ import {
 import {
   WriterMayBeLiveError,
   bulkLedgerTokenKey,
+  formatWriteBlockedMessage,
   inspectMutationCheckpointSync,
+  isWriteBlockedEffectMode,
   mutationCheckpointTokenKey,
   readBulkLedgerAsync,
   readMutationCheckpointAsync,
@@ -1148,7 +1150,7 @@ export class StackSession {
     readonly tagFaults?: readonly TagQualityFault[] | undefined
     readonly allowSnapshotFreshnessStep?: boolean | undefined
   }): boolean {
-    requireStackEffectMode(this.#env)
+    const effectMode = requireStackEffectMode(this.#env)
     if (this.#blockIfReconcilePending(options.label)) {
       this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
       return false
@@ -1228,6 +1230,32 @@ export class StackSession {
       this.#notice = {
         status: 'failure',
         headline: 'PLC tag quality fault — write blocked',
+        guidance,
+      }
+      this.#onChange()
+      return false
+    }
+    if (isWriteBlockedEffectMode(effectMode)) {
+      const guidance = formatWriteBlockedMessage(
+        effectMode,
+        options.label,
+        this.#env.durabilityPolicyMessage,
+      )
+      this.#recordActivity({
+        orchestration: options.orchestration,
+        label: options.label,
+        mode: options.mode,
+        status: 'failure',
+        durationMs: 0,
+        message: guidance,
+        inputsSummary: `(blocked: ${effectMode} mode)`,
+      })
+      this.#notice = {
+        status: 'failure',
+        headline:
+          effectMode === 'preview'
+            ? `${options.label} — Blocked (simulated)`
+            : `${options.label} blocked`,
         guidance,
       }
       this.#onChange()
@@ -2517,13 +2545,23 @@ export class StackSession {
           headline: `Could not load watchlist (${metric.watchlistId})`,
         })
       } else if (metric.widgetId) {
-        const value = executeWidget(e1.client, metric.widgetId).then(extractNumericWidgetValue)
-        this.#trackMetadataHydration(myRun, value, {
-          valueKey: uiStateKey.widget(metric.id),
-          errorKey: uiStateKey.widgetError(metric.id),
-          errorPrefix: 'Widget unavailable',
-          headline: `Could not load widget (${metric.widgetId})`,
-        })
+        const effectMode = requireStackEffectMode(this.#env)
+        if (isWriteBlockedEffectMode(effectMode)) {
+          const next = { ...this.#state }
+          delete next[uiStateKey.widget(metric.id)]
+          next[uiStateKey.widgetError(metric.id)] =
+            'Widget execution is disabled in preview and read-only modes.'
+          this.#state = next
+          this.#onChange()
+        } else {
+          const value = executeWidget(e1.client, metric.widgetId).then(extractNumericWidgetValue)
+          this.#trackMetadataHydration(myRun, value, {
+            valueKey: uiStateKey.widget(metric.id),
+            errorKey: uiStateKey.widgetError(metric.id),
+            errorPrefix: 'Widget unavailable',
+            headline: `Could not load widget (${metric.widgetId})`,
+          })
+        }
       }
     }
   }
@@ -4587,7 +4625,9 @@ export class StackSession {
       beforeSend: () => ticket.isCurrent(),
       send: (attempt) =>
         this.#withCloseGuard(true, async () => {
-          const invoked = await invokeMutation(e1, binding, attempt)
+          const invoked = await invokeMutation(e1, binding, attempt, {
+            effectMode: this.#env.effectMode,
+          })
           if (invoked.kind === 'thrown') {
             throw invoked.error
           }
@@ -5254,6 +5294,30 @@ export class StackSession {
     return launched
   }
 
+  #blockShellHostIfRestricted(label: string, hasHost: boolean): boolean {
+    const effectMode = requireStackEffectMode(this.#env)
+    if (!hasHost || !isWriteBlockedEffectMode(effectMode)) {
+      return false
+    }
+    const guidance = formatWriteBlockedMessage(effectMode, label, this.#env.durabilityPolicyMessage)
+    this.#recordActivity({
+      orchestration: `shell:${label}`,
+      label,
+      mode: 'app',
+      status: 'failure',
+      durationMs: 0,
+      message: guidance,
+      inputsSummary: `(blocked: ${effectMode} mode)`,
+    })
+    this.#notice = {
+      status: 'failure',
+      headline: effectMode === 'preview' ? `${label} — Blocked (simulated)` : `${label} blocked`,
+      guidance,
+    }
+    this.#onChange()
+    return true
+  }
+
   #runOpenE1Ube(action: Extract<StackAction, { type: 'openE1Ube' }>): boolean {
     const { ubeId, version, launchAction, promptPO, syncRecent } = action
     const problem = validateE1UbeLaunch({ ubeId, version })
@@ -5262,6 +5326,9 @@ export class StackSession {
     }
     const target = [ubeId, version].filter(Boolean).join(' / ')
     const runUbe = this.#e1?.runUbe
+    if (this.#blockShellHostIfRestricted(`openE1Ube (${ubeId})`, runUbe !== undefined)) {
+      return false
+    }
     const launched = runUbe?.({ ubeId, version, launchAction, promptPO }) === true
     if (launched && syncRecent === true) {
       this.#e1?.syncRecentReports?.(true)
@@ -5286,8 +5353,17 @@ export class StackSession {
     if (problem !== undefined) {
       return this.#failNotice('Invalid Fast Path', problem)
     }
+    const openFastPath = this.#e1?.openFastPath
+    if (
+      this.#blockShellHostIfRestricted(
+        `openFastPath (${action.command})`,
+        openFastPath !== undefined,
+      )
+    ) {
+      return false
+    }
     return this.#finishShellLaunch(
-      this.#e1?.openFastPath?.(action.command) === true,
+      openFastPath?.(action.command) === true,
       [`Opened ${action.command}`, `Sent Fast Path ${action.command} to EnterpriseOne.`],
       [
         `Fast Path preview (${action.command})`,
@@ -5481,8 +5557,12 @@ export class StackSession {
   }
 
   #runOpenMessageCenter(): boolean {
+    const openMessageCenter = this.#e1?.openMessageCenter
+    if (this.#blockShellHostIfRestricted('openMessageCenter', openMessageCenter !== undefined)) {
+      return false
+    }
     return this.#finishShellLaunch(
-      this.#e1?.openMessageCenter?.() === true,
+      openMessageCenter?.() === true,
       ['Opened Work Center', 'Opened the EnterpriseOne Work Center.'],
       [
         'Work Center preview',
@@ -5571,6 +5651,11 @@ export class StackSession {
       ...(recipients ? { recipients } : {}),
       showParameterizedURL: action.showParameterizedURL,
     }
+    const hostFn =
+      action.type === 'sendE1Email' ? this.#e1?.sendE1Email : this.#e1?.sendE1MeetingInvite
+    if (this.#blockShellHostIfRestricted(action.type, hostFn !== undefined)) {
+      return false
+    }
     const { hasHost, launched } = this.#dispatchJasCollaborate(action, base)
     return this.#finishShellLaunch(launched, copy.ok, hasHost ? copy.refused : copy.preview)
   }
@@ -5587,7 +5672,11 @@ export class StackSession {
       return this.#failNotice(`Cannot open ${action.appId}`, problem)
     }
     const target = [request.appId, request.formId, request.version].filter(Boolean).join(' / ')
-    const launched = this.#e1?.openApp?.(request) === true
+    const openApp = this.#e1?.openApp
+    if (this.#blockShellHostIfRestricted(`openE1App (${request.appId})`, openApp !== undefined)) {
+      return false
+    }
+    const launched = openApp?.(request) === true
     this.#recordActivity({
       orchestration: `e1app:${target}`,
       label: `Open ${request.appId}`,
@@ -5769,7 +5858,11 @@ export class StackSession {
         ),
       isFresh: () => this.#isPreparedFresh(prepared),
       invoke: async (attempt) => {
-        const executed = await executeIntent(attempt, { tagBridge: bridge, expectedKind: 'tag' })
+        const executed = await executeIntent(attempt, {
+          tagBridge: bridge,
+          expectedKind: 'tag',
+          effectMode: this.#env.effectMode,
+        })
         if (executed.kind !== 'tag') {
           throw new JdeConfigurationError(
             'Durable tag write intent returned a non-tag execution result.',

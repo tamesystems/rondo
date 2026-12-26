@@ -9,7 +9,13 @@ import {
   type EffectAbortSignal,
   type JournalRecord,
 } from '@tamesystems/durable-effects'
-import type { MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
+import { JdeConfigurationError } from '@tamesystems/jde-wire'
+import {
+  assertWritePermittedEffectMode,
+  requireStackEffectMode,
+  type MutationCheckpoint,
+  type StackRuntimeEnv,
+} from './bulk-recovery.ts'
 import { isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
 import type { DurableWriteIntent } from './durable-write-capability.ts'
 import {
@@ -329,6 +335,20 @@ export async function dispatchPreparedMutation<T>(
   options: DispatchPreparedMutationOptions<T>,
 ): Promise<DispatchPreparedMutationResult<T>> {
   const { unit, env } = options
+  try {
+    const mode = requireStackEffectMode(env)
+    assertWritePermittedEffectMode(
+      mode,
+      unit.intent?.kind ?? 'orchestration',
+      unit.label,
+      env.durabilityPolicyMessage,
+    )
+  } catch (caught: unknown) {
+    return classifyPreClaimError(
+      caught instanceof JdeConfigurationError ? caught : new JdeConfigurationError(String(caught)),
+      env,
+    )
+  }
   const store = createStackMutationJournalStore(env)
   let capturedValue: T | undefined
 

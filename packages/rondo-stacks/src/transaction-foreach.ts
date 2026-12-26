@@ -837,7 +837,11 @@ async function dispatchPhysicalPrintEffect(options: {
     },
     dispatch: async (attempt) => {
       try {
-        const execution = await executeIntent(attempt, { printer, expectedKind: 'print' })
+        const execution = await executeIntent(attempt, {
+          printer,
+          expectedKind: 'print',
+          effectMode: hooks.env.effectMode,
+        })
         if (execution.kind !== 'print' || execution.receipt.acknowledged !== true) {
           return {
             outcome: 'uncertain',

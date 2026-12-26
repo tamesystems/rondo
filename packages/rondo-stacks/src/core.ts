@@ -254,12 +254,15 @@ export {
 } from './alerts.ts'
 export {
   WriterMayBeLiveError,
+  assertWritePermittedEffectMode,
   bulkLedgerTokenKey,
   bulkLedgerTokenOf,
   defaultStackRuntimeEnv,
   downloadBulkIssuesCsv,
+  formatWriteBlockedMessage,
   holdStackBulkLock,
   inspectMutationCheckpointSync,
+  isWriteBlockedEffectMode,
   mutationCheckpointTokenKey,
   mutationCheckpointTokenOf,
   readBulkLedger,
@@ -823,6 +826,8 @@ export {
   type JournalStore,
 } from '@tamesystems/durable-effects'
 export {
+  READ_ONLY_AIS_SERVICES,
+  isReadOnlyAisServiceCall,
   toReadOnlyClient,
   type ReadOnlyFormServiceRequest,
   type ReadOnlyOrchestrationClient,

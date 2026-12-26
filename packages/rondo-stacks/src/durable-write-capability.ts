@@ -32,6 +32,7 @@ import {
   type UbeSubmitResult,
 } from '@tamesystems/rondo-host'
 
+import { assertWritePermittedEffectMode, type StackEffectMode } from './bulk-recovery.ts'
 import { hasNotSentEvidence } from './classify.ts'
 import { isTagWriteResult, type StackTagBridge, type TagWriteResult } from './ignition-tags.ts'
 import type { LabelPrinterDriver, LabelPrintReceipt, LabelPrintRequest } from './label-print.ts'
@@ -283,6 +284,8 @@ export interface DurableWriteTransports {
   readonly expectedKind?: DurableWriteIntent['kind'] | undefined
   /** Optional expected orchestration name guard for `orchestration` / `formService` intents. */
   readonly expectedOrchestration?: string | undefined
+  /** Optional host execution mode guard enforced before preparation or transport handoff (R10.2). */
+  readonly effectMode?: StackEffectMode | undefined
   /** Always pass `beforeSend` and require transport confirmation before resolving `orchestration`. */
   readonly requireDispatchBarrier?: true | undefined
   /** Optional callback invoked synchronously at the exact moment transport handoff is authorized. */
@@ -1328,6 +1331,47 @@ async function dispatchPreparedIntent(
  * stale, lease-lost, missing-intent, wrong-kind, or digest-mismatched calls with `dispatch: 'not-sent'`
  * and zero transport calls.
  */
+function describeStudioIntentTarget(intent: StudioWriteIntent): string {
+  switch (intent.kind) {
+    case 'studioImportStage':
+      return intent.fileName
+    case 'studioImportCommit':
+      return intent.uniqueId
+    case 'studioDebugStep':
+    case 'studioLifecycleWrite':
+      return intent.omwObjectName
+    case 'studioWorkflowAction':
+      return intent.processName
+    case 'studioGitPullRequest':
+      return `${intent.repository} (${intent.headBranch})`
+    default:
+      return assertNever(intent)
+  }
+}
+
+function describeIntentTarget(intent: DurableWriteIntent): string {
+  if (isStudioWrite(intent)) {
+    return describeStudioIntentTarget(intent)
+  }
+  switch (intent.kind) {
+    case 'orchestration':
+    case 'formService':
+      return intent.orchestration
+    case 'moText':
+      return `${intent.moStructure} note`
+    case 'moUpload':
+      return intent.fileName
+    case 'ube':
+      return intent.request.reportName
+    case 'print':
+      return intent.request.label
+    case 'tag':
+      return intent.tagPath
+    default:
+      return assertNever(intent)
+  }
+}
+
 export async function executeIntent(
   attempt: ClaimedAttempt,
   transports: DurableWriteTransports,
@@ -1341,6 +1385,9 @@ export async function executeIntent(
     throw new JdeConfigurationError(
       'Refusing to execute durable write: ClaimedAttempt payload is missing a valid frozen { intent } DurableWriteIntent.',
     )
+  }
+  if (transports.effectMode !== undefined) {
+    assertWritePermittedEffectMode(transports.effectMode, intent.kind, describeIntentTarget(intent))
   }
   if (transports.expectedKind !== undefined && intent.kind !== transports.expectedKind) {
     throw new JdeConfigurationError(

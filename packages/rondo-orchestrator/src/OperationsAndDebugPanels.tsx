@@ -344,9 +344,14 @@ function testCaseResultBadge(res: TestCaseRunResult): {
   if (res.skipped) {
     return { tone: 'neutral', icon: 'minusCircle', label: 'Skipped' }
   }
+  if (res.mode === 'dry-run') {
+    return res.passed
+      ? { tone: 'info', icon: 'check', label: 'Pass (dry-run)' }
+      : { tone: 'danger', icon: 'xCircle', label: 'Fail (dry-run)' }
+  }
   return res.passed
-    ? { tone: 'success', icon: 'check', label: 'Pass' }
-    : { tone: 'danger', icon: 'xCircle', label: 'Fail' }
+    ? { tone: 'success', icon: 'check', label: 'Pass (live)' }
+    : { tone: 'danger', icon: 'xCircle', label: 'Fail (live)' }
 }
 
 function renderTestSuiteRiskBanner(risk: ExecutionRiskAssessment | undefined): RemixNode {

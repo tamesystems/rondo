@@ -50,9 +50,11 @@ export {
 } from './trust-manifest.ts'
 
 export {
+  REDACTED_VALUE,
   assert,
   assertNever,
   buildAisOrchestrationUrl,
+  createSecretString,
   extractAisErrorMessage,
   extractJdeGridRows,
   formatJdeDate,
@@ -62,6 +64,7 @@ export {
   isInvalidAisTokenReply,
   isJdeBlank,
   isJdeUnsetDate,
+  isSensitiveFieldKey,
   jdeEquals,
   mapAisServiceUrl,
   normalizeJdeText,
@@ -70,6 +73,9 @@ export {
   parseJdeDateIso,
   parseJdeDateParts,
   parseJdeDateUtcMs,
+  pseudonymizeIdentifier,
+  redactDiagnosticValue,
+  redactInlineSecrets,
   toInputs,
   type AisOrchestrationVersion,
   type ExtractJdeGridOptions,
@@ -79,6 +85,8 @@ export {
   type JdeDateParts,
   type NameValue,
   type ParseAisEndpointOptions,
+  type RedactDiagnosticOptions,
+  type SecretString,
 } from '@tamesystems/jde-wire'
 
 export {
@@ -144,10 +152,12 @@ export {
   discoverOidcProvider,
   exchangeOidcAuthorizationCode,
   extractOidcUser,
+  fetchOidcJwks,
   isAisAuthError,
   isAisSessionExpiredError,
   parseAisTokenSession,
   refreshOidcTokens,
+  verifyOidcIdToken,
   type AisAuthErrorCode,
   type AisAuthErrorDetails,
   type AisDispatchState,
@@ -159,10 +169,14 @@ export {
   type OidcCodeExchangeRequest,
   type OidcDiscoveryDocument,
   type OidcHttpOptions,
+  type OidcIdTokenVerifyOptions,
+  type OidcJwk,
+  type OidcJwkSet,
   type OidcRefreshRequest,
   type OidcTokenManager,
   type OidcTokenManagerOptions,
   type OidcTokenSet,
+  type VerifiedOidcIdentity,
 } from '@tamesystems/jde-ais/auth'
 
 export {

@@ -3,7 +3,7 @@
 Forward-looking plan for **Rondo (`e1-pages`)** — the standalone, HyperCard-style **JD Edwards EnterpriseOne App Builder & Orchestrator Workbench** targeting Classic Pages (`e1`), Rugged Handhelds (`android` / `ios`), and Ignition 8.3 Perspective HMIs (`ignition`).
 
 > Completed work lives in git history. For current architecture, invariants, design rubric, and workflows, see:
-> [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`PILOT_READINESS_PLAN.md`](./PILOT_READINESS_PLAN.md) · [`ECOSYSTEM_PACKAGES.md`](./ECOSYSTEM_PACKAGES.md) · [`DESIGN.md`](./DESIGN.md) · [`TESTING.md`](./TESTING.md) · [`BA_WORKFLOWS.md`](./BA_WORKFLOWS.md) · [`IGNITION_SETUP.md`](./IGNITION_SETUP.md)
+> [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`GUARANTEE_AND_POSITIONING_CLOSURE_PLAN.md`](./GUARANTEE_AND_POSITIONING_CLOSURE_PLAN.md) · [`PILOT_READINESS_PLAN.md`](./PILOT_READINESS_PLAN.md) · [`ECOSYSTEM_PACKAGES.md`](./ECOSYSTEM_PACKAGES.md) · [`DESIGN.md`](./DESIGN.md) · [`TESTING.md`](./TESTING.md) · [`BA_WORKFLOWS.md`](./BA_WORKFLOWS.md) · [`IGNITION_SETUP.md`](./IGNITION_SETUP.md)
 
 ## North Star: The 5-Level Gentle Slope
 
@@ -18,6 +18,10 @@ Forward-looking plan for **Rondo (`e1-pages`)** — the standalone, HyperCard-st
 ## Up Next
 
 - [x] **Pilot Readiness & Core-Wedge Closure ([`PILOT_READINESS_PLAN.md`](./PILOT_READINESS_PLAN.md)):** Complete (`17/17` items closed across `PR-1`–`PR-4`, `A12`, `A12-P1`, `R8-P3`/`P5`, and Wave A13 `c91a161d` closing all 8 Audit #13 P0s).
+- [ ] **Guarantee, Workflow & Positioning Closure ([`GUARANTEE_AND_POSITIONING_CLOSURE_PLAN.md`](./GUARANTEE_AND_POSITIONING_CLOSURE_PLAN.md)):** `4/31` items complete (Wave `GC-1` closed) across 8 waves (`GC-1`–`GC-8`) from the 20-agent DeepSeek V4.1 Flash audit (`acd0027d`):
+  - **P0 (`GC-1`–`GC-3`):** M8 secret redaction & OIDC JWKS validation; M5 capability-layer `effectMode` enforcement & E1-hosted live labelling; M1/M2/M3 endpoint business evidence, settle→clear wedge fix, durable bulk manifest, cross-tab gate & confirmation destination binding; M6/M7 PD republish/CAS/entitlements & M11 unified deep publish gate (R13.B3/B4).
+  - **P1 (`GC-4`–`GC-6`):** L1 Understand reverse-dependency wiring & multi-family Impact Map; L1.5 fail-closed 3-way DV→PY→PD compare & CNC diff report; M4 JDE quirk fixes & L3 Classic Page binary AIS transfers (inline UBE PDFs / Media Objects); L4 Zebra/Honeywell handheld & Ignition 8.3 HMI pilot readiness.
+  - **P2 (`GC-7`–`GC-8`):** BA Workflows 1–8 fixes + setup-kit alignment; L2 Form Recorder wire-leak fix, Git sync & CI contract suites; 5-Level Gentle Slope cliffs (`Remix`, standalone `stack:eject`, AI Co-Pilot); M10 edge defects, M9 release evidence matrix, R13.A1 CI security lanes & stale doc/evidence reconciliation.
 - [ ] **Post-Pilot Focus — Real-Browser Component Testing & Net-Negative Monolith Simplification:**
   - **Track 1 (Core UX & Vitest Browser Mode):** `*.browser.test.tsx` live in real headless Chromium (`259ec39d`, 3 suites / 13 tests in ~3.5s, catching a real `VisualStudio.tsx` CSS Grid shrink-wrap bug on Day 1); next migrate remaining layout/drag/focus/IndexedDB suites off `happy-dom` and polish high-impact UX.
   - **Track 2 (Net-Negative LOC Architectural Simplification):** Burn remaining `5` entries in `docs/verifiability/effect-gateway-allowlist.json` (`11 → 5` in `fb345901`) down to `0`, keep shrinking `FlowCanvas.tsx` (`3,411 → 3,339` in `111bd6c0`) and `stack-session.ts` (`6,476 → 6,442` in `fb345901`), and decompose `OrchestratorStudio.tsx` (`6,050` LOC) and `VisualStudio.tsx` (`4,606` LOC) with net-negative LOC.

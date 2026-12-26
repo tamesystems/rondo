@@ -1,22 +1,7 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
-  CAPABILITIES_SERVICE,
-  DATA_SERVICE,
-  DATA_SERVICE_NEXT,
-  DISCOVER_SERVICE,
   fetchJargonLabels,
-  FORM_SERVICE,
-  JARGON_SERVICE,
-  MEDIA_OBJECT_DOWNLOAD_SERVICE,
-  MEDIA_OBJECT_LIST_SERVICE,
-  MEDIA_OBJECT_TEXT_SERVICE,
-  NOTIFICATIONS_SERVICE,
-  REPORT_DOWNLOAD_SERVICE,
-  REPORT_STATUS_SERVICE,
-  WATCHLIST_SERVICE,
-  WIDGET_DISCOVERY_SERVICE,
-  WIDGET_EXECUTE_SERVICE,
   type EnterpriseOne,
   type OrchestrationClient,
 } from '@tamesystems/rondo-host'
@@ -31,6 +16,7 @@ import {
   findBlockInTree,
   generateCardFromOrchestration,
   invokeQuery,
+  isReadOnlyAisServiceCall,
   lintStackScripts,
   lintStackSpec,
   readPath,
@@ -729,35 +715,8 @@ const SCENARIO_OPTIONS: readonly { readonly value: CanvasDataScenario; readonly 
     { value: 'unknown', label: 'Unconfirmed' },
   ]
 
-const READ_ONLY_PREVIEW_SERVICES: ReadonlySet<string> = new Set([
-  DISCOVER_SERVICE,
-  CAPABILITIES_SERVICE,
-  JARGON_SERVICE,
-  MEDIA_OBJECT_LIST_SERVICE,
-  MEDIA_OBJECT_TEXT_SERVICE,
-  MEDIA_OBJECT_DOWNLOAD_SERVICE,
-  REPORT_STATUS_SERVICE,
-  REPORT_DOWNLOAD_SERVICE,
-  WATCHLIST_SERVICE,
-  NOTIFICATIONS_SERVICE,
-  WIDGET_DISCOVERY_SERVICE,
-  WIDGET_EXECUTE_SERVICE,
-  DATA_SERVICE_NEXT,
-  '/udc.ais',
-])
-
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isReadOnlyPreviewServiceCall(service: string, payload: unknown): boolean {
-  if (service === FORM_SERVICE) {
-    return isPlainRecord(payload) && payload['formServiceAction'] === 'R'
-  }
-  if (service === DATA_SERVICE) {
-    return isPlainRecord(payload) && payload['dataServiceType'] === 'BROWSE'
-  }
-  return READ_ONLY_PREVIEW_SERVICES.has(service)
 }
 
 function previewBlockedReply(target: string): Record<string, unknown> {
@@ -804,7 +763,7 @@ function createReadOnlyPreviewClient(
             if (
               options?.mode === 'mutation' ||
               sendsFiles ||
-              !isReadOnlyPreviewServiceCall(service, payload)
+              !isReadOnlyAisServiceCall(service, payload)
             ) {
               return Promise.resolve(previewBlockedReply(service))
             }

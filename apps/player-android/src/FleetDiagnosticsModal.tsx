@@ -5,6 +5,8 @@ import { StyleSheet, View } from 'react-native'
 import {
   OrchestrationTimeoutError,
   OutcomeUnknownError,
+  pseudonymizeIdentifier,
+  redactInlineSecrets,
   type EnterpriseOne,
   type OrchestrationClient,
 } from '@tamesystems/rondo-host'
@@ -77,9 +79,21 @@ export function instrumentEnterpriseOneTelemetry(
   return { ...enterpriseOne, client }
 }
 
+const FLEET_DIAGNOSTICS_PSEUDONYM_SALT = 'rondo-fleet-diagnostics-device-v1'
+
 /** Builds a PII-redacted JSON support bundle from anonymized fleet telemetry & device state. */
 export function buildDeviceDiagnosticsBundle(snapshot: DeviceDiagnosticsSnapshot): string {
-  return JSON.stringify(snapshot, null, 2)
+  const safeSnapshot: DeviceDiagnosticsSnapshot = {
+    ...snapshot,
+    deviceId: snapshot.deviceId.trim()
+      ? pseudonymizeIdentifier(snapshot.deviceId, FLEET_DIAGNOSTICS_PSEUDONYM_SALT, 'dev')
+      : '(unknown)',
+    environment: redactInlineSecrets(snapshot.environment),
+    mdmSource: redactInlineSecrets(snapshot.mdmSource),
+    scannerPreset: redactInlineSecrets(snapshot.scannerPreset),
+    printerSummary: redactInlineSecrets(snapshot.printerSummary),
+  }
+  return JSON.stringify(safeSnapshot, null, 2)
 }
 
 export interface FleetDiagnosticsModalProps {

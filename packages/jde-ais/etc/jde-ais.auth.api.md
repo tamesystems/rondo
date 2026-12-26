@@ -231,6 +231,9 @@ export type FetchLike = {
 }["bivariance"];
 
 // @public
+export function fetchOidcJwks(jwksUri: string, options?: OidcHttpOptions): Promise<OidcJwkSet>;
+
+// @public
 export interface FetchResponseLike {
     // (undocumented)
     arrayBuffer?(): Promise<ArrayBuffer>;
@@ -281,6 +284,8 @@ export interface OidcDiscoveryDocument {
     // (undocumented)
     readonly issuer: string;
     // (undocumented)
+    readonly jwksUri?: string | undefined;
+    // (undocumented)
     readonly tokenEndpoint: string;
     // (undocumented)
     readonly userinfoEndpoint?: string | undefined;
@@ -296,6 +301,52 @@ export interface OidcHttpOptions extends ParseAisEndpointOptions {
     readonly signal?: AbortSignalLike | undefined;
     // (undocumented)
     readonly timeoutMs?: number | undefined;
+}
+
+// @public
+export interface OidcIdTokenVerifyOptions extends OidcHttpOptions {
+    // (undocumented)
+    readonly clockSkewMs?: number | undefined;
+    // (undocumented)
+    readonly expectedAudience: string;
+    // (undocumented)
+    readonly expectedIssuer: string;
+    // (undocumented)
+    readonly expectedNonce?: string | undefined;
+    // (undocumented)
+    readonly idToken: string | undefined;
+    // (undocumented)
+    readonly jwks?: OidcJwkSet | undefined;
+    // (undocumented)
+    readonly jwksUri?: string | undefined;
+}
+
+// @public
+export interface OidcJwk {
+    // (undocumented)
+    readonly alg?: string | undefined;
+    // (undocumented)
+    readonly crv?: string | undefined;
+    // (undocumented)
+    readonly e?: string | undefined;
+    // (undocumented)
+    readonly kid?: string | undefined;
+    // (undocumented)
+    readonly kty: string;
+    // (undocumented)
+    readonly n?: string | undefined;
+    // (undocumented)
+    readonly use?: string | undefined;
+    // (undocumented)
+    readonly x?: string | undefined;
+    // (undocumented)
+    readonly y?: string | undefined;
+}
+
+// @public
+export interface OidcJwkSet {
+    // (undocumented)
+    readonly keys: readonly OidcJwk[];
 }
 
 // @public
@@ -392,6 +443,29 @@ export interface UdoAuthority {
     // (undocumented)
     readonly canReserve: boolean;
 }
+
+// @public
+export interface VerifiedOidcIdentity {
+    // (undocumented)
+    readonly claims: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly expiresAt: number;
+    // (undocumented)
+    readonly issuer: string;
+    // (undocumented)
+    readonly nonce?: string | undefined;
+    // (undocumented)
+    readonly subject: string;
+    // (undocumented)
+    readonly userId: string;
+    // (undocumented)
+    readonly userName?: string | undefined;
+    // (undocumented)
+    readonly verifiedOidc: true;
+}
+
+// @public
+export function verifyOidcIdToken(options: OidcIdTokenVerifyOptions): Promise<VerifiedOidcIdentity>;
 
 // (No @packageDocumentation comment for this package)
 

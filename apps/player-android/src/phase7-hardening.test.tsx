@@ -247,10 +247,33 @@ describe('Phase 7 MDM AppConfig, OIDC PKCE rotation, inline 444 re-auth, and Gua
     const store = createMemorySecureStore()
     const authHeaders: string[] = []
     let oidcNonce = ''
-    const idTokenForNonce = (nonce: string) => {
+    const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as Record<
+      string,
+      unknown
+    >
+    const jwk = { ...publicJwk, kid: 'phase7-k1', use: 'sig', alg: 'ES256' }
+    const signIdTokenForNonce = async (nonce: string) => {
       const encode = (value: unknown) =>
         Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')
-      return `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode({ nonce })}.sig`
+      const header = encode({ alg: 'ES256', typ: 'JWT', kid: 'phase7-k1' })
+      const payload = encode({
+        iss: 'https://idp.example.com',
+        aud: 'e1-android',
+        sub: 'WAREHOUSE_OP',
+        exp: Math.floor(nowMs / 1000) + 3600,
+        iat: Math.floor(nowMs / 1000),
+        nonce,
+      })
+      const sigBuf = await crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        keyPair.privateKey,
+        new TextEncoder().encode(`${header}.${payload}`),
+      )
+      return `${header}.${payload}.${Buffer.from(sigBuf).toString('base64url')}`
     }
     const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const href = hrefOf(url)
@@ -260,9 +283,16 @@ describe('Phase 7 MDM AppConfig, OIDC PKCE rotation, inline 444 re-auth, and Gua
             issuer: 'https://idp.example.com',
             authorization_endpoint: 'https://idp.example.com/authorize',
             token_endpoint: 'https://idp.example.com/token',
+            jwks_uri: 'https://idp.example.com/.well-known/jwks.json',
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
+      }
+      if (href === 'https://idp.example.com/.well-known/jwks.json') {
+        return new Response(JSON.stringify({ keys: [jwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
       }
       if (href === 'https://idp.example.com/token') {
         const body = typeof init?.body === 'string' ? init.body : ''
@@ -271,7 +301,7 @@ describe('Phase 7 MDM AppConfig, OIDC PKCE rotation, inline 444 re-auth, and Gua
             JSON.stringify({
               access_token: 'tok-v1',
               refresh_token: 'ref-v1',
-              id_token: idTokenForNonce(oidcNonce),
+              id_token: await signIdTokenForNonce(oidcNonce),
               expires_in: 120,
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },

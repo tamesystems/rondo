@@ -3,6 +3,7 @@ import {
   callAisFormService,
   CAPABILITIES_SERVICE,
   DATA_SERVICE,
+  DATA_SERVICE_NEXT,
   DISCOVER_SERVICE,
   FORM_SERVICE,
   JARGON_SERVICE,
@@ -15,7 +16,6 @@ import {
   SERVICE_VERSION_2,
   WATCHLIST_SERVICE,
   WIDGET_DISCOVERY_SERVICE,
-  WIDGET_EXECUTE_SERVICE,
   type AisCapabilities,
   type AisFormServiceRequest,
   type AisFormServiceResult,
@@ -31,8 +31,14 @@ import {
 // `callAISService`, and `invokeWithFiles` so mutating AIS calls fail at compile time.
 // Durable remote writes flow exclusively through `packages/rondo-stacks/src/durable-write-capability.ts`.
 
-const ALLOWED_READ_SERVICES: ReadonlySet<string> = new Set([
+/**
+ * Single-authority allowlist of strictly read-only AIS servlet paths.
+ * Intentionally excludes `/widget.ais` (`WIDGET_EXECUTE_SERVICE`), which can execute
+ * arbitrary orchestrations including state-changing mutations.
+ */
+export const READ_ONLY_AIS_SERVICES: ReadonlySet<string> = new Set([
   DATA_SERVICE,
+  DATA_SERVICE_NEXT,
   DISCOVER_SERVICE,
   CAPABILITIES_SERVICE,
   JARGON_SERVICE,
@@ -44,9 +50,27 @@ const ALLOWED_READ_SERVICES: ReadonlySet<string> = new Set([
   WATCHLIST_SERVICE,
   NOTIFICATIONS_SERVICE,
   WIDGET_DISCOVERY_SERVICE,
-  WIDGET_EXECUTE_SERVICE,
   '/udc.ais',
 ])
+
+function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Default-deny read-only classifier for AIS servlet calls (`callAISService`).
+ * Returns `true` ONLY for allowlisted read-only services, Form Service `formServiceAction: 'R'`,
+ * and Data Service `dataServiceType: 'BROWSE'`. Unknown services and `/widget.ais` return `false`.
+ */
+export function isReadOnlyAisServiceCall(service: string, payload?: unknown): boolean {
+  if (service === FORM_SERVICE) {
+    return isPlainObjectRecord(payload) && payload['formServiceAction'] === 'R'
+  }
+  if (service === DATA_SERVICE) {
+    return isPlainObjectRecord(payload) && payload['dataServiceType'] === 'BROWSE'
+  }
+  return READ_ONLY_AIS_SERVICES.has(service)
+}
 
 /** Read-only Form Service request restricted at compile time to `formServiceAction: 'R'`. */
 export interface ReadOnlyFormServiceRequest extends Omit<
@@ -141,7 +165,7 @@ export function toReadOnlyClient(client: OrchestrationClient): ReadOnlyOrchestra
           ),
         )
       }
-      if (!ALLOWED_READ_SERVICES.has(service)) {
+      if (!READ_ONLY_AIS_SERVICES.has(service)) {
         return Promise.reject(
           new JdeConfigurationError(
             `Read-only AIS port refused non-allowlisted service "${service}".`,

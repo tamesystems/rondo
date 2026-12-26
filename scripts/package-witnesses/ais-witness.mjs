@@ -1036,6 +1036,86 @@ function witnessAuthOidcSubpath(definePackageWitness) {
  * @param {DefinePackageWitness} definePackageWitness
  * @returns {PackageWitnessDefinition}
  */
+function witnessAuthOidcVerifySubpath(definePackageWitness) {
+  return definePackageWitness({
+    id: 'jde-ais-auth-oidc-verify',
+    symbols: [
+      '@tamesystems/jde-ais/auth#fetchOidcJwks',
+      '@tamesystems/jde-ais/auth#verifyOidcIdToken',
+    ],
+    async positive(ctx) {
+      const auth = await loadAisAuth(ctx)
+      const issuer = `${ctx.server.baseUrl}/oidc`
+      const keyPair = await crypto.subtle.generateKey(
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        true,
+        ['sign', 'verify'],
+      )
+      const pubJwk = {
+        ...(await crypto.subtle.exportKey('jwk', keyPair.publicKey)),
+        kid: 'witness-k1',
+        use: 'sig',
+        alg: 'ES256',
+      }
+      ctx.server.route('GET', '/oidc/.well-known/jwks.json', () => ({
+        status: 200,
+        body: { keys: [pubJwk] },
+      }))
+      const enc = (v) => Buffer.from(JSON.stringify(v), 'utf8').toString('base64url')
+      const hdr = enc({ alg: 'ES256', typ: 'JWT', kid: 'witness-k1' })
+      const body = enc({
+        iss: issuer,
+        aud: 'client-1',
+        sub: 'sub-9',
+        jde_user: 'JDE_OIDC',
+        exp: 2_000,
+        iat: 1_000,
+        nonce: 'nonce-1',
+      })
+      const sig = await crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        keyPair.privateKey,
+        new TextEncoder().encode(`${hdr}.${body}`),
+      )
+      const signedJwt = `${hdr}.${body}.${Buffer.from(sig).toString('base64url')}`
+      const jwks = await auth.fetchOidcJwks(`${issuer}/.well-known/jwks.json`, {
+        allowInsecureHttp: true,
+      })
+      ctx.assert.equal(jwks.keys.length, 1)
+      const verified = await auth.verifyOidcIdToken({
+        idToken: signedJwt,
+        expectedIssuer: issuer,
+        expectedAudience: 'client-1',
+        expectedNonce: 'nonce-1',
+        jwks,
+        now: () => 1_500_000,
+      })
+      ctx.assert.equal(verified.userId, 'JDE_OIDC')
+      ctx.assert.equal(ctx.server.unexpectedRequests().length, 0)
+    },
+    async negativeControl(ctx) {
+      const auth = await loadAisAuth(ctx)
+      const issuer = `${ctx.server.baseUrl}/oidc`
+      await ctx.assert.rejects(
+        () =>
+          auth.verifyOidcIdToken({
+            idToken: makeUnsignedJwt({ iss: issuer, aud: 'client-1', sub: 'sub-9', exp: 2_000 }),
+            expectedIssuer: issuer,
+            expectedAudience: 'client-1',
+            jwks: { keys: [] },
+            now: () => 1_500_000,
+          }),
+        (err) => auth.isAisAuthError(err),
+      )
+      ctx.assert.equal(ctx.server.unexpectedRequests().length, 0)
+    },
+  })
+}
+
+/**
+ * @param {DefinePackageWitness} definePackageWitness
+ * @returns {PackageWitnessDefinition}
+ */
 function witnessDataServiceSubpath(definePackageWitness) {
   return definePackageWitness({
     id: 'jde-ais-data-service',
@@ -1993,6 +2073,7 @@ export default function createAisWitnesses({ definePackageWitness }) {
     witnessAppStackSubpath(definePackageWitness),
     witnessAuthTokenSubpath(definePackageWitness),
     witnessAuthOidcSubpath(definePackageWitness),
+    witnessAuthOidcVerifySubpath(definePackageWitness),
     witnessDataServiceSubpath(definePackageWitness),
     witnessDevProxySubpath(definePackageWitness),
     witnessDiscoverSubpath(definePackageWitness),

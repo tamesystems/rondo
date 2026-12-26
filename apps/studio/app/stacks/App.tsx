@@ -845,7 +845,7 @@ function renderDeviceStageBezel(options: {
   )
 }
 
-/** Names the Run session like Design does: "Live" needs a non-mock session and Studio's own AIS connection. */
+/** Names the Run session truthfully to match its active `effectMode` (live E1 vs offline mock). */
 export function resolveRunConnectionLabel(
   isOfflineMock: boolean,
   directAisConnected: boolean,
@@ -853,7 +853,7 @@ export function resolveRunConnectionLabel(
   if (isOfflineMock) {
     return 'Offline Sandbox · sample data'
   }
-  return directAisConnected ? 'Live AIS' : 'E1 session · sample data'
+  return directAisConnected ? 'Live AIS' : 'Live E1 session'
 }
 
 /** Holds the simulated handheld's writes on the device while it is offline: each is counted and answered here, never sent to JD Edwards. */

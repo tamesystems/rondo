@@ -243,6 +243,7 @@ export async function runSessionUbeReport(
       const executed = await executeIntent(attempt, {
         client: activeE1.client,
         expectedKind: 'ube',
+        effectMode: host.env.effectMode,
       })
       if (executed.kind !== 'ube') {
         throw new Error(`Unexpected write intent kind "${executed.kind}" for UBE submission.`)
