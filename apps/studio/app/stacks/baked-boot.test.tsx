@@ -8,22 +8,6 @@ import { installFakeIndexedDb } from './__tests__/testing.ts'
 import { StacksWorkbenchApp } from './App.tsx'
 import { createOfflineEnterpriseOne } from './dev-mock.ts'
 
-const insertRuleDesc = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'insertRule')
-const originalInsertRule = insertRuleDesc?.value as
-  | ((this: CSSStyleSheet, rule: string, index?: number) => number)
-  | undefined
-Object.defineProperty(CSSStyleSheet.prototype, 'insertRule', {
-  configurable: true,
-  writable: true,
-  value(this: CSSStyleSheet, rule: string, index?: number) {
-    try {
-      return originalInsertRule ? originalInsertRule.call(this, rule, index) : 0
-    } catch {
-      return 0
-    }
-  },
-})
-
 let restoreIndexedDb: (() => void) | undefined
 
 function setBakedGlobal(value: unknown): void {

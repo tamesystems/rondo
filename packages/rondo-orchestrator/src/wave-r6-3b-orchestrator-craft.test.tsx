@@ -16,7 +16,6 @@ const BLOCKER =
 let root: ReturnType<typeof createRoot>
 let container: HTMLElement
 beforeEach(() => {
-  vi.spyOn(CSSStyleSheet.prototype, 'insertRule').mockReturnValue(0)
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)

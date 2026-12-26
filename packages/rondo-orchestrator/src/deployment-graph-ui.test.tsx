@@ -65,7 +65,6 @@ afterEach(() => {
 
 function studio() {
   // happy-dom cannot parse Remix's @layer rules.
-  vi.spyOn(CSSStyleSheet.prototype, 'insertRule').mockReturnValue(0)
   const container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)

@@ -11,7 +11,6 @@ afterEach(() => {
 it.each(['JPY920', 'JPD920'])(
   'shows the protected environment block for single and suite runs on %s',
   async (environment) => {
-    vi.spyOn(CSSStyleSheet.prototype, 'insertRule').mockReturnValue(0)
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)

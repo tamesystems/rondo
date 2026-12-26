@@ -52,7 +52,9 @@ function LazyDocsPage(handle: Handle<DocsPageProps>) {
   }
 
   if (docsPage === undefined) {
-    loadDocs()
+    handle.queueTask(() => {
+      loadDocs()
+    })
   }
 
   return () => {

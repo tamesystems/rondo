@@ -60,7 +60,9 @@ export function StudioPage(handle: Handle<StudioPageProps>) {
   }
 
   if (workbench === undefined) {
-    loadWorkbench()
+    handle.queueTask(() => {
+      loadWorkbench()
+    })
   }
 
   return () => {

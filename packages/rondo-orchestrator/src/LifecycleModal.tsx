@@ -2056,10 +2056,12 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
   const onRender = () => requestRender(handle)
   const isCurrent = (ticket: WorkbenchAsyncTicket) =>
     !handle.signal.aborted && handle.props.isDocumentTicketCurrent(ticket)
-  void refreshClaim(st, handle.props).then(() => {
-    if (!handle.signal.aborted) {
-      onRender()
-    }
+  handle.queueTask(() => {
+    void refreshClaim(st, handle.props).then(() => {
+      if (!handle.signal.aborted) {
+        onRender()
+      }
+    })
   })
   const { onLoadNotes, onSaveNote, onDeleteNote } = createLifecycleNoteHandlers(
     st,

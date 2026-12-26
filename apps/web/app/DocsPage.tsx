@@ -263,7 +263,9 @@ export function DocsPage(handle: Handle<DocsPageProps>) {
       )
     }
     if (loadedSlug !== entry.slug) {
-      loadEntry(entry)
+      handle.queueTask(() => {
+        loadEntry(entry)
+      })
     }
     const displayDoc = loadedSlug === entry.slug ? parsed : (DOC_CACHE.get(entry.slug) ?? parsed)
     return (

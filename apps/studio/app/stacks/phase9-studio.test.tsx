@@ -9,22 +9,6 @@ import { connectStandaloneAis, DirectAisConnectModal } from './DirectAisConnectM
 import { AiCopilotDrawer } from './studio/AiCopilotDrawer.tsx'
 import { STACK_TEMPLATES } from './templates.ts'
 
-const insertRuleDesc = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'insertRule')
-const originalInsertRule = insertRuleDesc?.value as
-  | ((this: CSSStyleSheet, rule: string, index?: number) => number)
-  | undefined
-Object.defineProperty(CSSStyleSheet.prototype, 'insertRule', {
-  configurable: true,
-  writable: true,
-  value(this: CSSStyleSheet, rule: string, index?: number) {
-    try {
-      return originalInsertRule ? originalInsertRule.call(this, rule, index) : 0
-    } catch {
-      return 0
-    }
-  },
-})
-
 describe('Phase 9 Standalone Studio direct AIS connect & In-Studio AI Co-Pilot', () => {
   let host: HTMLDivElement | undefined
   let root: ReturnType<typeof createRoot> | undefined
