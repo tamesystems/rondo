@@ -1,3 +1,4 @@
+import { assertNever } from '@tamesystems/rondo-host'
 import {
   dragTargetKey,
   enumerateDragCandidates,
@@ -306,6 +307,31 @@ export function dragTargetFromKey(spec: StackSpec, dragKey: string): StackDragTa
     }
   }
   return undefined
+}
+
+export function selectionFromDragTarget(target: StackDragTarget): StackSelection {
+  switch (target.kind) {
+    case 'card':
+      return { kind: 'card', cardId: target.cardId }
+    case 'block':
+      return { kind: 'block', cardId: target.cardId, blockId: target.blockId }
+    case 'field':
+      return {
+        kind: 'field',
+        cardId: target.cardId,
+        formId: target.formId,
+        fieldId: target.fieldId,
+      }
+    case 'column':
+      return {
+        kind: 'column',
+        cardId: target.cardId,
+        tableId: target.tableId,
+        columnKey: target.columnKey,
+      }
+    default:
+      return assertNever(target)
+  }
 }
 
 export function dragTargetFromSelection(selection: StackSelection): StackDragTarget | undefined {

@@ -1174,4 +1174,183 @@ describe('M10 VisualStudio moves', () => {
       expect(zoomControls).toEqual([])
     })
   })
+
+  describe('Right-click context menu actions', () => {
+    function openContextMenu(el: HTMLElement): HTMLElement | null {
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      return document.querySelector<HTMLElement>('[data-visual-studio-move-menu="true"]')
+    }
+
+    it('offers Move targets, Duplicate, and Delete with Undo toast when right-clicking a field', () => {
+      const spec = fixture()
+      const studio = open(spec)
+      const fieldEl = studio.container.querySelector<HTMLElement>(
+        '[data-drag-id="field:card-a:field-a"]',
+      )!
+      const menu = openContextMenu(fieldEl)
+      studio.root.flush()
+      const renderedMenu = studio.container.querySelector<HTMLElement>(
+        '[data-visual-studio-move-menu="true"]',
+      )!
+      expect(renderedMenu ?? menu).not.toBeNull()
+      expect(renderedMenu.querySelector('[role="separator"]')).not.toBeNull()
+      const dupBtn = renderedMenu.querySelector<HTMLButtonElement>('[data-menu-action="duplicate"]')
+      const delBtn = renderedMenu.querySelector<HTMLButtonElement>('[data-menu-action="delete"]')
+      expect(dupBtn).not.toBeNull()
+      expect(delBtn).not.toBeNull()
+
+      dupBtn!.click()
+      studio.root.flush()
+      const afterDup = studio.onChange.mock.calls.at(-1)?.[0] as StackSpec
+      const dupForm = afterDup.cards[0]!.blocks.find((b) => b.id === 'form-a')
+      expect(dupForm?.kind === 'form' ? dupForm.fields.length : 0).toBe(3)
+      expect(studio.container.querySelector('[data-visual-studio-move-menu="true"]')).toBeNull()
+
+      // Right-click again and Delete -> removes field and shows Undo toast that restores it
+      const fieldElAfterDup = studio.container.querySelector<HTMLElement>(
+        '[data-drag-id="field:card-a:field-a"]',
+      )!
+      fieldElAfterDup.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+      )
+      studio.root.flush()
+      const menuForDelete = studio.container.querySelector<HTMLElement>(
+        '[data-visual-studio-move-menu="true"]',
+      )!
+      menuForDelete.querySelector<HTMLButtonElement>('[data-menu-action="delete"]')!.click()
+      studio.root.flush()
+      const afterDel = studio.onChange.mock.calls.at(-1)?.[0] as StackSpec
+      const delForm = afterDel.cards[0]!.blocks.find((b) => b.id === 'form-a')
+      expect(delForm?.kind === 'form' ? delForm.fields.map((f) => f.id) : []).not.toContain(
+        'field-a',
+      )
+      expect(studio.container.textContent).toContain('Removed field')
+      const undoBtn = Array.from(studio.container.querySelectorAll('button')).find(
+        (b) => (b.textContent ?? '').trim() === 'Undo',
+      )
+      expect(undoBtn).toBeDefined()
+      undoBtn!.click()
+      studio.root.flush()
+      const afterUndo = studio.onChange.mock.calls.at(-1)?.[0] as StackSpec
+      const undoForm = afterUndo.cards[0]!.blocks.find((b) => b.id === 'form-a')
+      expect(undoForm?.kind === 'form' ? undoForm.fields.map((f) => f.id) : []).toContain('field-a')
+    })
+
+    it('opens Duplicate and Delete on right-click even when an item has zero move targets', () => {
+      const spec = fixture()
+      const formBlock = spec.cards[0]!.blocks.find((b) => b.id === 'form-a')!
+      const singleFieldSpec: StackSpec = {
+        ...spec,
+        cards: [
+          {
+            ...spec.cards[0]!,
+            blocks: [
+              formBlock.kind === 'form'
+                ? {
+                    ...formBlock,
+                    fields: [formBlock.fields[0]!],
+                    actions: [{ id: 'btn-run', label: 'Run', variant: 'primary', actions: [] }],
+                  }
+                : formBlock,
+            ],
+          },
+          ...spec.cards.slice(1),
+        ],
+      }
+      const studio = open(singleFieldSpec)
+      const soloField = studio.container.querySelector<HTMLElement>(
+        '[data-drag-id="field:card-a:field-a"]',
+      )!
+      soloField.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      studio.root.flush()
+      const fieldMenu = studio.container.querySelector<HTMLElement>(
+        '[data-visual-studio-move-menu="true"]',
+      )!
+      expect(fieldMenu).not.toBeNull()
+      expect(fieldMenu.querySelector('[role="separator"]')).toBeNull()
+      expect(fieldMenu.querySelector('[data-menu-action="duplicate"]')).not.toBeNull()
+      expect(fieldMenu.querySelector('[data-menu-action="delete"]')).not.toBeNull()
+
+      // Right-clicking an action button also offers Duplicate and Delete
+      const actionBtnEl = studio.container.querySelector<HTMLElement>('[data-studio-context]')!
+      expect(actionBtnEl).not.toBeNull()
+      actionBtnEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      studio.root.flush()
+      const actionMenu = studio.container.querySelector<HTMLElement>(
+        '[data-visual-studio-move-menu="true"]',
+      )!
+      expect(actionMenu.querySelector('[data-menu-action="duplicate"]')).not.toBeNull()
+      actionMenu.querySelector<HTMLButtonElement>('[data-menu-action="delete"]')!.click()
+      studio.root.flush()
+      const afterActionDel = studio.onChange.mock.calls.at(-1)?.[0] as StackSpec
+      const updatedForm = afterActionDel.cards[0]!.blocks[0]
+      expect(updatedForm?.kind === 'form' ? updatedForm.actions : []).toHaveLength(0)
+      expect(studio.container.textContent).toContain('Removed button')
+    })
+
+    it('offers Duplicate without Delete on cards and keeps Shift+F10 Move to... free of actions', () => {
+      const spec = fixture()
+      const studio = open(spec)
+      const cardPill = studio.container.querySelector<HTMLElement>('[data-drag-id="card:card-a"]')!
+      cardPill.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      studio.root.flush()
+      const cardMenu = studio.container.querySelector<HTMLElement>(
+        '[data-visual-studio-move-menu="true"]',
+      )!
+      expect(cardMenu.querySelector('[data-menu-action="duplicate"]')).not.toBeNull()
+      expect(cardMenu.querySelector('[data-menu-action="delete"]')).toBeNull()
+
+      // Dismiss and open Move to... via Shift+F10 -> move candidates only
+      window.dispatchEvent(keyEvent('Escape'))
+      studio.root.flush()
+      const fieldEl = studio.container.querySelector<HTMLElement>(
+        '[data-drag-id="field:card-a:field-a"]',
+      )!
+      fieldEl.dispatchEvent(keyEvent('F10', { shiftKey: true }))
+      studio.root.flush()
+      const moveOnlyMenu = studio.container.querySelector<HTMLElement>(
+        '[data-visual-studio-move-menu="true"]',
+      )!
+      expect(moveOnlyMenu).not.toBeNull()
+      expect(moveOnlyMenu.querySelector('[data-menu-action="duplicate"]')).toBeNull()
+      expect(moveOnlyMenu.querySelector('[data-menu-action="delete"]')).toBeNull()
+    })
+
+    it('supports keyboard activation of context menu actions and refuses stale actions', () => {
+      const spec = fixture()
+      const studio = open(spec)
+      const fieldEl = studio.container.querySelector<HTMLElement>(
+        '[data-drag-id="field:card-a:field-a"]',
+      )!
+      fieldEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      studio.root.flush()
+      // Move focus to last item (Delete) via End and activate via Enter
+      window.dispatchEvent(keyEvent('End'))
+      window.dispatchEvent(keyEvent('Enter'))
+      studio.root.flush()
+      const afterKeyDel = studio.onChange.mock.calls.at(-1)?.[0] as StackSpec
+      const formAfterDel = afterKeyDel.cards[0]!.blocks.find((b) => b.id === 'form-a')
+      expect(
+        formAfterDel?.kind === 'form' ? formAfterDel.fields.map((f) => f.id) : [],
+      ).not.toContain('field-a')
+
+      // Stale context menu action is refused after external spec revision change
+      const fieldB = studio.container.querySelector<HTMLElement>(
+        '[data-drag-id="field:card-a:field-b"]',
+      )!
+      fieldB.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      studio.root.flush()
+      const callsBefore = studio.onChange.mock.calls.length
+      studio.rerender({
+        ...afterKeyDel,
+        meta: { ...afterKeyDel.meta, title: 'Updated externally' },
+      })
+      const staleMenu = studio.container.querySelector<HTMLElement>(
+        '[data-visual-studio-move-menu="true"]',
+      )
+      staleMenu?.querySelector<HTMLButtonElement>('[data-menu-action="delete"]')?.click()
+      studio.root.flush()
+      expect(studio.onChange.mock.calls.length).toBe(callsBefore)
+    })
+  })
 })

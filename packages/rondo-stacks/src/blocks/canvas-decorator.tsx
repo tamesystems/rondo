@@ -331,6 +331,7 @@ export function wrapSelectable(options: {
   readonly ariaLabel: string
   readonly selected: boolean
   readonly dragId?: string | undefined
+  readonly contextTarget?: string | undefined
   readonly dragging?: boolean | undefined
   readonly conditionalHidden?: boolean | undefined
   readonly ghostDiffStatus?: CanvasGhostDiffStatus | undefined
@@ -352,6 +353,7 @@ export function wrapSelectable(options: {
       aria-pressed={options.selected}
       data-edit-selected={options.selected ? 'true' : undefined}
       data-drag-id={options.dragId}
+      data-studio-context={options.contextTarget}
       data-dragging={options.dragging ? 'true' : undefined}
       data-ghost-diff={options.ghostDiffStatus}
       mix={[
@@ -526,6 +528,12 @@ export function renderActionButton(
     kindLabel: 'Button',
     ariaLabel: `Select button ${buttonSpec.label}`,
     selected: isActionSelected(editor.selection, callbacks.cardId, blockId, buttonSpec.id),
+    contextTarget: JSON.stringify({
+      kind: 'action',
+      cardId: callbacks.cardId,
+      blockId,
+      buttonId: buttonSpec.id,
+    }),
     conditionalHidden: !visible,
     inertInner: true,
     inlineRename: buildActionInlineRename(editor, callbacks.cardId, blockId, buttonSpec),

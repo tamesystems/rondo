@@ -11,14 +11,29 @@ export interface VisualStudioMoveMenuAnchor {
   readonly height: number
 }
 
+export type VisualStudioMenuActionId = 'duplicate' | 'delete'
+
+export interface VisualStudioMenuAction {
+  readonly id: VisualStudioMenuActionId
+  readonly label: string
+  readonly shortcut?: string | undefined
+  readonly destructive?: boolean | undefined
+}
+
 export interface VisualStudioMoveMenuOptions {
   readonly label: string
   readonly candidates: readonly VisualStudioMoveCandidate[]
+  readonly actions?: readonly VisualStudioMenuAction[] | undefined
   readonly anchor: VisualStudioMoveMenuAnchor
-  readonly focusedCandidateId: string | undefined
+  readonly focusedItemId: string | undefined
   readonly focusPending: boolean
   readonly onChoose: (candidate: VisualStudioMoveCandidate) => void
+  readonly onChooseAction?: ((action: VisualStudioMenuAction) => void) | undefined
   readonly onFocused: () => void
+}
+
+export function menuActionItemId(actionId: VisualStudioMenuActionId): string {
+  return `action:${actionId}`
 }
 
 function clampMenuPosition(anchor: VisualStudioMoveMenuAnchor): { left: number; top: number } {
@@ -33,8 +48,22 @@ function clampMenuPosition(anchor: VisualStudioMoveMenuAnchor): { left: number; 
   }
 }
 
+function menuItemFocusRef(options: VisualStudioMoveMenuOptions, itemId: string) {
+  return ref((node: HTMLButtonElement) => {
+    if (
+      options.focusPending &&
+      options.focusedItemId === itemId &&
+      node.ownerDocument.activeElement !== node
+    ) {
+      options.onFocused()
+      queueMicrotask(() => node.focus())
+    }
+  })
+}
+
 export function renderVisualStudioMoveMenu(options: VisualStudioMoveMenuOptions): RemixNode {
-  if (options.candidates.length === 0) {
+  const actions = options.actions ?? []
+  if (options.candidates.length === 0 && actions.length === 0) {
     return null
   }
   const position = clampMenuPosition(options.anchor)
@@ -57,19 +86,11 @@ export function renderVisualStudioMoveMenu(options: VisualStudioMoveMenuOptions)
           role="menuitem"
           data-move-command={JSON.stringify(candidate.command)}
           data-move-candidate={candidate.id}
+          data-menu-item-id={candidate.id}
           aria-label={candidate.label}
           mix={[
             moveMenuItem,
-            ref((node: HTMLButtonElement) => {
-              if (
-                options.focusPending &&
-                options.focusedCandidateId === candidate.id &&
-                node.ownerDocument.activeElement !== node
-              ) {
-                options.onFocused()
-                queueMicrotask(() => node.focus())
-              }
-            }),
+            menuItemFocusRef(options, candidate.id),
             on('click', (event) => {
               event.preventDefault()
               event.stopPropagation()
@@ -80,6 +101,40 @@ export function renderVisualStudioMoveMenu(options: VisualStudioMoveMenuOptions)
           {candidate.label}
         </button>
       ))}
+      {options.candidates.length > 0 && actions.length > 0 ? (
+        <div role="separator" mix={moveMenuSeparator} />
+      ) : null}
+      {actions.map((action) => {
+        const itemId = menuActionItemId(action.id)
+        return (
+          <button
+            key={itemId}
+            type="button"
+            role="menuitem"
+            data-menu-action={action.id}
+            data-menu-item-id={itemId}
+            aria-label={action.label}
+            mix={[
+              moveMenuItem,
+              moveMenuActionRow,
+              action.destructive === true ? moveMenuDestructiveItem : undefined,
+              menuItemFocusRef(options, itemId),
+              on('click', (event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                options.onChooseAction?.(action)
+              }),
+            ]}
+          >
+            <span>{action.label}</span>
+            {action.shortcut !== undefined ? (
+              <span aria-hidden="true" mix={moveMenuShortcut}>
+                {action.shortcut}
+              </span>
+            ) : null}
+          </button>
+        )
+      })}
     </div>
   )
 }
@@ -117,4 +172,27 @@ const moveMenuItem = css({
   cursor: 'pointer',
   '&:hover': { background: color.brandTint },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
+})
+
+const moveMenuActionRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '16px',
+})
+
+const moveMenuDestructiveItem = css({
+  color: color.dangerText,
+  '&:hover': { background: color.dangerTint },
+})
+
+const moveMenuShortcut = css({
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
+})
+
+const moveMenuSeparator = css({
+  height: '1px',
+  margin: '3px 6px',
+  background: color.border,
 })

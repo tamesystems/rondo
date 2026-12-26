@@ -151,7 +151,9 @@ import { renderCardPills, StudioTopBar } from './StudioTopBar.tsx'
 import type { SimulatorCallTrace } from '../RunSimulatorBar.tsx'
 import { PublishPlayerModal } from '../PublishPlayerModal.tsx'
 import {
+  menuActionItemId,
   renderVisualStudioMoveMenu,
+  type VisualStudioMenuAction,
   type VisualStudioMoveMenuAnchor,
 } from './visual-studio-move-menu.tsx'
 import {
@@ -160,9 +162,9 @@ import {
   commitVisualStudioMove,
   dragTargetFromKey,
   dragTargetFromSelection,
+  selectionFromDragTarget,
   type VisualStudioMoveCandidate,
   type VisualStudioMoveCommand,
-  type VisualStudioMovePlan,
 } from './visual-studio-moves.ts'
 import { renderVisualStudioCanvasSurface } from './visual-studio-surface.tsx'
 
@@ -1794,10 +1796,13 @@ function renderStudioWorkspace(opts: StudioWorkspaceProps): RemixNode {
 
 interface StudioMoveMenuState {
   readonly ticket: DocumentRevisionToken
-  readonly plan: VisualStudioMovePlan
+  readonly dragKey: string | undefined
+  readonly selection: StackSelection
+  readonly candidates: readonly VisualStudioMoveCandidate[]
+  readonly actions: readonly VisualStudioMenuAction[]
   readonly anchor: VisualStudioMoveMenuAnchor
   readonly label: string
-  focusedCandidateId: string | undefined
+  focusedItemId: string | undefined
   focusPending: boolean
 }
 
@@ -2146,13 +2151,92 @@ function openStudioMoveMenu(options: {
   }
   options.st.moveMenu = {
     ticket: captureDocumentRevision(options.st.trackedSpecId, options.st.documentRevision),
-    plan,
+    dragKey: plan.dragKey,
+    selection: selectionFromDragTarget(options.target),
+    candidates: plan.draggable,
+    actions: [],
     anchor: options.anchor,
     label: moveMenuLabel(options.target),
-    focusedCandidateId: plan.draggable[0]?.id,
+    focusedItemId: plan.draggable[0]?.id,
     focusPending: true,
   }
   options.onRender()
+}
+
+function contextMenuLabel(selection: StackSelection): string {
+  switch (selection.kind) {
+    case 'card':
+      return 'Card actions'
+    case 'block':
+      return 'Block actions'
+    case 'field':
+      return 'Field actions'
+    case 'column':
+      return 'Column actions'
+    case 'action':
+      return 'Button actions'
+    case 'orchestration':
+    case 'script':
+    case 'stack':
+      return 'Item actions'
+  }
+}
+
+function buildContextMenuActions(
+  spec: StackSpec,
+  selection: StackSelection,
+): readonly VisualStudioMenuAction[] {
+  const actions: VisualStudioMenuAction[] = []
+  if (buildDuplicateSelectionPatch(spec, selection) !== undefined) {
+    actions.push({ id: 'duplicate', label: 'Duplicate', shortcut: '⌘D' })
+  }
+  if (buildDeleteSelectionPatch(selection) !== undefined) {
+    actions.push({ id: 'delete', label: 'Delete', shortcut: '⌫', destructive: true })
+  }
+  return actions
+}
+
+function deleteToastMessage(selection: StackSelection): string {
+  switch (selection.kind) {
+    case 'block':
+      return 'Removed block'
+    case 'field':
+      return 'Removed field'
+    case 'action':
+      return 'Removed button'
+    case 'column':
+      return 'Removed column'
+    case 'card':
+    case 'orchestration':
+    case 'script':
+    case 'stack':
+      return 'Removed item'
+  }
+}
+
+function parseActionContextTarget(raw: string | undefined): StackSelection | undefined {
+  if (raw === undefined) {
+    return undefined
+  }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (
+      parsed['kind'] === 'action' &&
+      typeof parsed['cardId'] === 'string' &&
+      typeof parsed['blockId'] === 'string' &&
+      typeof parsed['buttonId'] === 'string'
+    ) {
+      return {
+        kind: 'action',
+        cardId: parsed['cardId'],
+        blockId: parsed['blockId'],
+        buttonId: parsed['buttonId'],
+      }
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
 }
 
 function focusDragItem(dragKey: string): void {
@@ -2166,10 +2250,44 @@ function closeStudioMoveMenu(st: StudioState, onRender: () => void): void {
   if (st.moveMenu === undefined) {
     return
   }
-  const returnDragKey = st.moveMenu.plan.dragKey
+  const returnDragKey = st.moveMenu.dragKey
   st.moveMenu = undefined
   onRender()
-  focusDragItem(returnDragKey)
+  if (returnDragKey !== undefined) {
+    focusDragItem(returnDragKey)
+  }
+}
+
+function commitMoveMenuAction(options: {
+  readonly st: StudioState
+  readonly currentSpec: StackSpec
+  readonly menu: StudioMoveMenuState
+  readonly action: VisualStudioMenuAction
+  readonly applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => boolean
+  readonly duplicateSelection: (target: StackSelection) => void
+  readonly onRender: () => void
+}): void {
+  const { st, menu, action, applyPatch, duplicateSelection, onRender } = options
+  if (!isSameDocumentRevision(menu.ticket, st.trackedSpecId, st.documentRevision)) {
+    st.moveMenu = undefined
+    st.moveAnnouncement = 'This stack changed before the action. Try again.'
+    onRender()
+    return
+  }
+  st.moveMenu = undefined
+  if (action.id === 'duplicate') {
+    duplicateSelection(menu.selection)
+    st.moveAnnouncement = 'Duplicated item'
+    onRender()
+    return
+  }
+  const deletePlan = buildDeleteSelectionPatch(menu.selection)
+  if (deletePlan && applyPatch(deletePlan.patch, deletePlan.nextSelection)) {
+    const message = deleteToastMessage(menu.selection)
+    st.undoToast = { kind: 'undo', message, revision: st.documentRevision }
+    st.moveAnnouncement = message
+    onRender()
+  }
 }
 
 function commitMoveCandidate(options: {
@@ -2252,6 +2370,8 @@ interface MoveKeyOptions {
   readonly st: StudioState
   readonly spec: StackSpec
   readonly onChange: (next: StackSpec) => void
+  readonly applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => boolean
+  readonly duplicateSelection: (target: StackSelection) => void
   readonly onRender: () => void
 }
 
@@ -2337,31 +2457,50 @@ function moveMenuNextIndex(key: string, currentIndex: number, length: number): n
   return (base - 1 + length) % length
 }
 
+function moveMenuItemIds(menu: StudioMoveMenuState): readonly string[] {
+  return [
+    ...menu.candidates.map((item) => item.id),
+    ...menu.actions.map((action) => menuActionItemId(action.id)),
+  ]
+}
+
 function focusMoveMenuItem(id: string): void {
   const items = Array.from(
     document.querySelectorAll<HTMLElement>(
       '[data-visual-studio-move-menu="true"] [role="menuitem"]',
     ),
   )
-  items.find((item) => item.dataset['moveCandidate'] === id)?.focus()
+  items.find((item) => item.dataset['menuItemId'] === id)?.focus()
 }
 
-function chooseMoveMenuKeyCandidate(options: MoveKeyOptions, menu: StudioMoveMenuState): void {
+function chooseMoveMenuKeyItem(options: MoveKeyOptions, menu: StudioMoveMenuState): void {
   const targetItem =
     options.event.target instanceof HTMLElement
       ? options.event.target.closest<HTMLElement>('[role="menuitem"]')
       : null
-  const targetCandidateId = targetItem?.dataset['moveCandidate'] ?? menu.focusedCandidateId
-  const candidate =
-    menu.plan.draggable.find((item) => item.id === targetCandidateId) ?? menu.plan.draggable[0]
-  if (candidate === undefined) {
+  const targetItemId = targetItem?.dataset['menuItemId'] ?? menu.focusedItemId
+  const action = menu.actions.find((item) => menuActionItemId(item.id) === targetItemId)
+  if (action !== undefined) {
+    commitMoveMenuAction({
+      st: options.st,
+      currentSpec: options.spec,
+      menu,
+      action,
+      applyPatch: options.applyPatch,
+      duplicateSelection: options.duplicateSelection,
+      onRender: options.onRender,
+    })
+    return
+  }
+  const candidate = menu.candidates.find((item) => item.id === targetItemId) ?? menu.candidates[0]
+  if (candidate === undefined || menu.dragKey === undefined) {
     return
   }
   commitMoveCandidate({
     st: options.st,
     currentSpec: options.spec,
     ticket: menu.ticket,
-    dragKey: menu.plan.dragKey,
+    dragKey: menu.dragKey,
     candidate,
     onChange: options.onChange,
     onRender: options.onRender,
@@ -2382,22 +2521,23 @@ function handleOpenMoveMenuKeyDown(options: MoveKeyOptions): boolean {
   const navigationKeys = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End'])
   if (navigationKeys.has(event.key)) {
     event.preventDefault()
+    const itemIds = moveMenuItemIds(menu)
     const nextIndex = moveMenuNextIndex(
       event.key,
-      menu.plan.draggable.findIndex((item) => item.id === menu.focusedCandidateId),
-      menu.plan.draggable.length,
+      itemIds.findIndex((id) => id === menu.focusedItemId),
+      itemIds.length,
     )
-    const next = nextIndex === undefined ? undefined : menu.plan.draggable[nextIndex]
-    if (next !== undefined) {
-      menu.focusedCandidateId = next.id
+    const nextId = nextIndex === undefined ? undefined : itemIds[nextIndex]
+    if (nextId !== undefined) {
+      menu.focusedItemId = nextId
       menu.focusPending = false
-      focusMoveMenuItem(next.id)
+      focusMoveMenuItem(nextId)
     }
     return true
   }
   if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault()
-    chooseMoveMenuKeyCandidate(options, menu)
+    chooseMoveMenuKeyItem(options, menu)
     return true
   }
   return false
@@ -2407,6 +2547,8 @@ function renderStudioMoveOverlay(options: {
   readonly st: StudioState
   readonly spec: StackSpec
   readonly onChange: (next: StackSpec) => void
+  readonly applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => boolean
+  readonly duplicateSelection: (target: StackSelection) => void
   readonly onRender: () => void
 }): RemixNode {
   const menu = options.st.moveMenu
@@ -2415,23 +2557,38 @@ function renderStudioMoveOverlay(options: {
       {menu !== undefined
         ? renderVisualStudioMoveMenu({
             label: menu.label,
-            candidates: menu.plan.draggable,
+            candidates: menu.candidates,
+            actions: menu.actions,
             anchor: menu.anchor,
-            focusedCandidateId: menu.focusedCandidateId,
+            focusedItemId: menu.focusedItemId,
             focusPending: menu.focusPending,
             onFocused: () => {
               if (options.st.moveMenu !== undefined) {
                 options.st.moveMenu.focusPending = false
               }
             },
-            onChoose: (candidate) =>
+            onChoose: (candidate) => {
+              if (menu.dragKey === undefined) {
+                return
+              }
               commitMoveCandidate({
                 st: options.st,
                 currentSpec: options.st.history.present ?? options.spec,
                 ticket: menu.ticket,
-                dragKey: menu.plan.dragKey,
+                dragKey: menu.dragKey,
                 candidate,
                 onChange: options.onChange,
+                onRender: options.onRender,
+              })
+            },
+            onChooseAction: (action) =>
+              commitMoveMenuAction({
+                st: options.st,
+                currentSpec: options.st.history.present ?? options.spec,
+                menu,
+                action,
+                applyPatch: options.applyPatch,
+                duplicateSelection: options.duplicateSelection,
                 onRender: options.onRender,
               }),
           })
@@ -2447,6 +2604,8 @@ function createStudioMoveKeyHandler(options: {
   readonly st: StudioState
   readonly getSpec: () => StackSpec
   readonly onChange: (next: StackSpec) => void
+  readonly applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => boolean
+  readonly duplicateSelection: (target: StackSelection) => void
   readonly onRender: () => void
 }): (event: KeyboardEvent) => boolean {
   return (event) => {
@@ -2458,6 +2617,8 @@ function createStudioMoveKeyHandler(options: {
       st: options.st,
       spec: options.getSpec(),
       onChange: options.onChange,
+      applyPatch: options.applyPatch,
+      duplicateSelection: options.duplicateSelection,
       onRender: options.onRender,
     })
   }
@@ -2473,6 +2634,48 @@ function openStudioMoveMenuAtAnchor(
   openStudioMoveMenu({ st, spec, target, anchor: anchorRectOf(anchor), onRender })
 }
 
+function resolveContextMenuTarget(
+  eventTarget: EventTarget | null,
+  currentSpec: StackSpec,
+):
+  | {
+      readonly element: HTMLElement
+      readonly selection: StackSelection
+      readonly dragTarget: StackDragTarget | undefined
+    }
+  | undefined {
+  const el =
+    eventTarget instanceof HTMLElement
+      ? eventTarget.closest<HTMLElement>('[data-drag-id], [data-studio-context]')
+      : null
+  if (el === null) {
+    return undefined
+  }
+  const dragKey = el.dataset['dragId']
+  const dragTarget = dragKey !== undefined ? dragTargetFromKey(currentSpec, dragKey) : undefined
+  const selection =
+    dragTarget !== undefined
+      ? selectionFromDragTarget(dragTarget)
+      : parseActionContextTarget(el.dataset['studioContext'])
+  return selection === undefined ? undefined : { element: el, selection, dragTarget }
+}
+
+function contextMenuAnchorOf(event: MouseEvent, element: HTMLElement): VisualStudioMoveMenuAnchor {
+  return event.clientX > 0 || event.clientY > 0
+    ? { left: event.clientX, top: event.clientY, width: 0, height: 0 }
+    : anchorRectOf(element)
+}
+
+function firstMenuItemId(
+  candidates: readonly VisualStudioMoveCandidate[],
+  actions: readonly VisualStudioMenuAction[],
+): string | undefined {
+  if (candidates[0] !== undefined) {
+    return candidates[0].id
+  }
+  return actions[0] === undefined ? undefined : menuActionItemId(actions[0].id)
+}
+
 function handleStudioContextMenu(options: {
   readonly event: MouseEvent
   readonly st: StudioState
@@ -2483,24 +2686,47 @@ function handleStudioContextMenu(options: {
   if (hasOpenStudioOverlay(st) || st.flowMapOpen) {
     return
   }
-  const el =
-    event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-drag-id]') : null
-  const dragKey = el?.dataset['dragId']
-  if (el === null || dragKey === undefined) {
+  const currentSpec = st.history.present ?? spec
+  const resolved = resolveContextMenuTarget(event.target, currentSpec)
+  if (resolved === undefined) {
     return
   }
-  const target = dragTargetFromKey(st.history.present ?? spec, dragKey)
-  if (target === undefined) {
+  const plan =
+    resolved.dragTarget !== undefined
+      ? buildVisualStudioMovePlan(currentSpec, resolved.dragTarget)
+      : undefined
+  const candidates = plan?.draggable ?? []
+  const actions = buildContextMenuActions(currentSpec, resolved.selection)
+  if (candidates.length === 0 && actions.length === 0) {
     return
   }
   event.preventDefault()
-  openStudioMoveMenu({
-    st,
-    spec: st.history.present ?? spec,
-    target,
-    anchor: anchorRectOf(el),
-    onRender,
-  })
+  st.moveMenu = {
+    ticket: captureDocumentRevision(st.trackedSpecId, st.documentRevision),
+    dragKey: plan?.dragKey,
+    selection: resolved.selection,
+    candidates,
+    actions,
+    anchor: contextMenuAnchorOf(event, resolved.element),
+    label: contextMenuLabel(resolved.selection),
+    focusedItemId: firstMenuItemId(candidates, actions),
+    focusPending: true,
+  }
+  onRender()
+}
+
+function dismissStudioPopovers(st: StudioState, onRender: () => void): void {
+  if (st.activeOverlay.kind === 'preflight' || st.activeOverlay.kind === 'history') {
+    st.activeOverlay = STUDIO_OVERLAY_NONE
+    onRender()
+  }
+}
+
+function dismissStudioMoveMenu(st: StudioState, onRender: () => void): void {
+  if (st.moveMenu !== undefined) {
+    st.moveMenu = undefined
+    onRender()
+  }
 }
 
 function hasOpenStudioOverlay(st: StudioState): boolean {
@@ -3939,6 +4165,8 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
         st,
         getSpec: () => st.history.present ?? handle.props.spec,
         onChange,
+        applyPatch,
+        duplicateSelection,
         onRender,
       }),
       onRender,
@@ -3993,12 +4221,8 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
         aria-label="Visual Studio"
         mix={[
           studioShell,
-          on('click', () => {
-            if (st.activeOverlay.kind === 'preflight' || st.activeOverlay.kind === 'history') {
-              st.activeOverlay = STUDIO_OVERLAY_NONE
-              onRender()
-            }
-          }),
+          on('pointerdown', () => dismissStudioMoveMenu(st, onRender)),
+          on('click', () => dismissStudioPopovers(st, onRender)),
           on('contextmenu', (event) => handleStudioContextMenu({ event, st, spec, onRender })),
         ]}
       >
@@ -4048,7 +4272,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
             openStudioMoveMenuAtAnchor(st, st.history.present ?? spec, target, anchor, onRender),
           onRender,
         })}
-        {renderStudioMoveOverlay({ st, spec, onChange, onRender })}
+        {renderStudioMoveOverlay({ st, spec, onChange, applyPatch, duplicateSelection, onRender })}
         {renderUndoToast(st, stepHistory, onRender)}
       </section>
     )
