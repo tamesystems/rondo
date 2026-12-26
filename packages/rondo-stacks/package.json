@@ -12,6 +12,9 @@
     "directory": "packages/rondo-stacks"
   },
   "type": "module",
+  "sideEffects": [
+    "./src/spec-signing.ts"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./core": "./src/core.ts",

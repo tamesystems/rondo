@@ -61,6 +61,10 @@ const noProcessEnv = {
     schema: [],
   },
   create(context) {
+    const text = context.sourceCode?.text
+    if (typeof text === 'string' && !text.includes('process') && !text.includes('\\u')) {
+      return {}
+    }
     return {
       MemberExpression(node) {
         if (
@@ -88,6 +92,16 @@ const noTlsDisable = {
     schema: [],
   },
   create(context) {
+    const text = context.sourceCode?.text
+    if (
+      typeof text === 'string' &&
+      !text.includes('rejectUnauthorized') &&
+      !text.includes(tlsEnvKey) &&
+      !text.includes('\\u') &&
+      !text.includes('\\x')
+    ) {
+      return {}
+    }
     return {
       Property(node) {
         if (
@@ -202,6 +216,10 @@ const noHiddenFileInput = {
     schema: [],
   },
   create(context) {
+    const text = context.sourceCode?.text
+    if (typeof text === 'string' && !/fileinput/i.test(text)) {
+      return {}
+    }
     return {
       VariableDeclarator(node) {
         if (node.id?.type !== 'Identifier' || !/fileinput/i.test(node.id.name)) {
@@ -276,6 +294,10 @@ const noBlockingMultiFetchInUi = {
     schema: [],
   },
   create(context) {
+    const text = context.sourceCode?.text
+    if (typeof text === 'string' && !text.includes('Promise')) {
+      return {}
+    }
     return {
       CallExpression(node) {
         if (!isPromiseAllCall(node)) {
@@ -395,6 +417,15 @@ const noRawNativeControls = {
     schema: [],
   },
   create(context) {
+    const text = context.sourceCode?.text
+    if (
+      typeof text === 'string' &&
+      !text.includes('<select') &&
+      !text.includes('<dialog') &&
+      !text.includes('<input')
+    ) {
+      return {}
+    }
     return {
       JSXOpeningElement(node) {
         if (node.name?.type !== 'JSXIdentifier') {
@@ -458,6 +489,10 @@ const noAdhocToggleOrTab = {
     schema: [],
   },
   create(context) {
+    const text = context.sourceCode?.text
+    if (typeof text === 'string' && !text.includes('<button')) {
+      return {}
+    }
     return {
       JSXOpeningElement(node) {
         if (node.name?.type !== 'JSXIdentifier' || node.name.name !== 'button') {

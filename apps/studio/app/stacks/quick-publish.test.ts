@@ -6,7 +6,7 @@ import {
   buildSessionExecutionEnvelope,
   createStackMutationJournalStore,
   type StackSpec,
-} from '@tamesystems/rondo-stacks'
+} from '@tamesystems/rondo-stacks/core'
 import { createMemoryStackRuntimeEnv } from '@tamesystems/rondo-stacks/testing'
 
 import { buildStudioQuickPublishOptions, type StudioQuickPublishForm } from './quick-publish.ts'

@@ -12,6 +12,7 @@
     "directory": "packages/rondo-orchestrator"
   },
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
     "./core": "./src/core.ts"

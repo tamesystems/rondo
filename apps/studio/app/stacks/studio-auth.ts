@@ -4,8 +4,42 @@ import {
   type StudioGatewayStatusInfo,
   type StudioReadClient,
   type StudioWriteClient,
-} from '@tamesystems/rondo-orchestrator'
+} from '@tamesystems/rondo-orchestrator/core'
 import type { DirectAisConnection } from './DirectAisConnectModal.tsx'
+
+function effectiveDirectConnectionRole(conn: DirectAisConnection): string {
+  return (
+    conn.enterpriseOne.user.role?.trim() ||
+    conn.tokenSession?.user.role?.trim() ||
+    conn.enterpriseOne.user.roles?.[0]?.trim() ||
+    '*ALL'
+  )
+}
+
+export function isSameDirectConnectionScope(
+  prev: DirectAisConnection | undefined,
+  next: DirectAisConnection,
+): boolean {
+  if (prev === undefined) {
+    return false
+  }
+  return (
+    prev.endpoint === next.endpoint &&
+    prev.enterpriseOne.user.userId === next.enterpriseOne.user.userId &&
+    (prev.enterpriseOne.user.environment ?? '') === (next.enterpriseOne.user.environment ?? '') &&
+    effectiveDirectConnectionRole(prev) === effectiveDirectConnectionRole(next)
+  )
+}
+
+export function shouldHandleDirectConnectionExpiry(
+  active: DirectAisConnection | undefined,
+  expired?: DirectAisConnection,
+): boolean {
+  if (active === undefined) {
+    return false
+  }
+  return expired === undefined || active === expired
+}
 
 // An absent AIS environment must stay unknown through both clients. A development default grants writes.
 export function buildDirectStudioClients(

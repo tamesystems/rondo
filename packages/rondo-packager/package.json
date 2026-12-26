@@ -12,6 +12,7 @@
     "directory": "packages/rondo-packager"
   },
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
     "./android": "./src/android-project.ts",

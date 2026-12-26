@@ -59,6 +59,22 @@ export default defineConfig(({ command }) => {
       // Separate asset directory from Classic Page `./assets/` so hosted SPA bundles are never
       // mistaken for a single-file Classic Page runtime during browser-side `.zip` baking.
       assetsDir: 'web-assets',
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-remix',
+                test: /node_modules\/.*\/(?:@remix-run|remix)\//,
+              },
+              {
+                name: 'vendor-xstate-graph',
+                test: /node_modules\/.*\/(?:xstate|@statelyai)\//,
+              },
+            ],
+          },
+        },
+      },
     },
   }
 })

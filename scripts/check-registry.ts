@@ -627,7 +627,7 @@ export function buildCheckCatalog(
     'vp-check': {
       id: 'vp-check',
       label: 'Format, lint, and types',
-      args: [vp, 'check'],
+      args: [vp, 'check', '--continue-on-error'],
     },
     'theme-check': {
       id: 'theme-check',
@@ -938,9 +938,8 @@ export function runThemeCheck(root = resolve('.')): void {
 
 export function runEcosystemBuild(root = resolve('.')): void {
   const vp = vpBin(root)
-  for (const pkgRel of ECOSYSTEM_BUILD_PACKAGES) {
-    runNodeChild([vp, 'pack'], join(root, pkgRel))
-  }
+  const filterArgs = ECOSYSTEM_BUILD_PACKAGES.flatMap((pkgRel) => ['-F', `./${pkgRel}`])
+  runNodeChild([vp, 'run', '--cache', ...filterArgs, 'build'], root)
 }
 
 export function runIgnitionGatewayTests(root = resolve('.')): void {

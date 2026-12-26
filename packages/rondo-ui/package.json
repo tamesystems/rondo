@@ -12,6 +12,7 @@
     "directory": "packages/rondo-ui"
   },
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
     "./format": "./src/format.ts",

@@ -12,6 +12,9 @@
     "directory": "packages/rondo-ignition-web"
   },
   "type": "module",
+  "sideEffects": [
+    "./src/E1StackPlayerBridge.ts"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./runtime": "./src/runtime-env.ts"

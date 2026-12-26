@@ -3,7 +3,7 @@ import {
   type CatalogStackEntry,
   type StackBlock,
   type StackSpec,
-} from '@tamesystems/rondo-stacks'
+} from '@tamesystems/rondo-stacks/core'
 
 // Per-user pinned & recently opened Stack preferences, Level-2 Personalize overlay, and shareable deep-link builder.
 

@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vite-plus/test'
-import { isSameDirectConnectionScope, shouldHandleDirectConnectionExpiry } from './App.tsx'
 import { connectStandaloneAis, type DirectAisConnection } from './DirectAisConnectModal.tsx'
-import { buildDirectStudioClients } from './studio-auth.ts'
+import {
+  buildDirectStudioClients,
+  isSameDirectConnectionScope,
+  shouldHandleDirectConnectionExpiry,
+} from './studio-auth.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 

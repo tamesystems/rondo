@@ -4,7 +4,9 @@ Static single-page apps that run inside JD Edwards EnterpriseOne as Classic Page
 
 ## Checking your work
 
-- While iterating, run the narrowest check: `pnpm exec vp test run <file>`, then `pnpm check` for lint and types. Fix every reported error before re-running.
+- While iterating, run the narrowest check: `pnpm exec vp test run <file>` or `pnpm exec vp test run --since-last-run` (affected tests since the last run; fall back to `pnpm exec vp test run` when selection is empty/uncertain and always before finishing; use `--last-failed` only to retry known failures, never after a new edit).
+- For static checks, run `pnpm exec vp check --fix` to auto-format and apply safe fixes, or `pnpm exec vp check --continue-on-error` (and `pnpm check`) to see formatting, lint, and `tsrs` type errors in one pass. Fix every reported error before re-running.
+- For Vite+ cached tasks (`check:all`, `theme:cached`, `statecharts:cached`, and `vp run --cache`), inspect cache hit/miss plans with `pnpm exec vp run --dry-run --json <task>`. Use `pnpm exec vp run <script>` (or `pnpm run <script>`) for `package.json` scripts rather than bare `vp <name>`.
 - Run `pnpm run verify` once, before committing, not after each fix.
 - Lint and `scripts/architecture.test.ts` enforce import boundaries, design tokens and single-authority files. When one fails, fix the cause; never disable the rule.
 - Tests import from `vite-plus/test`. Component tests need `// @vitest-environment happy-dom`.

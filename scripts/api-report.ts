@@ -7,15 +7,23 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import {
-  Extractor,
-  ExtractorConfig,
-  ExtractorLogLevel,
-  type IConfigFile,
-} from '@microsoft/api-extractor'
+import type { ExtractorLogLevel, IConfigFile } from '@microsoft/api-extractor'
+
+const require = createRequire(import.meta.url)
+
+// `@microsoft/api-extractor` is heavy CJS; load it lazily only when invoking extraction so pure
+// helper imports in tests and tooling stay fast.
+const LOG_ERROR = 'error' as ExtractorLogLevel
+const LOG_WARNING = 'warning' as ExtractorLogLevel
+const LOG_NONE = 'none' as ExtractorLogLevel
+
+function loadApiExtractor(): typeof import('@microsoft/api-extractor') {
+  return require('@microsoft/api-extractor') as typeof import('@microsoft/api-extractor')
+}
 
 // Runs pinned `@microsoft/api-extractor` strictly in `.api.md` report-only mode against built
 // `dist/*.d.mts` outputs for every typed subpath in `publishConfig.exports`.
@@ -144,8 +152,8 @@ export function buildExtractorConfigObject(options: {
 }): IConfigFile {
   const { packageFolder, entry, reportFolder, tempFolder, workspacePaths, includeDomLib } = options
   const forgottenExportRule = entry.isRoot
-    ? { logLevel: ExtractorLogLevel.Error, addToApiReportFile: false }
-    : { logLevel: ExtractorLogLevel.Warning, addToApiReportFile: true }
+    ? { logLevel: LOG_ERROR, addToApiReportFile: false }
+    : { logLevel: LOG_WARNING, addToApiReportFile: true }
 
   return {
     projectFolder: packageFolder,
@@ -186,26 +194,26 @@ export function buildExtractorConfigObject(options: {
     messages: {
       compilerMessageReporting: {
         default: {
-          logLevel: ExtractorLogLevel.Warning,
+          logLevel: LOG_WARNING,
         },
       },
       extractorMessageReporting: {
         default: {
-          logLevel: ExtractorLogLevel.Warning,
+          logLevel: LOG_WARNING,
           addToApiReportFile: false,
         },
         'ae-undocumented': {
-          logLevel: ExtractorLogLevel.None,
+          logLevel: LOG_NONE,
         },
         'ae-missing-release-tag': {
-          logLevel: ExtractorLogLevel.Error,
+          logLevel: LOG_ERROR,
           addToApiReportFile: false,
         },
         'ae-forgotten-export': forgottenExportRule,
       },
       tsdocMessageReporting: {
         default: {
-          logLevel: ExtractorLogLevel.Warning,
+          logLevel: LOG_WARNING,
           addToApiReportFile: false,
         },
       },
@@ -322,6 +330,7 @@ export function runPackageApiReports(
       const configPath = join(tempFolder, 'api-extractor.json')
       writeFileSync(configPath, JSON.stringify(configObject, null, 2))
 
+      const { Extractor, ExtractorConfig } = loadApiExtractor()
       const extractorConfig = ExtractorConfig.prepare({
         configObject,
         configObjectFullPath: configPath,

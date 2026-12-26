@@ -33,7 +33,7 @@ export default defineConfig({
       formats: ['es', 'umd'],
       fileName: (format) => `e1-stacks-perspective.${format}.js`,
     },
-    rollupOptions: {
+    rolldownOptions: {
       external: ['react', 'react-dom', '@inductiveautomation/perspective-client'],
       output: {
         globals: {

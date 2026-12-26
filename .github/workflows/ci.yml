@@ -23,12 +23,12 @@ jobs:
         with:
           # Every tag, so the build's version names its release, not just its commit.
           fetch-depth: 0
-      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
         with:
           node-version: 24.22.1
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
       # Content-salted Tier-0 AST mutation cache (ast-mutate.ts ignores cached entries on cold
       # sweeps and salts every mutant by source, test, and toolchain hashes).
       - name: Restore Tier-0 AST mutation cache
@@ -69,12 +69,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
         with:
           node-version: 24.22.1
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
       - name: Choose fresh random seed and record reproduce command
         id: seed
         run: |
@@ -115,12 +115,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
         with:
           node-version: 24.22.1
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
       - name: Run Expo Android prebuild and verify native hardware/MDM/printer Kotlin modules
         working-directory: apps/player-android
         run: |

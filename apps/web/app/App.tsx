@@ -17,11 +17,75 @@ import {
 
 import { darkTealAccent } from './dark-accent.ts'
 import { findDocEntry } from './docs-catalog.ts'
-import { DocsPage } from './DocsPage.tsx'
+import type { DocsPageProps } from './DocsPage.tsx'
 import { HomePage } from './HomePage.tsx'
 import { parseRoute, STUDIO_IMPACT_HREF, studioHref, type WebRoute } from './router.ts'
 import { SiteHeader } from './SiteHeader.tsx'
 import { StudioPage } from './StudioPage.tsx'
+
+type DocsComponent = (handle: Handle<DocsPageProps>) => () => RemixNode
+let cachedDocsPage: DocsComponent | undefined
+
+function LazyDocsPage(handle: Handle<DocsPageProps>) {
+  let docsPage: DocsComponent | undefined = cachedDocsPage
+  let loadError: string | undefined
+  let loading = docsPage === undefined
+
+  const loadDocs = () => {
+    if (docsPage !== undefined) {
+      return
+    }
+    loading = true
+    loadError = undefined
+    void import('./DocsPage.tsx')
+      .then((mod) => {
+        cachedDocsPage = mod.DocsPage
+        docsPage = mod.DocsPage
+        loading = false
+        requestRender(handle)
+      })
+      .catch((caught: unknown) => {
+        loadError = caught instanceof Error ? caught.message : String(caught)
+        loading = false
+        requestRender(handle)
+      })
+  }
+
+  if (docsPage === undefined) {
+    loadDocs()
+  }
+
+  return () => {
+    if (docsPage !== undefined) {
+      const LoadedDocs = docsPage
+      return <LoadedDocs {...handle.props} />
+    }
+    return (
+      <div aria-busy={loading ? 'true' : undefined} mix={notFoundBounds}>
+        {loadError !== undefined ? (
+          <StateScreen
+            icon="alert"
+            tone="danger"
+            title="Could not load documentation"
+            message={loadError}
+            actions={
+              <Button variant="primary" onPress={loadDocs}>
+                Retry Loading Docs
+              </Button>
+            }
+          />
+        ) : (
+          <StateScreen
+            icon="loader"
+            tone="neutral"
+            title="Loading documentation…"
+            message="Preparing Rondo guides and architecture references."
+          />
+        )}
+      </div>
+    )
+  }
+}
 
 export interface RondoWebAppProps {
   readonly initialHref?: string | undefined
@@ -181,7 +245,7 @@ export function RondoWebApp(handle: Handle<RondoWebAppProps>) {
         <main mix={[siteMain, theme === 'dark' ? darkTealAccent : undefined]}>
           {route.kind === 'home' ? <HomePage onNavigate={navigate} /> : null}
           {route.kind === 'docs' ? (
-            <DocsPage slug={route.slug} theme={theme} onNavigate={navigate} />
+            <LazyDocsPage slug={route.slug} theme={theme} onNavigate={navigate} />
           ) : null}
           {route.kind === 'not-found' ? (
             <div mix={notFoundBounds}>

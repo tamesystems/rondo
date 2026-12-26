@@ -12,6 +12,7 @@
     "directory": "packages/rondo-ui-native"
   },
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
     "./renderer": "./src/NativeStackRenderer.tsx"

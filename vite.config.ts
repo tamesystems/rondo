@@ -15,6 +15,21 @@ const BROWSER_PROJECT_REQUESTED = process.argv.some(
     arg.includes('.browser.test.'),
 )
 
+// Explicitly allowlisted pure Node unit test packages that never mutate DOM or module mocks.
+// New, `.tsx`, `apps/`, `scripts/`, and module-mocking test files stay isolated in `unit`.
+const STATELESS_UNIT_INCLUDE = [
+  'packages/jde-wire/src/**/*.test.ts',
+  'packages/floor-io/src/**/*.test.ts',
+  'packages/durable-effects/src/**/*.test.ts',
+  'packages/jde-ais/src/**/*.test.ts',
+  'packages/jde-testing/src/**/*.test.ts',
+  'packages/rondo-host/src/**/*.test.ts',
+  'packages/rondo-stacks/src/**/*.test.ts',
+  'packages/rondo-ui-native/src/**/*.test.ts',
+  'packages/jde-orchestrator/src/**/!(analyze-scenarios).test.ts',
+  'packages/rondo-orchestrator/src/**/!(r8-p1-live-ports).test.ts',
+]
+
 const ROOT = import.meta.dirname
 
 const baseRestrictedImports = [
@@ -356,23 +371,82 @@ export default defineConfig({
   staged: {
     '*': 'vp check --fix',
   },
+  run: {
+    tasks: {
+      'check:all': {
+        command: 'vp check --continue-on-error',
+        cache: {
+          input: [{ auto: true }, '!**/dist/**', '!.verifiability-cache/**', '!release/**'],
+          output: [],
+        },
+      },
+      'theme:cached': {
+        command: ['kento check', 'kento lint', 'kento test', 'kento build --check', 'kento audit'],
+        cache: {
+          input: [{ auto: true }, '!**/dist/**', '!.verifiability-cache/**', '!release/**'],
+          output: [],
+        },
+      },
+      'statecharts:cached': {
+        command: 'node scripts/check-statecharts.ts',
+        cache: { output: [] },
+      },
+    },
+  },
   test: {
     alias: {
       'react-native': resolve(ROOT, 'packages/rondo-ui-native/src/testing.ts'),
     },
-    include: ['apps/**/*.test.{ts,tsx}', 'packages/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts'],
+    forceRerunTriggers: [
+      ...configDefaults.forceRerunTriggers,
+      'pnpm-workspace.yaml',
+      'kento.toml',
+      'scripts/test-locale.ts',
+      'fixtures/**',
+      'docs/verifiability/**',
+      'docs/models/**',
+      'docs/GUARANTEES.md',
+      'docs/ARCHITECTURE.md',
+      'docs/ECOSYSTEM_PACKAGES.md',
+      'docs/BEHAVIOR.md',
+      'WRITING_STYLE.md',
+      'e2e/inventory/**',
+      'packages/*/schema/**',
+      'packages/*/etc/*.api.md',
+      'packages/rondo-ui/tokens/**',
+      '.agents/delegation/**',
+      '.github/workflows/**',
+    ],
     isolate: true,
     pool: 'threads',
     setupFiles: ['scripts/test-locale.ts'],
     // No test asserts on elapsed time, so this only catches a hang, on however slow a machine.
     testTimeout: 30_000,
-    ...(BROWSER_PROJECT_REQUESTED ? {} : { project: ['unit'] }),
+    ...(BROWSER_PROJECT_REQUESTED ? {} : { project: ['unit', 'unit-stateless'] }),
     projects: [
       {
         extends: true,
         test: {
-          name: 'unit',
+          name: 'unit-stateless',
+          include: STATELESS_UNIT_INCLUDE,
           exclude: [...configDefaults.exclude, '**/*.browser.test.{ts,tsx}'],
+          isolate: false,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          include: [
+            'apps/**/*.test.{ts,tsx}',
+            'packages/**/*.test.{ts,tsx}',
+            'scripts/**/*.test.ts',
+          ],
+          exclude: [
+            ...configDefaults.exclude,
+            '**/*.browser.test.{ts,tsx}',
+            ...STATELESS_UNIT_INCLUDE,
+          ],
         },
       },
       {

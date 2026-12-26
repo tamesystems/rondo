@@ -4,6 +4,7 @@
   "private": true,
   "description": "Declared cross-component contract matrix and static emission-to-consumer checker for Rondo",
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts"
   },

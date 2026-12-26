@@ -75,7 +75,14 @@ import {
   zIndex,
 } from '@tamesystems/rondo-ui'
 
-import { buildDirectStudioClients, buildDevGatewayStudioClients } from './studio-auth.ts'
+import {
+  buildDevGatewayStudioClients,
+  buildDirectStudioClients,
+  isSameDirectConnectionScope,
+  shouldHandleDirectConnectionExpiry,
+} from './studio-auth.ts'
+
+export { isSameDirectConnectionScope, shouldHandleDirectConnectionExpiry }
 import { buildVersion, config } from './app-config.ts'
 import { createOfflineEnterpriseOne } from './dev-mock.ts'
 import {
@@ -2187,40 +2194,6 @@ function selectWorkbenchStack(st: WorkbenchState, value: string, onRender: () =>
   resetRuntimeStateForStack(st, nextStack)
   saveDraftCatalog(st.catalog, st.selectedId)
   onRender()
-}
-
-function effectiveDirectConnectionRole(conn: DirectAisConnection): string {
-  return (
-    conn.enterpriseOne.user.role?.trim() ||
-    conn.tokenSession?.user.role?.trim() ||
-    conn.enterpriseOne.user.roles?.[0]?.trim() ||
-    '*ALL'
-  )
-}
-
-export function isSameDirectConnectionScope(
-  prev: DirectAisConnection | undefined,
-  next: DirectAisConnection,
-): boolean {
-  if (prev === undefined) {
-    return false
-  }
-  return (
-    prev.endpoint === next.endpoint &&
-    prev.enterpriseOne.user.userId === next.enterpriseOne.user.userId &&
-    (prev.enterpriseOne.user.environment ?? '') === (next.enterpriseOne.user.environment ?? '') &&
-    effectiveDirectConnectionRole(prev) === effectiveDirectConnectionRole(next)
-  )
-}
-
-export function shouldHandleDirectConnectionExpiry(
-  active: DirectAisConnection | undefined,
-  expired?: DirectAisConnection,
-): boolean {
-  if (active === undefined) {
-    return false
-  }
-  return expired === undefined || active === expired
 }
 
 function renderWorkbenchDirectAisModal(

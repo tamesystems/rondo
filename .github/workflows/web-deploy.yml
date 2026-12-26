@@ -23,13 +23,15 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ vars.CLOUDFLARE_DEPLOY_ENABLED == 'true' || github.event_name == 'workflow_dispatch' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          node-version: '24'
-          cache: 'pnpm'
-      - run: pnpm install --frozen-lockfile
+          fetch-depth: 0
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
+        with:
+          node-version: 24.22.1
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
       - run: pnpm run web:build
       - uses: cloudflare/wrangler-action@v3
         with:
