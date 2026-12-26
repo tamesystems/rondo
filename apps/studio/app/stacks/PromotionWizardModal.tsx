@@ -17,6 +17,7 @@ import {
   compileStudioGitPullRequestIntent,
   DEFAULT_ENVIRONMENT_PROFILES,
   generateEd25519SigningKeyPair,
+  isNonProductionJdeEnvironment,
   loadEnvironmentProfiles,
   loadJdeStackCatalog,
   loadJdeStackRevision,
@@ -56,7 +57,7 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
-import { saveSigningPublicKey } from './signing-pins.ts'
+import { resolveStudioPinnedPublicKeys, saveSigningPublicKey } from './signing-pins.ts'
 import { resolveStudioCatalogJournal } from './studio-catalog-journal.ts'
 
 export interface TargetAisConnectRequest {
@@ -328,11 +329,24 @@ async function ensureReviewedLive(options: {
     return { ok: true, reviewedLiveText: cachedLiveText, reviewedEnvelope: cachedEnvelope }
   }
   try {
+    const pinnedKeys = resolveStudioPinnedPublicKeys({
+      signingKeyId: st.signingKeyId,
+      signingPrivateKeyHex: st.signingPrivateKeyHex,
+      generatedPublicKeyHex: st.generatedSigningPublicKeyHex,
+    })
     const revision = await loadJdeStackRevision(
       target.enterpriseOne.client,
       spec.meta.id,
       undefined,
-      { ...resolveHostTrustPolicy(profile.jdeEnvironment), requireSignature: false },
+      {
+        ...resolveHostTrustPolicy(
+          profile.jdeEnvironment,
+          pinnedKeys !== undefined ? { publicKeys: pinnedKeys } : undefined,
+        ),
+        ...(isNonProductionJdeEnvironment(profile.jdeEnvironment)
+          ? { requireSignature: false }
+          : {}),
+      },
     )
     const { client, user } = target.enterpriseOne
     const role = roleOrDefault(user.role)
@@ -949,6 +963,11 @@ async function runPromoteRollback(
     }
     const expectedEnvelope = review.reviewedEnvelope
     const currentEnvelope = buildCurrentEnvelope(spec, operation.target)
+    const rollbackKeys = resolveStudioPinnedPublicKeys({
+      signingKeyId: st.signingKeyId,
+      signingPrivateKeyHex: st.signingPrivateKeyHex,
+      generatedPublicKeyHex: st.generatedSigningPublicKeyHex,
+    })
     const rollbackResult = await rollbackJdeStackVersion(activeE1.client, {
       stackId: spec.meta.id,
       targetVersion,
@@ -960,6 +979,13 @@ async function runPromoteRollback(
       currentEnvelope,
       journalStore: operation.journal.store,
       admit: () => isCurrentOp(st, opGen),
+      ...(rollbackKeys !== undefined
+        ? {
+            verifyOptions: resolveHostTrustPolicy(profile.jdeEnvironment, {
+              publicKeys: rollbackKeys,
+            }),
+          }
+        : {}),
     })
     if (!isCurrentOp(st, opGen)) {
       return

@@ -1,4 +1,9 @@
-import { buildStackTrustManifest, type StackTrustManifest } from '@tamesystems/rondo-host'
+import {
+  buildStackTrustManifest,
+  readStackTrustManifestGlobal,
+  type StackTrustManifest,
+} from '@tamesystems/rondo-host'
+import { deriveEd25519PublicKeyHex } from '@tamesystems/rondo-stacks'
 
 // Public-only transport from the Promotion wizard's generated key pair to the Classic Page
 // export modal. The private key never enters this store or anything persisted by Studio.
@@ -82,4 +87,50 @@ export function resolveTrustManifestFields(fields: TrustPinFields): {
     allowedEnvironments,
   })
   return parsed.ok ? { manifest: parsed.manifest } : { error: parsed.error }
+}
+
+function resolveActiveDialogPublicKey(options?: {
+  readonly signingPrivateKeyHex?: string | undefined
+  readonly generatedPublicKeyHex?: string | undefined
+}): string | undefined {
+  const generated = options?.generatedPublicKeyHex?.trim() ?? ''
+  if (/^[0-9a-f]{64}$/i.test(generated)) {
+    return generated.toLowerCase()
+  }
+  const priv = options?.signingPrivateKeyHex?.trim() ?? ''
+  if (!/^[0-9a-f]{64}$/i.test(priv)) {
+    return undefined
+  }
+  try {
+    return deriveEd25519PublicKeyHex(priv)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Collects all Ed25519 public keys trusted by Studio for verifying live PD revisions during
+ * second-publish review and rollback: boot-pinned `trust-manifest.js`, saved Studio public key,
+ * and the public key derived from the dialog's active signing key.
+ */
+export function resolveStudioPinnedPublicKeys(options?: {
+  readonly signingKeyId?: string | undefined
+  readonly signingPrivateKeyHex?: string | undefined
+  readonly generatedPublicKeyHex?: string | undefined
+}): Readonly<Record<string, string>> | undefined {
+  const keys: Record<string, string> = {}
+  const manifest = readStackTrustManifestGlobal()
+  if (manifest.status === 'ok') {
+    Object.assign(keys, manifest.manifest.publicKeys)
+  }
+  const stored = loadSigningPublicKey()
+  if (stored !== undefined) {
+    keys[stored.keyId] = stored.publicKeyHex
+  }
+  const activeKeyId = options?.signingKeyId?.trim() ?? ''
+  const activePub = activeKeyId !== '' ? resolveActiveDialogPublicKey(options) : undefined
+  if (activePub !== undefined) {
+    keys[activeKeyId] = activePub
+  }
+  return Object.keys(keys).length > 0 ? keys : undefined
 }

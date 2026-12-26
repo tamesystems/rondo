@@ -1,3 +1,4 @@
+import { sha256 } from '@noble/hashes/sha2.js'
 import {
   AttemptConflictError,
   CheckpointWriteError,
@@ -21,7 +22,7 @@ import {
   verifySessionExecutionEnvelope,
   type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
-import { hasLintErrors, lintStackSpec } from './lint.ts'
+import { hasLintErrors, lintStackSpecDeep, preflightStackSpecForPublishAsync } from './lint.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
@@ -29,6 +30,7 @@ import {
 import { effectScopeKey } from './scope-key.ts'
 import { type StackSpec } from './spec.ts'
 import {
+  isNonProductionJdeEnvironment,
   signStackSpecEd25519,
   stackSignatureRequired,
   verifySignedStackEnvelope,
@@ -106,6 +108,8 @@ interface PublishStackBaseOptions {
   readonly currentEnvelope?: SessionExecutionEnvelope | undefined
   /** Exact raw live Stack text reviewed by the operator, or null when reviewed as absent. */
   readonly reviewedLiveText: string | null
+  /** Optional Ed25519 trust verification policy enforced against the target rollback archive. */
+  readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
 }
 
 export type PublishStackOptions = PublishStackBaseOptions & CatalogJournalPort
@@ -125,6 +129,8 @@ interface RollbackStackBaseOptions {
   readonly currentEnvelope?: SessionExecutionEnvelope | undefined
   /** Exact raw live Stack text reviewed by the operator, or null when reviewed as absent. */
   readonly reviewedLiveText: string | null
+  /** Optional Ed25519 trust verification policy enforced against the target rollback archive. */
+  readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
 }
 
 export type RollbackStackOptions = RollbackStackBaseOptions & CatalogJournalPort
@@ -337,6 +343,103 @@ export async function loadJdeStackCatalog(
   return { stacks, warnings }
 }
 
+function extractF00950ObjectGrants(reply: unknown): string[] {
+  let directRows = extractBrowseRows(reply, 'fs_DATABROWSE_F00950')
+  if (directRows.length === 0 && isRecord(reply)) {
+    directRows = extractBrowseRows({ ServiceRequest1: reply }, 'fs_DATABROWSE_F00950')
+  }
+  const granted: string[] = []
+  for (const row of directRows) {
+    const obnm = readText(row, ['F00950_FSOBNM', 'FSOBNM']).toUpperCase()
+    const runFlag = readText(row, ['F00950_FSRUN', 'FSRUN']).toUpperCase()
+    const viewFlag = readText(row, ['F00950_FSVIEW', 'FSVIEW']).toUpperCase()
+    if (obnm !== '' && (runFlag === '' || runFlag === 'Y' || runFlag === '1' || viewFlag === 'Y')) {
+      granted.push(obnm)
+    }
+  }
+  return granted
+}
+
+async function fetchF00950Entitlements(
+  readClient: ReadOnlyOrchestrationClient,
+  principals: readonly string[],
+): Promise<readonly string[]> {
+  const grants: string[] = []
+  for (const principal of principals.slice(0, 6)) {
+    try {
+      const reply = await readClient.callDataService({
+        targetName: 'F00950',
+        targetType: 'table',
+        dataServiceType: 'BROWSE',
+        outputType: 'GRID_DATA',
+        maxPageSize: '200',
+        returnControlIDs: 'F00950.FSUSER|F00950.FSOBNM|F00950.FSRUN|F00950.FSVIEW',
+        query: {
+          matchType: 'MATCH_ALL',
+          condition: [
+            {
+              controlId: 'F00950.FSUSER',
+              operator: 'EQUAL',
+              value: [{ content: principal, specialValueId: 'LITERAL' }],
+            },
+          ],
+        },
+      })
+      grants.push(...extractF00950ObjectGrants(reply))
+    } catch {
+      // Least-privilege roles without F00950 browse access fall back to F95921 role entitlements.
+    }
+  }
+  return grants
+}
+
+async function loadRoleEntitlementSet(
+  readClient: ReadOnlyOrchestrationClient,
+  userId: string,
+  cfg: StackCatalogConfig,
+  fallbackRole?: string,
+): Promise<Set<string>> {
+  const entitlements = new Set<string>()
+  try {
+    const roles = await resolveCatalogRoles(readClient, userId, cfg, fallbackRole)
+    for (const role of roles) {
+      entitlements.add(role.trim().toUpperCase())
+    }
+  } catch {
+    const fallback = fallbackRole?.trim().toUpperCase() ?? ''
+    if (fallback !== '') {
+      entitlements.add(fallback)
+    }
+  }
+  return entitlements
+}
+
+/**
+ * Loads JD Edwards user entitlements from `F95921` roles and optional `F00950` security records
+ * (read-only) so Mode A hosts enforce `requiredEntitlements` consistently across Classic Pages,
+ * Android handhelds, and Ignition HMIs (M6 / GC-3.2).
+ */
+export async function loadJdeUserEntitlements(
+  client: OrchestrationClient | ReadOnlyOrchestrationClient,
+  userId: string,
+  options?: {
+    readonly config?: StackCatalogConfig | undefined
+    readonly fallbackRole?: string | undefined
+    readonly includeF00950?: boolean | undefined
+  },
+): Promise<readonly string[]> {
+  const readClient = '__readOnlyClientBrand' in client ? client : toReadOnlyClient(client)
+  const cfg = options?.config ?? DEFAULT_STACK_CATALOG_CONFIG
+  const entitlements = await loadRoleEntitlementSet(readClient, userId, cfg, options?.fallbackRole)
+  if (options?.includeF00950 === true && readClient.hasServiceSupport) {
+    const principals = [userId.trim(), ...entitlements].filter((p) => p !== '')
+    for (const obj of await fetchF00950Entitlements(readClient, principals)) {
+      entitlements.add(obj)
+    }
+  }
+  return [...entitlements]
+}
+
 function extractSpecText(reply: unknown): string | undefined {
   if (!isRecord(reply)) {
     return undefined
@@ -390,7 +493,7 @@ async function verifyCatalogRevision(
   if (!verified.ok) {
     throw new Error(`Stack definition "${mediaObjectKey}" failed verification: ${verified.error}`)
   }
-  const findings = lintStackSpec(verified.spec)
+  const findings = await lintStackSpecDeep(verified.spec)
   if (hasLintErrors(findings)) {
     const errors = findings
       .filter((finding) => finding.severity === 'error')
@@ -464,12 +567,29 @@ export async function loadJdeStackSpecForCatalogEntry(
   }
   const entryVersion = entry.version?.trim() ?? ''
   const loadedVersion = loaded.version?.trim() ?? ''
+  if (loadedVersion !== '' && entryVersion === '') {
+    throw new Error(
+      `Catalog entry "${entry.id}" is missing a version (F55STACKS_VER) to bind against signed Stack version "${loadedVersion}"; the Stack was refused.`,
+    )
+  }
   if (entryVersion !== '' && loadedVersion !== '' && entryVersion !== loadedVersion) {
     throw new Error(
       `Catalog entry "${entry.id}" version "${entryVersion}" does not match loaded Stack version "${loadedVersion}"; the Stack was refused.`,
     )
   }
   return loaded.spec
+}
+
+function sha256TextHex(text: string | null): string {
+  if (text === null) {
+    return ''
+  }
+  const digest = sha256(new TextEncoder().encode(text))
+  let hex = ''
+  for (const byte of digest) {
+    hex += byte.toString(16).padStart(2, '0')
+  }
+  return hex
 }
 
 function stackHasMutations(spec: StackSpec): boolean {
@@ -495,6 +615,7 @@ function buildPublishInputs(
     MODE: stackHasMutations(spec) ? 'MUTATION' : 'QUERY',
     STATUS: options.status === 'draft' ? 'DRAFT' : 'PUBLISHED',
     NOTES: options.notes?.trim() ?? '',
+    EXPECTED_LIVE_SHA256: sha256TextHex(options.reviewedLiveText),
     SPEC_JSON: serialized,
   })
 }
@@ -1113,14 +1234,12 @@ export async function publishJdeStackSpec(
   options: PublishStackOptions,
   config: StackCatalogConfig = DEFAULT_STACK_CATALOG_CONFIG,
 ): Promise<PublishStackResult> {
-  const findings = lintStackSpec(spec)
-  if (hasLintErrors(findings)) {
-    const first = findings.find((f) => f.severity === 'error')
-    throw new Error(
-      `Fix preflight errors before publishing: ${first?.message ?? 'invalid StackSpec.'}`,
-    )
+  const preflight = await preflightStackSpecForPublishAsync(spec)
+  if (!preflight.ok) {
+    throw new Error(preflight.message)
   }
-  const prepared = preparePublishRequest(spec, options)
+  const parsedSpec = preflight.spec
+  const prepared = preparePublishRequest(parsedSpec, options)
   if (!prepared.ok) {
     return prepared.result
   }
@@ -1128,18 +1247,40 @@ export async function publishJdeStackSpec(
   if (serialized.length > SPEC_TEXT_CHARS_MAX) {
     throw new Error('Stack definition exceeds the EnterpriseOne Media Object size limit.')
   }
+  const versionArchiveKey = `${parsedSpec.meta.id}_v${version}`
   return runDurableCatalogOrchestration({
     client,
     config,
-    stackId: spec.meta.id,
+    stackId: parsedSpec.meta.id,
     scopeTag: 'publish',
     orchestration: resolvePublishOrch(options, config),
-    payload: buildPublishInputs(spec, options, version, serialized),
-    readbackKey: `${spec.meta.id}_v${version}`,
+    payload: buildPublishInputs(parsedSpec, options, version, serialized),
+    readbackKey: versionArchiveKey,
     expectedVersion: version,
     readbackRole: options.role.trim() || '*ALL',
     verifyCatalogRow: options.status !== 'draft',
-    expectedReadbackText: serialized,
+    prepareReadback: async () => {
+      let existingArchive: string | null = null
+      try {
+        existingArchive = await readCatalogText(client, versionArchiveKey, config)
+      } catch (caught: unknown) {
+        return {
+          failure: {
+            status: 'failure',
+            message: `Could not check version archive "${versionArchiveKey}" before publish: ${errorDetail(caught)}. Nothing was sent to JD Edwards.`,
+          },
+        }
+      }
+      if (existingArchive !== null) {
+        return {
+          failure: {
+            status: 'failure',
+            message: `Version "${version}" of "${parsedSpec.meta.id}" already exists in the catalog archive ("${versionArchiveKey}"). Increment the version instead of overwriting an immutable release. Nothing was sent to JD Edwards.`,
+          },
+        }
+      }
+      return { expectedText: serialized }
+    },
     environment: prepared.request.environment,
     env: options.env,
     journalStore: options.journalStore,
@@ -1148,6 +1289,60 @@ export async function publishJdeStackSpec(
     currentEnvelope: options.currentEnvelope,
     reviewedLiveText: options.reviewedLiveText,
   })
+}
+
+function checkRollbackTargetIdentity(
+  verified: LoadedJdeStackSpec,
+  targetKey: string,
+  stackId: string,
+  targetVersion: string,
+): PublishStackResult | undefined {
+  if (verified.spec.meta.id !== stackId) {
+    return {
+      status: 'failure',
+      message: `Rollback target "${targetKey}" belongs to Stack "${verified.spec.meta.id}" instead of "${stackId}". Nothing was sent to JD Edwards.`,
+    }
+  }
+  const verifiedVersion = verified.version?.trim() ?? ''
+  if (verifiedVersion !== '' && verifiedVersion !== targetVersion) {
+    return {
+      status: 'failure',
+      message: `Rollback target "${targetKey}" carries signed version "${verifiedVersion}" instead of "${targetVersion}". Nothing was sent to JD Edwards.`,
+    }
+  }
+  return undefined
+}
+
+async function verifyRollbackTargetArchive(options: {
+  readonly targetText: string
+  readonly targetKey: string
+  readonly stackId: string
+  readonly targetVersion: string
+  readonly environment: string | undefined
+  readonly verifyOptions: VerifyStackEnvelopeOptions | undefined
+}): Promise<PublishStackResult | undefined> {
+  const cleanEnv = options.environment?.trim() ?? ''
+  const nonProd = isNonProductionJdeEnvironment(cleanEnv)
+  const effectiveVerify: VerifyStackEnvelopeOptions = {
+    ...(cleanEnv !== '' ? { environment: cleanEnv } : {}),
+    requireSignature: nonProd ? (options.verifyOptions?.requireSignature ?? false) : true,
+    ...options.verifyOptions,
+  }
+  try {
+    const raw = parseCatalogRevision(options.targetText, options.targetKey)
+    const verified = await verifyCatalogRevision(raw, options.targetKey, effectiveVerify)
+    return checkRollbackTargetIdentity(
+      verified,
+      options.targetKey,
+      options.stackId,
+      options.targetVersion,
+    )
+  } catch (caught: unknown) {
+    return {
+      status: 'failure',
+      message: `Rollback target "${options.targetKey}" failed integrity verification: ${errorDetail(caught)} Nothing was sent to JD Edwards.`,
+    }
+  }
 }
 
 /** Rolls back a published Mode A Stack in EnterpriseOne to a previously archived version durably. */
@@ -1173,6 +1368,7 @@ export async function rollbackJdeStackVersion(
       STACK_ID: stackId,
       TARGET_VERSION: targetVersion,
       REASON: options.reason?.trim() ?? '',
+      EXPECTED_LIVE_SHA256: sha256TextHex(options.reviewedLiveText),
     }),
     readbackKey: stackId,
     expectedVersion: targetVersion,
@@ -1198,6 +1394,17 @@ export async function rollbackJdeStackVersion(
             message: `Rollback target version "${targetVersion}" was not found in the target catalog archive. Nothing was sent to JD Edwards.`,
           },
         }
+      }
+      const integrityFailure = await verifyRollbackTargetArchive({
+        targetText,
+        targetKey,
+        stackId,
+        targetVersion,
+        environment: options.environment ?? options.currentEnvelope?.environment,
+        verifyOptions: options.verifyOptions,
+      })
+      if (integrityFailure !== undefined) {
+        return { failure: integrityFailure }
       }
       return { expectedText: targetText }
     },

@@ -15,6 +15,7 @@ import { Icon, tone, type IconName } from '@tamesystems/rondo-ui'
 import { ExportHandoffModal, type ExportHandoffResult } from './ExportHandoffModal.tsx'
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
 import { PublishPlayerModal } from './PublishPlayerModal.tsx'
+import { saveSigningPublicKey } from './signing-pins.ts'
 import { saveSnapshot } from './studio/snapshots.ts'
 import { installFakeIndexedDb } from './__tests__/testing.ts'
 
@@ -230,8 +231,10 @@ describe('Wave UI-4a acceptance 1: Production gets a first-class rollback sectio
   it('shows Roll back PD outside the signing fields with its own version, live summary and required reason', async () => {
     const backend = createBackend()
     // The archived version exists in the Production catalog as a signed revision.
+    const pdKeys = generateEd25519SigningKeyPair()
+    saveSigningPublicKey('pd-key', pdKeys.publicKeyHex)
     const archived = signStackSpecEd25519(SPEC, {
-      privateKeyHex: generateEd25519SigningKeyPair().privateKeyHex,
+      privateKeyHex: pdKeys.privateKeyHex,
       keyId: 'pd-key',
       version: '1.0.0',
       environment: 'JPD920',

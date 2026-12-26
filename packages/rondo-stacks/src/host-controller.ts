@@ -6,6 +6,7 @@ import {
   loadJdeStackCatalog,
   loadJdeStackSpec,
   loadJdeStackSpecForCatalogEntry,
+  loadJdeUserEntitlements,
   type CatalogStackEntry,
   type StackCatalogConfig,
 } from './jde-catalog.ts'
@@ -411,6 +412,15 @@ export function createStackHostController(
         )
         if (state.disposed || epoch !== state.requestEpoch) {
           return state.catalog
+        }
+        if (state.operatingContext.entitlements === undefined) {
+          const sourced = await loadJdeUserEntitlements(state.e1.client, state.e1.user.userId, {
+            config: options.catalogConfig,
+            fallbackRole: state.e1.user.role,
+          })
+          if (!state.disposed && epoch === state.requestEpoch && sourced.length > 0) {
+            state.operatingContext = { ...state.operatingContext, entitlements: sourced }
+          }
         }
         state.catalog = loaded.stacks
         state.catalogWarnings = loaded.warnings

@@ -21,10 +21,9 @@ import {
 } from '../packages/rondo-packager/src/browser-zip.ts'
 import {
   ADDRESS_BOOK_STACK,
-  hasLintErrors,
   HELD_ORDERS_STACK,
-  lintStackSpecDeep,
   parseStackSpec,
+  preflightStackSpecForPublishAsync,
   type StackSpec,
 } from '../packages/rondo-stacks/src/core.ts'
 
@@ -233,11 +232,14 @@ async function main(): Promise<void> {
     process.exit(1)
   }
   const spec = loadSpec(parsed.source)
-  const findings = await lintStackSpecDeep(spec)
-  if (hasLintErrors(findings)) {
-    const errors = findings
-      .filter((finding) => finding.severity === 'error')
-      .map((finding) => `${finding.location}: ${finding.message}`)
+  const preflight = await preflightStackSpecForPublishAsync(spec)
+  if (!preflight.ok) {
+    const errors =
+      preflight.parseErrors.length > 0
+        ? preflight.parseErrors
+        : preflight.findings
+            .filter((finding) => finding.severity === 'error')
+            .map((finding) => `${finding.location}: ${finding.message}`)
     throw new Error(`Stack preflight failed:\n- ${errors.join('\n- ')}`)
   }
   const root = resolve('.')

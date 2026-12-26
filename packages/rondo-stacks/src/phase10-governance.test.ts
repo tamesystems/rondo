@@ -162,6 +162,13 @@ describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & 
     const journalStore = createMemoryJournalStore({ durability: 'strict' })
     const keys = generateEd25519SigningKeyPair()
     const wrongKeys = generateEd25519SigningKeyPair()
+    const previousSigned = signStackSpecEd25519(previousSpec, {
+      privateKeyHex: keys.privateKeyHex,
+      keyId: 'key-2026',
+      version: '2.0.0',
+      environment: 'JPD920',
+    })
+    media.set(`${SAMPLE_SPEC.meta.id}_v2.0.0`, JSON.stringify(previousSigned))
     const pub = await publishJdeStackSpec(fake.client, SAMPLE_SPEC, {
       category: 'Warehouse',
       role: 'WH_OP',
@@ -203,6 +210,11 @@ describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & 
       reason: 'Revert layout change',
       journalStore,
       reviewedLiveText: media.get(SAMPLE_SPEC.meta.id) ?? null,
+      verifyOptions: {
+        publicKeys: { 'key-2026': keys.publicKeyHex },
+        environment: 'JPD920',
+        requireSignature: true,
+      },
     })
     expect(rb.status).toBe('success')
   })

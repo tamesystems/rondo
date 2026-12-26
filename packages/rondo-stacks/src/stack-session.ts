@@ -1928,6 +1928,10 @@ export class StackSession {
     inputs: Readonly<Record<string, unknown>>,
     resCacheKey: string,
   ): Promise<{ readonly reply: unknown; readonly extracted: unknown }> {
+    const entitlementDenied = this.#entitlementDeniedReason()
+    if (entitlementDenied !== undefined) {
+      throw new ReactiveQueryFailureError('failure', entitlementDenied)
+    }
     return this.#resourceCache.load(resCacheKey, async () => {
       const invoked = await invokeQuery(e1, binding, inputs)
       if (invoked.kind === 'thrown') {
@@ -4880,6 +4884,16 @@ export class StackSession {
       return false
     }
     if (binding.mode !== 'mutation') {
+      const entitlementDenied = this.#entitlementDeniedReason()
+      if (entitlementDenied !== undefined) {
+        this.#notice = {
+          status: 'failure',
+          headline: `${binding.label} blocked`,
+          guidance: entitlementDenied,
+        }
+        this.#onChange()
+        return false
+      }
       return true
     }
     const tagFaults =

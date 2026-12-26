@@ -57,6 +57,7 @@ function createCatalogBackend(
           F55STACKS_CAT: 'Operations',
           F55STACKS_OBNM: spec.meta.id,
           F55STACKS_MODE: 'QUERY',
+          F55STACKS_VER: '1.0.0',
         })),
       )
     }

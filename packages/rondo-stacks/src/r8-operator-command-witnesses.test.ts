@@ -1221,6 +1221,11 @@ describe('R8 P2 SessionOperatorCommand black-box witnesses', () => {
         reason: 'Revert bad release',
         env,
         reviewedLiveText: signedV2,
+        verifyOptions: {
+          publicKeys: { 'rel-key-1': keys.publicKeyHex },
+          environment: 'JPD920',
+          requireSignature: true,
+        },
       },
       expectedEnvelope: envelope,
     }
@@ -1229,11 +1234,13 @@ describe('R8 P2 SessionOperatorCommand black-box witnesses', () => {
     expect(result?.status).toBe('success')
     expect(catalog.mutationCalls).toHaveLength(1)
     expect(catalog.mutationCalls[0]?.orchestration).toBe('E1STACKS_ORCH_ROLLBACK')
-    expect(readPayloadInputsMap(catalog.mutationCalls[0]?.payload)).toEqual({
+    const rollbackInputs = readPayloadInputsMap(catalog.mutationCalls[0]?.payload)
+    expect(rollbackInputs).toMatchObject({
       STACK_ID: spec.meta.id,
       TARGET_VERSION: '1.0.0',
       REASON: 'Revert bad release',
     })
+    expect(rollbackInputs['EXPECTED_LIVE_SHA256']).toMatch(/^[0-9a-f]{64}$/)
     expect(catalog.objects.get(spec.meta.id)).toBe(signedV1)
 
     const catalogScopeKey = effectScopeKey(

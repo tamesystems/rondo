@@ -44,10 +44,13 @@ Upserts the `F55STACKS` catalog record and stores the `GT55STACKS` Media Object 
   - `MODE` (`QUERY` or `MUTATION`)
   - `STATUS` (`DRAFT` or `PUBLISHED`)
   - `NOTES` (String — release notes)
+  - `EXPECTED_LIVE_SHA256` (String — SHA-256 hex digest of the live `GT55STACKS` `[STACK_ID]` bytes reviewed by the operator, or empty string `""` when publishing a brand-new Stack; used for server-side compare-and-swap)
   - `SPEC_JSON` (String — validated `StackSpec` JSON or signed envelope)
 - **Steps**:
-  1. Write `SPEC_JSON` to `GT55STACKS` under key `${STACK_ID}_v${VERSION}` (immutable archive) and update active key `${STACK_ID}` (or point `F55STACKS.OBNM` to `${STACK_ID}_v${VERSION}`).
-  2. Insert or update `F55STACKS` row with `KY = STACK_ID`, `ROLE = ROLE`, `VER = VERSION`, `STAT = STATUS`, `OBNM = ${STACK_ID}_v${VERSION}`.
+  1. **CAS Precondition**: Read current active `GT55STACKS` `[STACK_ID]` text (if any) and verify its UTF-8 SHA-256 hex digest equals `EXPECTED_LIVE_SHA256` (`""` when absent). On mismatch, abort with an error so concurrent publishes never clobber each other.
+  2. **Version Immutability**: Verify `GT55STACKS` key `${STACK_ID}_v${VERSION}` does **not** already exist. Refuse overwriting an existing version archive; require a new `VERSION`.
+  3. Write `SPEC_JSON` to `GT55STACKS` under key `${STACK_ID}_v${VERSION}` (immutable archive) and update active key `${STACK_ID}` (or point `F55STACKS.OBNM` to `${STACK_ID}_v${VERSION}`).
+  4. Insert or update `F55STACKS` row with `KY = STACK_ID`, `ROLE = ROLE`, `VER = VERSION`, `STAT = STATUS`, `OBNM = ${STACK_ID}_v${VERSION}`.
 - **Security**: Grant Execute permission **only** to Business Analyst / CNC publisher roles (`E1STACKS_ADMIN`). Never grant to floor operators.
 
 ---
@@ -55,7 +58,8 @@ Upserts the `F55STACKS` catalog record and stores the `GT55STACKS` Media Object 
 ## 5. `E1STACKS_ORCH_ROLLBACK` (Optional Mutation — Admin / CNC Role Only)
 Re-points `F55STACKS` back to a previously archived `GT55STACKS` version key without re-publishing.
 
-- **Inputs**: `STACK_ID` (String), `TARGET_VERSION` (String), `REASON` (String)
+- **Inputs**: `STACK_ID` (String), `TARGET_VERSION` (String), `REASON` (String), `EXPECTED_LIVE_SHA256` (String — SHA-256 hex of the reviewed live revision for server-side CAS)
 - **Steps**:
-  1. Verify `GT55STACKS` key `${STACK_ID}_v${TARGET_VERSION}` exists.
-  2. Update `F55STACKS` rows for `KY = STACK_ID` setting `VER = TARGET_VERSION` and `OBNM = ${STACK_ID}_v${TARGET_VERSION}`.
+  1. **CAS Precondition**: Verify current active `GT55STACKS` `[STACK_ID]` SHA-256 hex matches `EXPECTED_LIVE_SHA256`; abort on mismatch.
+  2. Verify `GT55STACKS` key `${STACK_ID}_v${TARGET_VERSION}` exists.
+  3. Update `F55STACKS` rows for `KY = STACK_ID` setting `VER = TARGET_VERSION` and `OBNM = ${STACK_ID}_v${TARGET_VERSION}`.

@@ -73,6 +73,7 @@
     "theme:audit": "kento audit",
     "theme:check": "kento check && kento lint && kento test && kento build --check && kento audit",
     "theme:generate": "kento build",
+    "trust:keygen": "node scripts/trust-keygen.ts",
     "verify": "node scripts/check-registry.ts --profile=verify",
     "gate:delegate": "node scripts/delegate-gate.ts",
     "gate:main": "node scripts/delegate-gate.ts --main",

@@ -11,6 +11,7 @@ import {
   lintStackSpec,
   parseStackPatch,
   parseStackSpec,
+  preflightStackSpecForPublishAsync,
   toDetectedTableColumns,
   type StackSpec,
 } from '../packages/rondo-stacks/src/core.ts'
@@ -320,6 +321,29 @@ export function handleMcpRequest(request: JsonRpcRequest): JsonRpcResponse | und
   }
 }
 
+async function callLintDeep(args: Record<string, unknown>) {
+  const preflight = await preflightStackSpecForPublishAsync(args.spec)
+  if (!preflight.ok && preflight.parseErrors.length > 0) {
+    return textResult({ valid: false, parseErrors: preflight.parseErrors }, true)
+  }
+  return textResult({ valid: preflight.ok, findings: preflight.findings })
+}
+
+/** Async MCP JSON-RPC 2.0 handler running the unified M11 deep preflight (including Psychoscript). */
+export async function handleMcpRequestAsync(
+  request: JsonRpcRequest,
+): Promise<JsonRpcResponse | undefined> {
+  if (request.method === 'tools/call' && request.params?.name === 'stacks_lint') {
+    const id = request.id ?? null
+    const toolArgs =
+      typeof request.params?.arguments === 'object' && request.params.arguments !== null
+        ? (request.params.arguments as Record<string, unknown>)
+        : {}
+    return { jsonrpc: '2.0', id, result: await callLintDeep(toolArgs) }
+  }
+  return handleMcpRequest(request)
+}
+
 function startStdioServer(): void {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
   rl.on('line', (line) => {
@@ -327,21 +351,23 @@ function startStdioServer(): void {
     if (trimmed === '') {
       return
     }
-    try {
-      const req = JSON.parse(trimmed) as JsonRpcRequest
-      const res = handleMcpRequest(req)
-      if (res !== undefined) {
-        process.stdout.write(`${JSON.stringify(res)}\n`)
+    void (async () => {
+      try {
+        const req = JSON.parse(trimmed) as JsonRpcRequest
+        const res = await handleMcpRequestAsync(req)
+        if (res !== undefined) {
+          process.stdout.write(`${JSON.stringify(res)}\n`)
+        }
+      } catch (caught: unknown) {
+        const message = caught instanceof Error ? caught.message : String(caught)
+        const err: JsonRpcResponse = {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: `Parse error: ${message}` },
+        }
+        process.stdout.write(`${JSON.stringify(err)}\n`)
       }
-    } catch (caught: unknown) {
-      const message = caught instanceof Error ? caught.message : String(caught)
-      const err: JsonRpcResponse = {
-        jsonrpc: '2.0',
-        id: null,
-        error: { code: -32700, message: `Parse error: ${message}` },
-      }
-      process.stdout.write(`${JSON.stringify(err)}\n`)
-    }
+    })()
   })
 }
 

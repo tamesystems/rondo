@@ -54,9 +54,9 @@ function readInputValues(call: { readonly payload?: unknown }): Readonly<Record<
   return Object.fromEntries(inputs.map((input) => [input.name, input.value]))
 }
 
-function createFakeMediaObjectBackend() {
+function createFakeMediaObjectBackend(initialVersion = '') {
   const mediaObjects = new Map<string, string>()
-  let publishedVersion = ''
+  let publishedVersion = initialVersion
   const fake = createFakeOrchestrationClient((call) => {
     const byName = readInputValues(call)
     if (call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration) {
@@ -299,7 +299,7 @@ describe('Ed25519 deployable trust pins (packaged artifact -> Player boot)', () 
       version: '1.0.0',
       environment: 'JPD920',
     })
-    const backend = createFakeMediaObjectBackend()
+    const backend = createFakeMediaObjectBackend('1.0.0')
     backend.mediaObjects.set(SPEC.meta.id, JSON.stringify(signedEnvelope))
     const e1: EnterpriseOne = {
       user: { userId: 'PD_OP', environment: 'JPD920', role: '*ALL' },

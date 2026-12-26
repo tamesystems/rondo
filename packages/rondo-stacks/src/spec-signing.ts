@@ -53,6 +53,12 @@ export interface VerifyStackEnvelopeOptions {
   readonly environment?: string | undefined
   /** Environments allowed by the pinned trust manifest; any other environment fails closed. */
   readonly allowedEnvironments?: readonly string[] | undefined
+  /** Optional ISO-8601 UTC expiry timestamps keyed by `keyId`; expired keys fail closed. */
+  readonly keyNotAfter?: Readonly<Record<string, string>> | undefined
+  /** Optional revoked key IDs; revoked keys fail closed immediately. */
+  readonly revokedKeyIds?: readonly string[] | undefined
+  /** Optional clock override (ms since epoch) used for deterministic expiry tests. */
+  readonly now?: (() => number) | undefined
 }
 
 export type VerifyStackEnvelopeResult =
@@ -245,6 +251,26 @@ function environmentBindingError(
   return `Signed Stack envelope environment "${actual || 'none'}" does not match expected environment "${expected}" for Stack "${title}" (v${raw.version}).`
 }
 
+function keyLifecycleError(
+  keyId: string,
+  options: VerifyStackEnvelopeOptions,
+  title: string,
+  version: string,
+): string | undefined {
+  if (options.revokedKeyIds?.some((entry) => entry.trim() === keyId) === true) {
+    return `Signing key "${keyId}" has been revoked and cannot verify Stack "${title}" (v${version}).`
+  }
+  const notAfter = options.keyNotAfter?.[keyId]
+  if (notAfter !== undefined) {
+    const expiryMs = Date.parse(notAfter)
+    const nowMs = options.now ? options.now() : Date.now()
+    if (!Number.isFinite(expiryMs) || nowMs > expiryMs) {
+      return `Signing key "${keyId}" expired at ${notAfter} and cannot verify Stack "${title}" (v${version}).`
+    }
+  }
+  return undefined
+}
+
 function verifyV2Ed25519Envelope(
   raw: SignedStackEnvelopeV2,
   options: VerifyStackEnvelopeOptions,
@@ -260,6 +286,15 @@ function verifyV2Ed25519Envelope(
   const bindingError = environmentBindingError(raw, options, parsedSpec.spec.meta.title)
   if (bindingError !== undefined) {
     return { ok: false, error: bindingError }
+  }
+  const lifecycleError = keyLifecycleError(
+    raw.keyId,
+    options,
+    parsedSpec.spec.meta.title,
+    raw.version,
+  )
+  if (lifecycleError !== undefined) {
+    return { ok: false, error: lifecycleError }
   }
   const pinnedKeys = options.publicKeys
   if (pinnedKeys === undefined) {

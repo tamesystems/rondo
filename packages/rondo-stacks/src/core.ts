@@ -524,6 +524,7 @@ export {
   loadJdeStackRevision,
   loadJdeStackSpec,
   loadJdeStackSpecForCatalogEntry,
+  loadJdeUserEntitlements,
   publishJdeStackSpec,
   rollbackJdeStackVersion,
   type CatalogJournalPort,
@@ -607,9 +608,13 @@ export {
   lintStackScripts,
   lintStackSpec,
   lintStackSpecDeep,
+  preflightStackSpecForPublishAsync,
   type LintFinding,
   type LintSeverity,
+  type LintStackSpecOptions,
+  type PublishPreflightResult,
 } from './lint.ts'
+export { lintStackStaticTypes, type StaticValueType } from './static-typecheck.ts'
 export {
   compareRows,
   evaluateReconcileEvidence,

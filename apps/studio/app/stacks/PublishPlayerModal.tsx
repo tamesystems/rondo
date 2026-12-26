@@ -8,6 +8,7 @@ import {
   diffStackSpecs,
   generateEd25519SigningKeyPair,
   hasLintErrors,
+  isNonProductionJdeEnvironment,
   lintStackSpec,
   loadJdeStackRevision,
   resolveHostTrustPolicy,
@@ -42,7 +43,7 @@ import {
   SuggestField,
 } from './PromotionWizardModal.tsx'
 import { publishStudioQuickStack } from './quick-publish.ts'
-import { saveSigningPublicKey } from './signing-pins.ts'
+import { resolveStudioPinnedPublicKeys, saveSigningPublicKey } from './signing-pins.ts'
 import { resolveStudioCatalogJournal } from './studio-catalog-journal.ts'
 import { listSnapshots, saveSnapshot } from './studio/snapshots.ts'
 
@@ -683,9 +684,17 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
       onRender()
       return
     }
+    const pinnedKeys = resolveStudioPinnedPublicKeys({
+      signingKeyId: st.signingKeyId,
+      signingPrivateKeyHex: st.signingPrivateKeyHex,
+      generatedPublicKeyHex: st.generatedSigningPublicKeyHex,
+    })
     void loadJdeStackRevision(enterpriseOne.client, spec.meta.id, DEFAULT_STACK_CATALOG_CONFIG, {
-      ...resolveHostTrustPolicy(st.targetEnv),
-      requireSignature: false,
+      ...resolveHostTrustPolicy(
+        st.targetEnv,
+        pinnedKeys !== undefined ? { publicKeys: pinnedKeys } : undefined,
+      ),
+      ...(isNonProductionJdeEnvironment(st.targetEnv) ? { requireSignature: false } : {}),
     })
       .then((revision) => {
         if (gen !== reviewGen || handle.signal.aborted) {

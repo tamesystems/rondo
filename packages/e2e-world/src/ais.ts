@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 import type { WorldState } from './state.ts'
@@ -264,6 +265,31 @@ function writePublishedCatalogRow(
   })
 }
 
+function checkLiveCasPrecondition(
+  state: WorldState,
+  stackId: string,
+  inputs: Readonly<Record<string, string>>,
+  provenanceId: 'catalog.orch.publish' | 'catalog.orch.rollback',
+): RouteReply | undefined {
+  if (!Object.hasOwn(inputs, 'EXPECTED_LIVE_SHA256')) {
+    return undefined
+  }
+  const expected = trimmedInput(inputs, 'EXPECTED_LIVE_SHA256').toLowerCase()
+  const liveBytes = state.readMediaObjectBytes('GT55STACKS', [stackId])
+  const actual = liveBytes === undefined ? '' : createHash('sha256').update(liveBytes).digest('hex')
+  if (actual !== expected) {
+    return jsonReply(
+      200,
+      {
+        jde__status: 'ERROR',
+        message: `Concurrent catalog update detected for "${stackId}" (expected live SHA-256 "${expected || 'absent'}", actual "${actual || 'absent'}").`,
+      },
+      provenanceId,
+    )
+  }
+  return undefined
+}
+
 function handlePublish(context: AisRequestContext): RouteReply {
   const inputs = extractInputs(context.parsedBody)
   const stackId = requiredInput(inputs, 'STACK_ID')
@@ -273,7 +299,21 @@ function handlePublish(context: AisRequestContext): RouteReply {
   if (specJson.trim() === '') {
     throw new WorldRequestError('E1STACKS_ORCH_PUBLISH requires a non-empty SPEC_JSON input.')
   }
+  const casError = checkLiveCasPrecondition(context.state, stackId, inputs, 'catalog.orch.publish')
+  if (casError !== undefined) {
+    return casError
+  }
   const mediaObjectKey = `${stackId}_v${version}`
+  if (context.state.readMediaObjectBytes('GT55STACKS', [mediaObjectKey]) !== undefined) {
+    return jsonReply(
+      200,
+      {
+        jde__status: 'ERROR',
+        message: `Archived Media Object "${mediaObjectKey}" already exists and is immutable. Increment VERSION to publish a new release.`,
+      },
+      'catalog.orch.publish',
+    )
+  }
   const bytes = new TextEncoder().encode(specJson)
   context.state.writeMediaObjectBytes('GT55STACKS', [mediaObjectKey], bytes, 'GT55STACKS')
   context.state.writeMediaObjectBytes('GT55STACKS', [stackId], bytes, 'GT55STACKS')
@@ -300,6 +340,10 @@ function handleRollback(context: AisRequestContext): RouteReply {
   const stackId = requiredInput(inputs, 'STACK_ID')
   const targetVersion = requiredInput(inputs, 'TARGET_VERSION')
   const reason = trimmedInput(inputs, 'REASON')
+  const casError = checkLiveCasPrecondition(context.state, stackId, inputs, 'catalog.orch.rollback')
+  if (casError !== undefined) {
+    return casError
+  }
   if (context.consumeFault?.('partial-catalog-commit') === true) {
     const mediaObjectKey = `${stackId}_v${targetVersion}`
     const archivedBytes = context.state.readMediaObjectBytes('GT55STACKS', [mediaObjectKey])

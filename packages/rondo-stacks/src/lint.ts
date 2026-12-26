@@ -16,6 +16,7 @@ import { isLeafKind, type BespokeKind, type LeafKind } from './leaves/index.ts'
 import { analyzeStackDataFlow } from './data-flow.ts'
 import { validateScanRulePattern } from './scan.ts'
 import {
+  parseStackSpec,
   resolveStackTargets,
   type PredicateExpr,
   type StackAction,
@@ -24,6 +25,7 @@ import {
   type StackTarget,
 } from './spec.ts'
 import { compileStackIR, walkStackSpec } from './stack-ir.ts'
+import { lintStackStaticTypes } from './static-typecheck.ts'
 
 // Automated safety preflight linter for BA-authored Stacks.
 // Hard errors block execution/export; warnings highlight ergonomics or confirmation gaps.
@@ -82,9 +84,39 @@ export interface LintFinding {
     | 'MUTATION_IN_FRESHNESS_CHECK'
     | 'INVALID_FRESHNESS_KEYS'
     | 'CACHE_OFFLINE_ON_MUTATION'
+    | 'UNREACHABLE_CARD'
+    | 'INVALID_APPROVAL_SLA'
+    | 'SCRIPT_READONLY_MUTATION_CALL'
+    | 'MUTATION_MISSING_RECONCILE'
+    | 'MUTATION_MISSING_ON_FAILURE'
+    | 'UNKNOWN_FIELD_PATH'
+    | 'UNKNOWN_STEP_OUTPUT'
+    | 'TYPE_MISMATCH'
   readonly message: string
   readonly location: string
 }
+
+export interface LintStackSpecOptions {
+  /**
+   * When true (M11 / R13.B3/B4 strict publish gate), elevates required-input, confirmation,
+   * unreachable-card, mutation safety (`reconcileBinding`/`onFailure`), and unknown field-path
+   * findings to publish-blocking errors.
+   */
+  readonly publishGate?: boolean | undefined
+}
+
+export type PublishPreflightResult =
+  | {
+      readonly ok: true
+      readonly spec: StackSpec
+      readonly findings: readonly LintFinding[]
+    }
+  | {
+      readonly ok: false
+      readonly parseErrors: readonly string[]
+      readonly findings: readonly LintFinding[]
+      readonly message: string
+    }
 
 interface LintEnv {
   readonly spec: StackSpec
@@ -241,6 +273,40 @@ function lintScriptCall(
   }
 }
 
+const SCRIPT_LITERAL_CALL_RE = /\bcall\s*\(\s*['"]([^'"]+)['"]/g
+
+function lintScriptCallTargets(
+  spec: StackSpec,
+  scriptId: string,
+  script: NonNullable<StackSpec['scripts']>[string],
+  findings: LintFinding[],
+): void {
+  for (const match of script.code.matchAll(SCRIPT_LITERAL_CALL_RE)) {
+    const bindingKey = match[1]?.trim() ?? ''
+    if (bindingKey === '') {
+      continue
+    }
+    const binding = spec.orchestrations[bindingKey]
+    if (binding === undefined) {
+      findings.push({
+        severity: 'error',
+        code: 'UNKNOWN_ORCHESTRATION',
+        message: `Script "${script.label}" calls undeclared orchestration binding "${bindingKey}".`,
+        location: `scripts.${scriptId}`,
+      })
+      continue
+    }
+    if (binding.mode === 'mutation' && script.mutates !== true) {
+      findings.push({
+        severity: 'error',
+        code: 'SCRIPT_READONLY_MUTATION_CALL',
+        message: `Read-only script "${script.label}" cannot call mutation binding "${bindingKey}". Set mutates: true.`,
+        location: `scripts.${scriptId}`,
+      })
+    }
+  }
+}
+
 function lintDeclaredScriptsSync(
   spec: StackSpec,
   targets: ReadonlySet<StackTarget>,
@@ -258,7 +324,9 @@ function lintDeclaredScriptsSync(
         message: 'Script code cannot be empty.',
         location: `scripts.${id}`,
       })
+      continue
     }
+    lintScriptCallTargets(spec, id, script, findings)
   }
   if ((targets.has('android') || targets.has('ios')) && entries.length > 0) {
     findings.push({
@@ -294,10 +362,43 @@ export async function lintStackScripts(spec: StackSpec): Promise<LintFinding[]> 
 }
 
 /** Runs both synchronous structural safety checks and async Psychoscript compilation checks. */
-export async function lintStackSpecDeep(spec: StackSpec): Promise<LintFinding[]> {
-  const syncFindings = lintStackSpec(spec)
+export async function lintStackSpecDeep(
+  spec: StackSpec,
+  options?: LintStackSpecOptions,
+): Promise<LintFinding[]> {
+  const syncFindings = lintStackSpec(spec, options)
   const scriptFindings = await lintStackScripts(spec)
   return [...syncFindings, ...scriptFindings]
+}
+
+/**
+ * Unified M11 async preflight gate (`parseStackSpec` + `lintStackSpecDeep`) shared across
+ * Quick Publish, Promotion Wizard, `publishJdeStackSpec`, `stack:bake`, `stack:eject`, and MCP.
+ */
+export async function preflightStackSpecForPublishAsync(
+  rawSpec: unknown,
+  options?: LintStackSpecOptions,
+): Promise<PublishPreflightResult> {
+  const parsed = parseStackSpec(rawSpec)
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      parseErrors: parsed.errors,
+      findings: [],
+      message: `Fix preflight errors before publishing: ${parsed.errors[0] ?? 'invalid StackSpec.'}`,
+    }
+  }
+  const findings = await lintStackSpecDeep(parsed.spec, options)
+  if (hasLintErrors(findings)) {
+    const first = findings.find((finding) => finding.severity === 'error')
+    return {
+      ok: false,
+      parseErrors: [],
+      findings,
+      message: `Fix preflight errors before publishing: ${first?.message ?? 'invalid StackSpec.'}`,
+    }
+  }
+  return { ok: true, spec: parsed.spec, findings }
 }
 
 function lintOpenE1App(
@@ -1068,6 +1169,8 @@ interface RawApprovalTier {
   readonly role?: unknown
   readonly anyone?: unknown
   readonly maxAmount?: unknown
+  readonly slaHours?: unknown
+  readonly escalateToRole?: unknown
 }
 
 function rawApprovalTierRecord(rawTier: unknown): RawApprovalTier | undefined {
@@ -1170,6 +1273,28 @@ function lintApprovalTiers(
       return
     }
     lintApprovalTierRole(policyId, index, tier, findings)
+    if (
+      tier.slaHours !== undefined &&
+      (typeof tier.slaHours !== 'number' || !Number.isFinite(tier.slaHours) || tier.slaHours <= 0)
+    ) {
+      findings.push({
+        severity: 'error',
+        code: 'INVALID_APPROVAL_SLA',
+        message: `Approval policy "${policyId}" tier ${index + 1} slaHours must be a positive number.`,
+        location: `approvals.${policyId}.tiers.${index}.slaHours`,
+      })
+    }
+    if (
+      tier.escalateToRole !== undefined &&
+      (typeof tier.escalateToRole !== 'string' || tier.escalateToRole.trim() === '')
+    ) {
+      findings.push({
+        severity: 'error',
+        code: 'INVALID_APPROVAL_SLA',
+        message: `Approval policy "${policyId}" tier ${index + 1} escalateToRole cannot be blank.`,
+        location: `approvals.${policyId}.tiers.${index}.escalateToRole`,
+      })
+    }
     const rawMax = tier.maxAmount
     if (rawMax === undefined) {
       if (index < rawTiers.length - 1) {
@@ -1262,6 +1387,15 @@ function actionApprovalMutations(
   if (action.type === 'runTransaction') {
     return transactionApprovalMutations(spec, action.transactionId, location)
   }
+  if (action.type === 'writeTag') {
+    return [{ label: `writeTag:${action.tag}`, binding: undefined, location }]
+  }
+  if (action.type === 'printLabel') {
+    return [{ label: `printLabel:${action.label}`, binding: action.binding, location }]
+  }
+  if (action.type === 'runUbe') {
+    return [{ label: `runUbe:${action.reportName}`, binding: undefined, location }]
+  }
   return []
 }
 
@@ -1270,10 +1404,19 @@ function blockApprovalMutations(
   block: StackBlock,
   location: string,
 ): readonly ApprovalCardMutation[] {
-  if (block.kind !== 'attachments' || block.addBinding === undefined) {
+  if (block.kind !== 'attachments') {
     return []
   }
-  return orchestrationApprovalMutation(spec, block.addBinding, `${location}.addBinding`)
+  const out: ApprovalCardMutation[] = []
+  if (block.addBinding !== undefined) {
+    out.push(...orchestrationApprovalMutation(spec, block.addBinding, `${location}.addBinding`))
+  }
+  if (block.uploadBinding !== undefined) {
+    out.push(
+      ...orchestrationApprovalMutation(spec, block.uploadBinding, `${location}.uploadBinding`),
+    )
+  }
+  return out
 }
 
 function allowedApprovalBindings(spec: StackSpec, policyIds: ReadonlySet<string>): Set<string> {
@@ -1733,9 +1876,102 @@ function lintNumericPredicatesOnBlankableFields(spec: StackSpec, findings: LintF
   })
 }
 
-/** Runs safety and referential-integrity checks on a StackSpec before run or export. */
-export function lintStackSpec(spec: StackSpec): LintFinding[] {
-  const findings: LintFinding[] = []
+function collectDrawerOnlyCardIds(spec: StackSpec): ReadonlySet<string> {
+  const asDrawer = new Set<string>()
+  const asFullCard = new Set<string>([spec.initialCard])
+  walkStackSpec(spec, {
+    onAction(action) {
+      if (action.type === 'navigate') {
+        ;(action.presentation === 'drawer' ? asDrawer : asFullCard).add(action.cardId)
+      }
+    },
+  })
+  return new Set([...asDrawer].filter((id) => !asFullCard.has(id)))
+}
+
+function lintUnreachableCards(
+  spec: StackSpec,
+  publishGate: boolean,
+  findings: LintFinding[],
+): void {
+  if (spec.meta.navigation === 'stepper') {
+    return
+  }
+  const ir = compileStackIR(spec)
+  if (ir.unreachableCardIds.length === 0) {
+    return
+  }
+  const drawerOnlyIds = publishGate ? undefined : collectDrawerOnlyCardIds(spec)
+  const cardById = new Map(spec.cards.map((c) => [c.id, c]))
+  for (const unreachableId of ir.unreachableCardIds) {
+    if (!publishGate && !drawerOnlyIds?.has(unreachableId)) {
+      continue
+    }
+    const card = cardById.get(unreachableId)
+    if (card === undefined) {
+      continue
+    }
+    findings.push({
+      severity: 'error',
+      code: 'UNREACHABLE_CARD',
+      message: `Card "${card.title}" (${card.id}) cannot be reached from initialCard "${spec.initialCard}".`,
+      location: `cards.${card.id}`,
+    })
+  }
+}
+
+function lintPublishGateMutationSafety(spec: StackSpec, findings: LintFinding[]): void {
+  for (const [key, binding] of Object.entries(spec.orchestrations)) {
+    if (
+      binding.mode === 'mutation' &&
+      binding.reconcileBinding === undefined &&
+      binding.confirmationEvidence === undefined
+    ) {
+      findings.push({
+        severity: 'error',
+        code: 'MUTATION_MISSING_RECONCILE',
+        message: `Mutation orchestration "${binding.name}" must declare reconcileBinding or confirmationEvidence before publish.`,
+        location: `orchestrations.${key}`,
+      })
+    }
+  }
+  walkStackSpec(spec, {
+    onAction(action, _trigger, ctx) {
+      if (action.type === 'callOrchestration') {
+        const binding = spec.orchestrations[action.binding]
+        if (binding?.mode === 'mutation' && (action.onFailure?.length ?? 0) === 0) {
+          findings.push({
+            severity: 'error',
+            code: 'MUTATION_MISSING_ON_FAILURE',
+            message: `Mutation call "${binding.name}" must declare onFailure recovery actions before publish.`,
+            location: ctx.location,
+          })
+        }
+      } else if (action.type === 'runTransaction' && (action.onFailure?.length ?? 0) === 0) {
+        findings.push({
+          severity: 'error',
+          code: 'MUTATION_MISSING_ON_FAILURE',
+          message: `Transaction action "${action.transactionId}" must declare onFailure recovery actions before publish.`,
+          location: ctx.location,
+        })
+      }
+    },
+  })
+}
+
+function applyPublishGateUpgrades(findings: LintFinding[]): void {
+  for (let i = 0; i < findings.length; i += 1) {
+    const item = findings[i]
+    if (
+      item !== undefined &&
+      (item.code === 'MISSING_REQUIRED_INPUT' || item.code === 'MUTATION_WITHOUT_CONFIRM')
+    ) {
+      findings[i] = { ...item, severity: 'error' }
+    }
+  }
+}
+
+function lintCardIdsAndMeta(spec: StackSpec, findings: LintFinding[]): ReadonlySet<string> {
   const cardIds = new Set<string>()
   for (const card of spec.cards) {
     if (cardIds.has(card.id)) {
@@ -1780,6 +2016,14 @@ export function lintStackSpec(spec: StackSpec): LintFinding[] {
       location: 'meta.emailBinding',
     })
   }
+  return cardIds
+}
+
+/** Runs safety and referential-integrity checks on a StackSpec before run or export. */
+export function lintStackSpec(spec: StackSpec, options?: LintStackSpecOptions): LintFinding[] {
+  const publishGate = options?.publishGate === true
+  const findings: LintFinding[] = []
+  const cardIds = lintCardIdsAndMeta(spec, findings)
   const targets = new Set<StackTarget>(resolveStackTargets(spec))
   lintApprovals(spec, findings)
   lintTransactions(spec, findings)
@@ -1795,6 +2039,12 @@ export function lintStackSpec(spec: StackSpec): LintFinding[] {
   }
   lintDerivedDefinitions(spec, findings)
   lintNumericPredicatesOnBlankableFields(spec, findings)
+  lintUnreachableCards(spec, publishGate, findings)
+  findings.push(...lintStackStaticTypes(spec, { checkUnknownFieldPaths: publishGate }))
+  if (publishGate) {
+    applyPublishGateUpgrades(findings)
+    lintPublishGateMutationSafety(spec, findings)
+  }
   for (const unwired of analyzeStackDataFlow(spec).unwiredReads) {
     findings.push({
       severity: 'warning',

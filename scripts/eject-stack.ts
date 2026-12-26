@@ -9,6 +9,7 @@ import {
   HELD_ORDERS_STACK,
   lintStackSpec,
   parseStackSpec,
+  preflightStackSpecForPublishAsync,
   type StackSpec,
 } from '../packages/rondo-stacks/src/core.ts'
 
@@ -658,13 +659,18 @@ function loadSpec(source: string): StackSpec {
   return parsed.spec
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const parsed = parseEjectArgs(process.argv.slice(2))
   if (typeof parsed === 'string') {
     process.stderr.write(`${parsed}\n`)
     process.exit(1)
   }
   const spec = loadSpec(parsed.source)
+  const preflight = await preflightStackSpecForPublishAsync(spec)
+  if (!preflight.ok) {
+    process.stderr.write(`${preflight.message}\n`)
+    process.exit(1)
+  }
   const target = parsed.target ?? 'e1'
   const root = resolve('.')
   const written = ejectStack({
@@ -714,5 +720,5 @@ function main(): void {
 }
 
 if (import.meta.main) {
-  main()
+  await main()
 }
