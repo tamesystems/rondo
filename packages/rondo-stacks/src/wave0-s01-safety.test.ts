@@ -208,6 +208,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     const allKinds: readonly EffectScopeKind[] = [
       'mutation-checkpoint',
       'bulk-ledger',
+      'bulk-manifest',
       'offline-item',
       'offline-entry',
       'tx-run',

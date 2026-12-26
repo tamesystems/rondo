@@ -55,6 +55,7 @@ export const EFFECT_TRANSPORT_MEMBER_SYMBOLS: readonly string[] = [
   'deleteNote',
   'stageImportFile',
   'commitStagedImport',
+  'dispatchWorkflowAction',
 ]
 
 const IDENTIFIER_SYMBOLS: ReadonlySet<string> = new Set(EFFECT_TRANSPORT_IDENTIFIER_SYMBOLS)
@@ -74,7 +75,6 @@ const READ_ONLY_AIS_SERVICES: ReadonlySet<string> = new Set([
   'WATCHLIST_SERVICE',
   'NOTIFICATIONS_SERVICE',
   'WIDGET_DISCOVERY_SERVICE',
-  'WIDGET_EXECUTE_SERVICE',
   '/dataservice.ais',
   '/dataservice/next.ais',
   '/discover.ais',
@@ -88,8 +88,34 @@ const READ_ONLY_AIS_SERVICES: ReadonlySet<string> = new Set([
   '/watchlist',
   '/notifications',
   '/widget/discover',
-  '/widget/execute',
 ])
+
+const TRANSPORT_WRAPPER_FILE_PREFIXES: readonly string[] = [
+  'packages/jde-ais/src/',
+  'packages/jde-jas/src/',
+  'packages/jde-orchestrator/src/',
+  'packages/floor-io/src/',
+  'packages/floor-native/src/',
+  'packages/rondo-host/src/',
+  'packages/rondo-stacks/src/transport-ports.ts',
+  'packages/rondo-stacks/src/ignition-tags.ts',
+  'packages/rondo-orchestrator/src/studio-write-client.ts',
+  'packages/rondo-orchestrator/src/debugger-scheduler.ts',
+  'packages/rondo-orchestrator/src/workflow-write-client.ts',
+  'apps/studio/app/stacks/studio/VisualStudio.tsx',
+  'apps/studio/app/stacks/RunSimulatorBar.tsx',
+  'apps/studio/app/stacks/App.tsx',
+  'apps/player-android/src/FleetDiagnosticsModal.tsx',
+  'apps/player-android/src/hardware/',
+  'apps/player-android/src/auth/',
+  'packages/rondo-contracts/src/live.ts',
+]
+
+function isTransportWrapperFile(file: string): boolean {
+  return TRANSPORT_WRAPPER_FILE_PREFIXES.some((prefix) =>
+    prefix.endsWith('/') ? file.startsWith(prefix) : file === prefix,
+  )
+}
 
 const SKIP_DIRS: ReadonlySet<string> = new Set([
   'node_modules',
@@ -279,7 +305,14 @@ function nearestFunctionName(ancestors: readonly EstreeNode[]): string | undefin
   return functionNameStack(ancestors)[0]
 }
 
-function isTransportWrapperContext(symbol: string, ancestors: readonly EstreeNode[]): boolean {
+function isTransportWrapperContext(
+  symbol: string,
+  ancestors: readonly EstreeNode[],
+  file: string,
+): boolean {
+  if (!isTransportWrapperFile(file)) {
+    return false
+  }
   const nearest = nearestFunctionName(ancestors)
   if (nearest === undefined) {
     return false
@@ -326,6 +359,7 @@ function skipMemberCall(
   symbol: string,
   args: readonly unknown[],
   ancestors: readonly EstreeNode[],
+  file: string,
 ): boolean {
   if (symbol === 'invoke' || symbol === 'invokeWithFiles') {
     const receiver = callee.type === 'MemberExpression' ? callee.object : undefined
@@ -339,7 +373,7 @@ function skipMemberCall(
       return true
     }
   }
-  return isTransportWrapperContext(symbol, ancestors)
+  return isTransportWrapperContext(symbol, ancestors, file)
 }
 
 function isTypeContext(ancestors: readonly EstreeNode[]): boolean {
@@ -491,7 +525,7 @@ function visitCallExpression(
     if (name === undefined || !IDENTIFIER_SYMBOLS.has(name)) {
       return undefined
     }
-    if (isTransportWrapperContext(name, ancestors)) {
+    if (isTransportWrapperContext(name, ancestors, context.file)) {
       return undefined
     }
     return findingFor(node, ancestors, name, 'call', context.file, context.sourceText)
@@ -500,7 +534,7 @@ function visitCallExpression(
   if (member === undefined || !MEMBER_SYMBOLS.has(member)) {
     return undefined
   }
-  if (skipMemberCall(callee, member, args, ancestors)) {
+  if (skipMemberCall(callee, member, args, ancestors, context.file)) {
     return undefined
   }
   return findingFor(node, ancestors, member, 'call', context.file, context.sourceText)
@@ -542,6 +576,29 @@ function visitMemberReference(
   return findingFor(node, ancestors, member, 'reference', context.file, context.sourceText)
 }
 
+function visitDestructuredMemberAlias(
+  node: EstreeNode,
+  ancestors: readonly EstreeNode[],
+  context: { readonly file: string; readonly sourceText: string },
+): EffectTransportFinding | undefined {
+  if (
+    node.type !== 'Property' ||
+    isTypeContext(ancestors) ||
+    isTransportWrapperFile(context.file)
+  ) {
+    return undefined
+  }
+  const parent = ancestors[ancestors.length - 1]
+  if (parent === undefined || parent.type !== 'ObjectPattern') {
+    return undefined
+  }
+  const member = readKeyName(node.key)
+  if (member === undefined || !MEMBER_SYMBOLS.has(member)) {
+    return undefined
+  }
+  return findingFor(node, ancestors, member, 'reference', context.file, context.sourceText)
+}
+
 function scanFile(
   rootDir: string,
   absoluteFile: string,
@@ -563,7 +620,8 @@ function scanFile(
     const finding =
       visitCallExpression(node, ancestors, context) ??
       visitIdentifierReference(node, ancestors, context) ??
-      visitMemberReference(node, ancestors, context)
+      visitMemberReference(node, ancestors, context) ??
+      visitDestructuredMemberAlias(node, ancestors, context)
     if (finding !== undefined) {
       findings.push(finding)
     }

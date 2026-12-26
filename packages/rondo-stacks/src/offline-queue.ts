@@ -851,10 +851,23 @@ function ownsOfflineSettlement(
   )
 }
 
+function resolveSettledOfflineTokenFields(
+  status: 'queued' | 'rejected' | 'uncertain',
+  token: AttemptToken | null,
+): Partial<OfflineQueueEntry> {
+  if (status === 'uncertain' && token !== null) {
+    return token
+  }
+  if (status === 'queued') {
+    return { scopeKey: undefined, attemptId: undefined, revision: undefined }
+  }
+  return {}
+}
+
 async function settleEntryOutcomeById(
   specId: EffectScopeInput,
   pendingItem: ProjectedOfflineItem,
-  status: 'rejected' | 'uncertain',
+  status: 'queued' | 'rejected' | 'uncertain',
   lastError: string,
   store: JournalStore,
   env: StackRuntimeEnv,
@@ -868,7 +881,7 @@ async function settleEntryOutcomeById(
       const settled: ProjectedOfflineItem = {
         entry: {
           ...pending,
-          ...(status === 'uncertain' && token !== null ? token : {}),
+          ...resolveSettledOfflineTokenFields(status, token),
           status,
           lastError,
         },
@@ -936,12 +949,14 @@ async function dispatchQueuedHeadEntry(options: {
   readonly pendingEntry: ProjectedOfflineItem
   readonly claimedToken: AttemptToken | null
   readonly discardedBeforeSend: boolean | 'conflict'
+  readonly envelopeMismatch: boolean
 }> {
   const { specId, head, scopeKey, store, env, verifyEnvelope, beforeSend, prepareIntent, execute } =
     options
   let pendingEntry: ProjectedOfflineItem = head
   let claimedToken: AttemptToken | null = null
   let discardedBeforeSend: boolean | 'conflict' = false
+  let envelopeMismatch = false
   const peekedItemRev = head.itemRev
   const resolvedIntent = head.entry.intent ?? prepareIntent?.(head.entry)
   const claimPayload: OfflineQueueEntry =
@@ -977,6 +992,9 @@ async function dispatchQueuedHeadEntry(options: {
         )
         if (!verified.ok) {
           discardedBeforeSend = verified.discarded
+          if (verified.discarded === false) {
+            envelopeMismatch = true
+          }
           return {
             outcome: 'rejected',
             dispatch: 'not-sent',
@@ -1023,7 +1041,61 @@ async function dispatchQueuedHeadEntry(options: {
     },
   })
 
-  return { effectResult, pendingEntry, claimedToken, discardedBeforeSend }
+  return { effectResult, pendingEntry, claimedToken, discardedBeforeSend, envelopeMismatch }
+}
+
+async function settleConfirmedOrRejectedOfflineEntry(options: {
+  readonly specId: EffectScopeInput
+  readonly store: JournalStore
+  readonly env: StackRuntimeEnv
+  readonly dispatched: Awaited<ReturnType<typeof dispatchQueuedHeadEntry>>
+  readonly receiptToken: AttemptToken
+}): Promise<{
+  readonly action: 'continue' | 'break'
+  readonly syncedDelta: number
+  readonly conflictDelta: number
+  readonly remaining: readonly OfflineQueueEntry[]
+}> {
+  const { specId, store, env, dispatched, receiptToken } = options
+  const { effectResult, pendingEntry } = dispatched
+  if (effectResult.kind === 'confirmed') {
+    const settled = await settleEntrySuccessById(specId, pendingEntry, store, env)
+    if (settled.ok) {
+      await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env })
+      return {
+        action: 'continue',
+        syncedDelta: 1,
+        conflictDelta: 0,
+        remaining: settled.remaining,
+      }
+    }
+    // Keep the retained 'confirmed' receipt in JournalStore until storage recovers.
+    return { action: 'break', syncedDelta: 0, conflictDelta: 1, remaining: settled.remaining }
+  }
+  if (effectResult.kind === 'rejected') {
+    const keepResumable = effectResult.dispatch === 'not-sent' && !dispatched.envelopeMismatch
+    const remaining = await settleEntryOutcomeById(
+      specId,
+      pendingEntry,
+      keepResumable ? 'queued' : 'rejected',
+      effectResult.message ?? 'EnterpriseOne rejected this offline transaction.',
+      store,
+      env,
+      receiptToken,
+    )
+    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env })
+    return { action: 'break', syncedDelta: 0, conflictDelta: keepResumable ? 0 : 1, remaining }
+  }
+  const remaining = await settleEntryOutcomeById(
+    specId,
+    pendingEntry,
+    'uncertain',
+    effectResult.message ?? 'EnterpriseOne did not confirm this offline transaction.',
+    store,
+    env,
+    receiptToken,
+  )
+  return { action: 'break', syncedDelta: 0, conflictDelta: 1, remaining }
 }
 
 async function settleFlushedEntryResult(options: {
@@ -1068,48 +1140,7 @@ async function settleFlushedEntryResult(options: {
       remaining: await readOfflineQueueAsync(specId, env),
     }
   }
-  if (effectResult.kind === 'confirmed') {
-    const settled = await settleEntrySuccessById(specId, pendingEntry, store, env)
-    if (settled.ok) {
-      await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env })
-      return {
-        action: 'continue',
-        syncedDelta: 1,
-        conflictDelta: 0,
-        remaining: settled.remaining,
-      }
-    }
-    // Keep the retained 'confirmed' receipt in JournalStore until storage recovers.
-    return {
-      action: 'break',
-      syncedDelta: 0,
-      conflictDelta: 1,
-      remaining: settled.remaining,
-    }
-  }
-  if (effectResult.kind === 'rejected') {
-    const remaining = await settleEntryOutcomeById(
-      specId,
-      pendingEntry,
-      'rejected',
-      effectResult.message ?? 'EnterpriseOne rejected this offline transaction.',
-      store,
-      env,
-      receiptToken,
-    )
-    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env })
-    return { action: 'break', syncedDelta: 0, conflictDelta: 1, remaining }
-  }
-  const remaining = await settleEntryOutcomeById(
-    specId,
-    pendingEntry,
-    'uncertain',
-    effectResult.message ?? 'EnterpriseOne did not confirm this offline transaction.',
-    store,
-    env,
-    receiptToken,
-  )
-  return { action: 'break', syncedDelta: 0, conflictDelta: 1, remaining }
+  return settleConfirmedOrRejectedOfflineEntry({ specId, store, env, dispatched, receiptToken })
 }
 
 /**

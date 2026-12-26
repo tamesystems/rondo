@@ -4,13 +4,14 @@ import {
   type DispatchResult,
   type JournalStore,
 } from '@tamesystems/durable-effects'
-import { isAisSessionExpiredError } from '@tamesystems/rondo-host'
+import { assertNever, isAisSessionExpiredError } from '@tamesystems/rondo-host'
 
 import {
   holdStackBulkLock,
   readBulkLedgerAsync,
   type BulkLedgerRecord,
   type BulkRowOutcome,
+  type StackRuntimeEnv,
 } from './bulk-recovery.ts'
 import { isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
 import {
@@ -30,11 +31,15 @@ import {
   bulkLedgerScopeKey,
   createStackMutationJournalStore,
   createUniqueToken,
+  deleteJournalIndexRecord,
+  findBlockingScopeClaimAsync,
+  getJournalIndexRecord,
   journalRecordToBulkLedger,
+  putJournalIndexRecord,
   type BulkLedgerPayload,
 } from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
-import type { EffectScope } from './scope-key.ts'
+import { effectScopeKey, type EffectScope, type EffectScopeInput } from './scope-key.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
 import { createConfirmToken, type PreparedActionEnvelope } from './session-dispatch-gate.ts'
 import {
@@ -594,6 +599,231 @@ function handleBulkRowOutcome(options: {
   return 'continue'
 }
 
+export type BulkBatchRowStatus = 'unsent' | 'confirmed' | 'rejected' | 'uncertain'
+
+export interface BulkBatchManifestEntry {
+  readonly rowIndex: number
+  readonly rowKey: string
+  readonly status: BulkBatchRowStatus
+  readonly message?: string | undefined
+}
+
+export interface BulkBatchManifestRecord {
+  readonly schemaVersion: typeof EXECUTION_ENVELOPE_SCHEMA_VERSION
+  readonly batchId: string
+  readonly bulkId: string
+  readonly label: string
+  readonly total: number
+  readonly rows: readonly BulkBatchManifestEntry[]
+  readonly updatedAt: number
+}
+
+/** Canonical durable scope key for a bulk batch's per-row progress manifest. */
+export function bulkBatchManifestScopeKey(
+  scope: EffectScopeInput,
+  bulkId: string | undefined,
+): string {
+  return effectScopeKey('bulk-manifest', scope, (bulkId ?? '').trim() || 'default')
+}
+
+/** Reads the persisted per-row bulk progress manifest for `(scope, bulkId)`, if present. */
+export async function readBulkBatchManifestAsync(
+  scope: EffectScopeInput,
+  bulkId: string,
+  env: StackRuntimeEnv,
+): Promise<BulkBatchManifestRecord | undefined> {
+  const store = createStackMutationJournalStore(env)
+  if (store.data === undefined) {
+    return undefined
+  }
+  const entry = await getJournalIndexRecord<BulkBatchManifestRecord>(
+    store,
+    bulkBatchManifestScopeKey(scope, bulkId),
+  )
+  if (entry === null || entry.status !== 'ok') {
+    return undefined
+  }
+  return entry.value
+}
+
+/** Clears a completed or operator-dismissed bulk batch progress manifest. */
+export async function clearBulkBatchManifestAsync(
+  scope: EffectScopeInput,
+  bulkId: string,
+  env: StackRuntimeEnv,
+): Promise<void> {
+  const store = createStackMutationJournalStore(env)
+  if (store.data === undefined) {
+    return
+  }
+  await deleteJournalIndexRecord({
+    store,
+    scopeKey: bulkBatchManifestScopeKey(scope, bulkId),
+  })
+}
+
+async function persistBulkManifestBestEffort(
+  store: JournalStore,
+  manifestKey: string,
+  record: BulkBatchManifestRecord,
+): Promise<void> {
+  if (store.data === undefined) {
+    return
+  }
+  try {
+    await putJournalIndexRecord({ store, scopeKey: manifestKey, payload: record })
+  } catch {
+    // Non-fatal on storages without data index support; row-level claims remain authoritative.
+  }
+}
+
+async function clearBulkManifestBestEffort(
+  store: JournalStore,
+  manifestKey: string,
+): Promise<void> {
+  if (store.data === undefined) {
+    return
+  }
+  try {
+    await deleteJournalIndexRecord({ store, scopeKey: manifestKey })
+  } catch {
+    // Best-effort cleanup of completed manifest.
+  }
+}
+
+function rowKeyOf(row: PreparedBulkRow, rowIndex: number): string {
+  return row.rowIdentity.ok ? row.rowIdentity.rowKey : `row#${rowIndex + 1}`
+}
+
+function buildInitialManifest(
+  bulk: TableBulkActionSpec,
+  rows: readonly PreparedBulkRow[],
+  priorConfirmed: ReadonlySet<string>,
+  nowMs: number,
+): BulkBatchManifestRecord {
+  return {
+    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
+    batchId: createUniqueToken('batch'),
+    bulkId: bulk.binding || bulk.label,
+    label: bulk.label,
+    total: rows.length,
+    rows: rows.map((row, rowIndex) => {
+      const rowKey = rowKeyOf(row, rowIndex)
+      return {
+        rowIndex,
+        rowKey,
+        status: priorConfirmed.has(rowKey) ? 'confirmed' : 'unsent',
+      }
+    }),
+    updatedAt: nowMs,
+  }
+}
+
+function updateManifestRowStatus(
+  manifest: BulkBatchManifestRecord,
+  rowIndex: number,
+  status: BulkBatchRowStatus,
+  message: string | undefined,
+  nowMs: number,
+): BulkBatchManifestRecord {
+  return {
+    ...manifest,
+    rows: manifest.rows.map((entry, idx) =>
+      idx === rowIndex
+        ? { ...entry, status, ...(message !== undefined ? { message } : {}) }
+        : entry,
+    ),
+    updatedAt: nowMs,
+  }
+}
+
+function bulkRowStatusFromOutcome(res: BulkRowDispatchOutcome): BulkBatchRowStatus {
+  switch (res.kind) {
+    case 'confirmed':
+      return 'confirmed'
+    case 'uncertain':
+      return 'uncertain'
+    case 'blocked':
+      return 'unsent'
+    case 'rejected':
+      return res.notSent ? 'unsent' : 'rejected'
+    default:
+      return assertNever(res)
+  }
+}
+
+async function loadPriorConfirmedBulkKeys(
+  store: JournalStore,
+  manifestKey: string,
+): Promise<ReadonlySet<string>> {
+  if (store.data === undefined) {
+    return new Set()
+  }
+  try {
+    const existing = await getJournalIndexRecord<BulkBatchManifestRecord>(store, manifestKey)
+    if (existing === null || existing.status !== 'ok') {
+      return new Set()
+    }
+    return new Set(
+      existing.value.rows.filter((entry) => entry.status === 'confirmed').map((e) => e.rowKey),
+    )
+  } catch {
+    return new Set()
+  }
+}
+
+async function prepareBulkMutationRun(options: {
+  readonly host: SessionControllerHost
+  readonly ticket: SessionWorkTicket
+  readonly store: JournalStore
+  readonly effectScope: EffectScope
+  readonly scopeKey: string
+  readonly bulk: TableBulkActionSpec
+  readonly binding: OrchestrationBinding
+  readonly rows: readonly PreparedBulkRow[]
+}): Promise<
+  | {
+      readonly blocked: true
+    }
+  | {
+      readonly blocked: false
+      readonly manifestKey: string
+      readonly priorConfirmed: ReadonlySet<string>
+      readonly manifest: BulkBatchManifestRecord
+    }
+> {
+  const { host, ticket, store, effectScope, scopeKey, bulk, binding, rows } = options
+  const manifestKey = bulkBatchManifestScopeKey(effectScope, bulk.binding || bulk.label)
+  if (binding.mode !== 'mutation') {
+    const empty = new Set<string>()
+    return {
+      blocked: false,
+      manifestKey,
+      priorConfirmed: empty,
+      manifest: buildInitialManifest(bulk, rows, empty, host.env.now()),
+    }
+  }
+  const crossBlocking = await findBlockingScopeClaimAsync(store, effectScope, scopeKey)
+  if (crossBlocking !== undefined) {
+    ticket.commit(() => {
+      finishBulkBlocked(
+        host,
+        bulk,
+        1,
+        rows.length,
+        0,
+        0,
+        `Another tab or earlier action has an unresolved ${crossBlocking.status} claim ("${crossBlocking.scopeKey}") in this Stack. Refresh and reconcile before starting a batch.`,
+        [],
+      )
+    })
+    return { blocked: true }
+  }
+  const priorConfirmed = await loadPriorConfirmedBulkKeys(store, manifestKey)
+  const manifest = buildInitialManifest(bulk, rows, priorConfirmed, host.env.now())
+  return { blocked: false, manifestKey, priorConfirmed, manifest }
+}
+
 async function runLockedBulk(
   host: SessionControllerHost,
   ticket: SessionWorkTicket,
@@ -606,6 +836,21 @@ async function runLockedBulk(
   const store = createStackMutationJournalStore(host.env)
   const scopeKey = bulkLedgerScopeKey(effectScope)
   const executionEnvelope = ticket.envelope
+  const prep = await prepareBulkMutationRun({
+    host,
+    ticket,
+    store,
+    effectScope,
+    scopeKey,
+    bulk,
+    binding,
+    rows,
+  })
+  if (prep.blocked) {
+    return undefined
+  }
+  const { manifestKey, priorConfirmed } = prep
+  let manifest = prep.manifest
   const state: BulkRunLoopState = {
     succeeded: 0,
     failed: 0,
@@ -633,6 +878,16 @@ async function runLockedBulk(
     if (!ticket.isCurrent()) {
       return undefined
     }
+    if (binding.mode === 'mutation' && priorConfirmed.has(rowKeyOf(row, i))) {
+      state.succeeded += 1
+      state.outcomes.push({
+        rowIndex: i,
+        row: row.row,
+        status: 'success',
+        message: 'Already confirmed in prior batch attempt (skipped replay).',
+      })
+      continue
+    }
     const res =
       binding.mode === 'mutation'
         ? await dispatchDurableBulkRow({
@@ -652,6 +907,18 @@ async function runLockedBulk(
             ticket,
           })
         : await dispatchQueryBulkRow(host, bulk, binding, row, ticket)
+
+    if (binding.mode === 'mutation') {
+      const rowMsg = 'message' in res ? res.message : undefined
+      manifest = updateManifestRowStatus(
+        manifest,
+        i,
+        bulkRowStatusFromOutcome(res),
+        rowMsg,
+        host.env.now(),
+      )
+      await persistBulkManifestBestEffort(store, manifestKey, manifest)
+    }
 
     const next = handleBulkRowOutcome({
       host,
@@ -679,6 +946,9 @@ async function runLockedBulk(
     })
   }
 
+  if (binding.mode === 'mutation') {
+    await clearBulkManifestBestEffort(store, manifestKey)
+  }
   return ticket.commit(() =>
     finishBulkDone(
       host,

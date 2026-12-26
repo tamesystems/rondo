@@ -7,6 +7,7 @@ import {
   type DiscoveredOrchestration,
   type DiscoveredOutput,
 } from './discover.ts'
+import { AisSessionExpiredError } from './errors.ts'
 import { parseAisFormServiceResponse } from './form-service.ts'
 import { buildBinaryDataUri } from './media-objects.ts'
 import {
@@ -28,6 +29,7 @@ import {
 } from './runtime.ts'
 import type { BinaryFileLike } from './transport-types.ts'
 import {
+  classifyReply,
   classifyUbeSubmitReply as classifyWireUbeSubmitReply,
   parseValidUbeJobNumber,
   type InputsPayload,
@@ -208,6 +210,43 @@ function requireUbeJobNumber(raw: string): string {
   return jobNumber
 }
 
+function formatParsedFormErrors(errors: readonly unknown[]): string {
+  return errors
+    .map((entry) => {
+      if (typeof entry === 'string') {
+        return entry
+      }
+      if (typeof entry === 'object' && entry !== null) {
+        const rec = entry as Record<string, unknown>
+        const desc = rec['DESC'] ?? rec['TITLE'] ?? rec['message'] ?? rec['CODE']
+        if (typeof desc === 'string' && desc.trim() !== '') {
+          return desc.trim()
+        }
+      }
+      return 'EnterpriseOne error'
+    })
+    .join('; ')
+}
+
+function assertUbePollReplyClean(reply: unknown): ReturnType<typeof parseAisFormServiceResponse> {
+  const wire = classifyReply(reply)
+  if (wire.status === 'expired') {
+    throw new AisSessionExpiredError(
+      wire.message ?? 'Your EnterpriseOne session expired while checking batch job status.',
+    )
+  }
+  if (wire.status === 'error' || wire.status === 'invalid') {
+    throw new Error(
+      wire.message ?? 'EnterpriseOne returned an error while checking batch job status in F986110.',
+    )
+  }
+  const parsed = parseAisFormServiceResponse(reply, 'DATABROWSE_F986110')
+  if (parsed.errors.length > 0) {
+    throw new Error(formatParsedFormErrors(parsed.errors))
+  }
+  return parsed
+}
+
 /**
  * Polls JD Edwards Job Control Status Master (`F986110`) via AIS Data Service for UBE job progress.
  *
@@ -242,7 +281,7 @@ export async function pollUbeJobStatus(
     },
     { version: SERVICE_VERSION_2 },
   )
-  const parsed = parseAisFormServiceResponse(reply, 'DATABROWSE_F986110')
+  const parsed = assertUbePollReplyClean(reply)
   const row =
     parsed.formName === 'DATABROWSE_F986110'
       ? parsed.rows.find(

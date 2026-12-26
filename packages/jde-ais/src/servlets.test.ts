@@ -486,6 +486,40 @@ describe('AIS v2/v3 servlet subpaths', () => {
     expect(conflicting.outcome).toBe('uncertain')
     expect(conflicting.jobNumber).toBe('')
     expect(conflicting.executionServer).toBe('ENT01')
+
+    const bareSuccess = await submit({ jde__status: 'SUCCESS' })
+    expect(bareSuccess.outcome).toBe('uncertain')
+  })
+
+  it('GC-2.1: pollUbeJobStatus throws on HTTP 200 AIS error/expired envelopes instead of returning unknown', async () => {
+    const errorClient: OrchestrationClient = {
+      invoke: async () => ({}),
+      callAISService: async () => ({
+        jde__status: 'ERROR',
+        message: 'F986110 security denied',
+      }),
+    }
+    await expect(pollUbeJobStatus(errorClient, '9001')).rejects.toThrow(/F986110 security denied/i)
+
+    const expiredClient: OrchestrationClient = {
+      invoke: async () => ({}),
+      callAISService: async () => ({
+        message: 'Token has expired',
+      }),
+    }
+    await expect(pollUbeJobStatus(expiredClient, '9001')).rejects.toThrow(/expired/i)
+
+    const formErrClient: OrchestrationClient = {
+      invoke: async () => ({}),
+      callAISService: async () => ({
+        fs_DATABROWSE_F986110: {
+          title: 'Job Status',
+          data: {},
+          errors: [{ TITLE: 'Table Error', DESC: 'F986110 unavailable' }],
+        },
+      }),
+    }
+    await expect(pollUbeJobStatus(formErrClient, '9001')).rejects.toThrow(/F986110 unavailable/i)
   })
 })
 

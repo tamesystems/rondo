@@ -138,9 +138,17 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
             ? payload.get("requestId").getAsString().trim()
             : "";
 
+    String claimedTagPath =
+        payload != null
+                && payload.has("tagPath")
+                && !payload.get("tagPath").isJsonNull()
+            ? payload.get("tagPath").getAsString().trim()
+            : "";
+
     TagAllowlistPolicy policy = buildPolicyFromComponentProps();
     Map<String, String> designerOutputs = readDesignerTagOutputs();
-    TagAllowlistPolicy.Decision decision = policy.authorizeWrite(tagKey, designerOutputs);
+    TagAllowlistPolicy.Decision decision =
+        policy.authorizeWrite(tagKey, designerOutputs, claimedTagPath);
     if (!decision.allowed()) {
       log.warnf("Blocked Perspective writeTag for '%s': %s", tagKey, decision.reason());
       JsonObject error = new JsonObject();

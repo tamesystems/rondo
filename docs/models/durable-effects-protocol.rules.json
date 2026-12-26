@@ -217,11 +217,11 @@
       "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357"
     ],
     "canReconcile": [
-      "packages/durable-effects/src/kernel.ts#reconcileAttempt:717-751",
+      "packages/durable-effects/src/kernel.ts#reconcileAttempt:768-804",
       "packages/durable-effects/src/kernel.ts#attestAttempt:782-861"
     ],
     "canReconcileAbsent": [
-      "packages/durable-effects/src/kernel.ts#reconcileAttempt:717-751",
+      "packages/durable-effects/src/kernel.ts#reconcileAttempt:768-804",
       "packages/durable-effects/src/kernel.ts#attestAttempt:782-861"
     ],
     "canQuarantine": "packages/durable-effects/src/types.ts#decodeJournalRecord:517-546",
@@ -252,9 +252,9 @@
     "settleWriteFailB": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
     "crashB": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
     "crashRemoteCommitB": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
-    "reconcileConfirmed": "packages/durable-effects/src/kernel.ts#reconcileAttempt:717-751",
-    "reconcileAbsent": "packages/durable-effects/src/kernel.ts#reconcileAttempt:717-751",
-    "reconcileUnknown": "packages/durable-effects/src/kernel.ts#reconcileAttempt:717-751",
+    "reconcileConfirmed": "packages/durable-effects/src/kernel.ts#reconcileAttempt:768-804",
+    "reconcileAbsent": "packages/durable-effects/src/kernel.ts#reconcileAttempt:768-804",
+    "reconcileUnknown": "packages/durable-effects/src/kernel.ts#reconcileAttempt:768-804",
     "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:393-413",
     "clearRecord": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:364-393",
     "remoteCommitAfterCrash": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559"

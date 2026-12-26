@@ -502,4 +502,28 @@ describe('Studio live debug protocol', () => {
     expect(stopped.status).toBe('stopped')
     expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
   })
+
+  it('GC-2.2: rejects ERROR/warning statuses and arbitrary non-positive stop strings', async () => {
+    for (const badReply of [
+      { jde__status: 'ERROR', jde__debugId: '1' },
+      { status: 'FAILED', jde__debugId: '1' },
+      { errors: ['step failed'], jde__debugId: '1' },
+      { warnings: ['continued on error'], jde__debugId: '1' },
+      { success: false, jde__debugId: '1' },
+    ]) {
+      const { controller } = await debug([badReply])
+      await expect(controller.start(payload)).rejects.toThrow(/Studio/)
+      expect(controller.getSnapshot().status).toBe('error')
+    }
+
+    for (const badStop of [{ status: 'STILL_RUNNING' }, { jde__status: 'ERROR' }]) {
+      const { controller } = await debug([
+        { jde__debugId: 'dbg-1', jde__debugNextStep: '0' },
+        badStop,
+      ])
+      await controller.start(payload)
+      await expect(controller.stop()).rejects.toThrow(/Studio/)
+      expect(controller.getSnapshot().status).toBe('error')
+    }
+  })
 })

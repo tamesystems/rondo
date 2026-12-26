@@ -4762,6 +4762,9 @@
               "additionalProperties": {
                 "$ref": "#/$defs/BindingExpr"
               }
+            },
+            "confirm": {
+              "type": "boolean"
             }
           },
           "additionalProperties": false
@@ -4788,6 +4791,9 @@
               "type": "string"
             },
             "downloadPdf": {
+              "type": "boolean"
+            },
+            "confirm": {
               "type": "boolean"
             }
           },

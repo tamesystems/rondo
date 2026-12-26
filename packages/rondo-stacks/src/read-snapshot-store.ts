@@ -16,6 +16,7 @@ const DEFAULT_MAX_SNAPSHOT_BYTES = 512_000
 export interface ReadSnapshotRecord {
   readonly schemaVersion: 1
   readonly scopeKey: string
+  readonly specVersion?: string | undefined
   readonly binding: string
   readonly cachedAt: number
   readonly ttlSeconds: number
@@ -37,14 +38,19 @@ export function buildReadSnapshotStorageKey(
   scope: StackScopeDescriptor,
   binding: string,
   resolvedInputs: Readonly<Record<string, unknown>>,
+  specVersion?: string,
 ): string {
   const scopeSegment = buildStackScopeKey(scope)
+  const versionSuffix =
+    specVersion !== undefined && specVersion.trim() !== ''
+      ? `|v:${encodeURIComponent(specVersion.trim())}`
+      : ''
   const canonicalInputs = canonicalJson(resolvedInputs)
   const inputSegment =
     canonicalInputs.length <= 160
       ? encodeURIComponent(canonicalInputs)
       : `h:${fnv1aHex(canonicalInputs)}:${canonicalInputs.length}`
-  return `${READ_SNAPSHOT_PREFIX}${scopeSegment}|${encodeURIComponent(binding)}|${inputSegment}`
+  return `${READ_SNAPSHOT_PREFIX}${scopeSegment}${versionSuffix}|${encodeURIComponent(binding)}|${inputSegment}`
 }
 
 /** Returns true when a cached snapshot has exceeded its declared `ttlSeconds`. */

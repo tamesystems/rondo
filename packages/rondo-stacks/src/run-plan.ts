@@ -419,6 +419,98 @@ async function tryLoad<T>(fn: () => Promise<T>) {
     return bad(e instanceof Error ? e.message : CORRUPT)
   }
 }
+export interface CorruptTxRunEntry {
+  readonly scopeKey: string
+  readonly runId: string
+  readonly revision: string
+  readonly reason: string
+}
+
+/** Lists every corrupt or unparseable `tx-run` index entry under `scope` so operators can inspect and recover without wiping storage. */
+export async function inspectCorruptTxRunEntriesAsync(
+  s: S,
+  st: St,
+): Promise<readonly CorruptTxRunEntry[]> {
+  if (!SK.resolveEffectScope(s).stackId) {
+    return []
+  }
+  const entries = await listIdx(st, pfx('tx-run', s))
+  const found: CorruptTxRunEntry[] = []
+  for (const entry of entries) {
+    const sg = matchKey(entry.key, 'tx-run', s)
+    if (!sg?.length || !sg[0]) {
+      continue
+    }
+    const plans: PM = new Map()
+    const subs: SM = new Map()
+    const err = parseEntry(s, entry, plans, subs)
+    if (err !== undefined) {
+      found.push({
+        scopeKey: entry.key,
+        runId: sg[0],
+        revision: entry.revision,
+        reason: err,
+      })
+    }
+  }
+  return found
+}
+
+/**
+ * Token-bound operator recovery for a corrupt `tx-run` index record: verifies that no blocking
+ * (`pending` / `uncertain` / `quarantined`) step/unit/blob/print claims remain on the same runId,
+ * then deletes the exact `(scopeKey, expectedRevision)` corrupt index entry.
+ */
+export async function discardCorruptTxRunEntryAsync(options: {
+  readonly scope: S
+  readonly scopeKey: string
+  readonly expectedRevision: string
+  readonly store: St
+}): Promise<boolean> {
+  const { scope: s, scopeKey, expectedRevision, store } = options
+  const sg = matchKey(scopeKey, 'tx-run', s)
+  const runId = sg?.[0]
+  if (!runId) {
+    throw new DE.AttemptConflictError(
+      `Scope key "${scopeKey}" is not a valid tx-run entry under this Stack scope.`,
+      { scopeKey, expectedRevision },
+    )
+  }
+  const existing = await getIdx(store, scopeKey)
+  if (existing === null) {
+    return false
+  }
+  const plans: PM = new Map()
+  const subs: SM = new Map()
+  if (parseEntry(s, existing, plans, subs) === undefined) {
+    throw new DE.AttemptConflictError(
+      `Refusing to discard healthy tx-run record "${scopeKey}" via corrupt-record recovery.`,
+      { scopeKey, expectedRevision, actualRevision: existing.revision },
+    )
+  }
+  const claims = await listClaims(store, s, runId)
+  const blocking = claims
+    .flatMap(([k, a, list]) => list.filter((r) => matchKey(r.scopeKey, k, s, a)?.[0] === runId))
+    .find((r) => isBlk(r.status))
+  if (blocking !== undefined) {
+    throw new DE.AttemptConflictError(
+      `Cannot discard corrupt tx-run "${runId}" while ${blocking.status} claim "${blocking.scopeKey}" is unresolved.`,
+      {
+        scopeKey: blocking.scopeKey,
+        existingAttemptId: blocking.attemptId,
+        existingStatus: blocking.status,
+      },
+    )
+  }
+  await delIdx({
+    store,
+    scopeKey,
+    ifMatch: expectedRevision,
+    allowQuarantined: existing.status === 'corrupt',
+  })
+  return true
+}
+
 export const loadScopeProjectedRunsAsync = (s: S, st: St, mode: M) =>
   !SK.resolveEffectScope(s).stackId
     ? Promise.resolve(projectEntries(s, [], [], mode))

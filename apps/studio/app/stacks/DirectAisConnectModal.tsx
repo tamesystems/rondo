@@ -42,22 +42,98 @@ export interface DirectAisConnectModalProps {
 
 const DEFAULT_DEVICE_NAME = 'E1StacksStudio'
 
-function connectOidcStandalone(params: {
+async function fetchServerConfirmedOidcIdentity(options: {
+  readonly endpoint: string
+  readonly token: string
+  readonly fetchFn: typeof globalThis.fetch
+}): Promise<{
+  readonly userId?: string | undefined
+  readonly environment?: string | undefined
+  readonly role?: string | undefined
+}> {
+  const res = await options.fetchFn(`${options.endpoint}/v2/defaultconfig`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${options.token}`,
+    },
+    body: JSON.stringify({}),
+  })
+  if (res.status === 401 || res.status === 403 || res.status === 444) {
+    throw new Error(
+      `AIS rejected the OIDC Bearer token while confirming identity (HTTP ${res.status}).`,
+    )
+  }
+  if (!res.ok) {
+    throw new Error(`Could not confirm OIDC identity with AIS (HTTP ${res.status}).`)
+  }
+  const body = (await res.json()) as Record<string, unknown>
+  const userInfo =
+    typeof body.userInfo === 'object' && body.userInfo !== null
+      ? (body.userInfo as Record<string, unknown>)
+      : undefined
+  const readStr = (obj: Record<string, unknown> | undefined, key: string): string | undefined => {
+    const val = obj?.[key]
+    return typeof val === 'string' && val.trim() !== '' ? val.trim() : undefined
+  }
+  return {
+    userId: readStr(userInfo, 'alphaName') ?? readStr(body, 'username') ?? readStr(body, 'userId'),
+    environment: readStr(body, 'environment') ?? readStr(body, 'defaultEnvironment'),
+    role: readStr(body, 'role') ?? readStr(body, 'defaultRole'),
+  }
+}
+
+async function resolveOidcIdentity(params: {
+  readonly endpoint: string
+  readonly token: string
+  readonly username: string
+  readonly environment?: string | undefined
+  readonly role?: string | undefined
+  readonly confirmServerIdentity?: boolean | undefined
+  readonly fetch?: typeof globalThis.fetch | undefined
+}): Promise<{
+  readonly userId: string
+  readonly env?: string | undefined
+  readonly role?: string | undefined
+}> {
+  let userId = params.username.trim() || 'OIDC_STUDIO_USER'
+  let env = params.environment?.trim() || undefined
+  let role = params.role?.trim() || undefined
+  if (params.confirmServerIdentity === true) {
+    const fetchFn = params.fetch ?? globalThis.fetch.bind(globalThis)
+    const confirmed = await fetchServerConfirmedOidcIdentity({
+      endpoint: params.endpoint,
+      token: params.token,
+      fetchFn,
+    })
+    userId = confirmed.userId ?? userId
+    env = confirmed.environment ?? env
+    role = confirmed.role ?? role
+  }
+  return { userId, env, role }
+}
+
+async function connectOidcStandalone(params: {
   readonly endpoint: string
   readonly allowHttp: boolean
   readonly username: string
   readonly bearerToken?: string | undefined
   readonly environment?: string | undefined
   readonly role?: string | undefined
+  readonly confirmServerIdentity?: boolean | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
   readonly onSessionExpired?: (() => void) | undefined
-}): DirectAisConnection {
+}): Promise<DirectAisConnection> {
   const token = params.bearerToken?.trim() ?? ''
   if (token === '') {
     throw new Error('Enter an OAuth 2.0 / OIDC Bearer access token.')
   }
-  const env = params.environment?.trim()
-  const role = params.role?.trim()
+  const { userId, env, role } = await resolveOidcIdentity({ ...params, token })
+  const envFields = {
+    ...(env ? { environment: env } : {}),
+    ...(role ? { role } : {}),
+  }
   const enterpriseOne = connectAisRest({
     baseUrl: params.endpoint,
     fetch: params.fetch,
@@ -66,14 +142,9 @@ function connectOidcStandalone(params: {
     auth: {
       mode: 'bearer',
       getAccessToken: () => token,
-      user: {
-        userId: params.username.trim() || 'OIDC_STUDIO_USER',
-        ...(env ? { environment: env } : {}),
-        ...(role ? { role } : {}),
-      },
+      user: { userId, ...envFields },
       deviceName: DEFAULT_DEVICE_NAME,
-      ...(env ? { environment: env } : {}),
-      ...(role ? { role } : {}),
+      ...envFields,
     },
   })
   return { mode: 'oidc', endpoint: params.endpoint, enterpriseOne }
@@ -88,6 +159,7 @@ export async function connectStandaloneAis(params: {
   readonly bearerToken?: string | undefined
   readonly environment?: string | undefined
   readonly role?: string | undefined
+  readonly confirmServerIdentity?: boolean | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
   readonly onSessionExpired?: (() => void) | undefined
 }): Promise<DirectAisConnection> {
@@ -95,7 +167,7 @@ export async function connectStandaloneAis(params: {
     params.baseUrl.startsWith('http://localhost') || params.baseUrl.startsWith('http://127.0.0.1')
   const endpoint = parseAisEndpoint(params.baseUrl, { allowInsecureHttp: allowHttp })
   if (params.mode === 'oidc') {
-    return connectOidcStandalone({ ...params, endpoint, allowHttp })
+    return await connectOidcStandalone({ ...params, endpoint, allowHttp })
   }
   const username = params.username.trim()
   const password = params.password ?? ''
@@ -158,10 +230,25 @@ function copyStudioOrigin(st: DirectAisFormState, rerender: () => void): void {
   )
 }
 
+const STUDIO_DV_ENV_RE = /^j?dv\d*[a-z0-9_-]*$/i
+const STUDIO_PD_ENV_RE =
+  /^(?:j?pd\d*[a-z0-9_-]*|prod[a-z0-9_-]*|.*(?:^|[_-])prod(?:[_-]|$).*|.*production.*|[a-z0-9_-]*pd\d+[a-z0-9_-]*|[a-z0-9_-]+[_-]pd)$/i
+const STUDIO_PY_ENV_RE =
+  /^(?:j?py\d*[a-z0-9_-]*|proto[a-z0-9_-]*|.*prototype.*|[a-z0-9_-]*py\d+[a-z0-9_-]*|[a-z0-9_-]+[_-]py)$/i
+
 /** Names the path code a JDE environment name points at when it is prototype or production. */
-function riskyPathCode(environment: string): 'PY' | 'PD' | undefined {
-  const code = /P[YD](?=\d)/i.exec(environment)?.[0].toUpperCase()
-  return code === 'PY' || code === 'PD' ? code : undefined
+export function riskyPathCode(environment: string): 'PY' | 'PD' | undefined {
+  const trimmed = environment.trim()
+  if (trimmed === '' || STUDIO_DV_ENV_RE.test(trimmed)) {
+    return undefined
+  }
+  if (STUDIO_PD_ENV_RE.test(trimmed)) {
+    return 'PD'
+  }
+  if (STUDIO_PY_ENV_RE.test(trimmed)) {
+    return 'PY'
+  }
+  return undefined
 }
 
 function renderEnvironmentWarning(environment: string) {
@@ -327,6 +414,7 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
       const connection = await connectStandaloneAis({
         ...st,
         baseUrl,
+        confirmServerIdentity: st.mode === 'oidc',
         onSessionExpired: handle.props.onSessionExpired
           ? () => handle.props.onSessionExpired?.(created.current)
           : undefined,

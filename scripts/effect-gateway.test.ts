@@ -188,4 +188,21 @@ describe('R10.1 effect gateway ratchet', () => {
     expect(cleanRun.status).toBe(0)
     expect(cleanRun.stdout).toContain('ok  ')
   })
+
+  it('GC-2.2: catches dispatchWorkflowAction, destructured aliases, and spoofed wrapper names outside transport modules', () => {
+    const root = makeTempWorkspace()
+    writeRel(
+      root,
+      'apps/studio/app/stacks/SpoofedBypass.tsx',
+      `export function invoke(client: any) { return client.invoke('ORCH_X', {}) }
+export function aliasBypass(client: any) { const { invoke: run } = client; return run('ORCH_X', {}) }
+export function workflowBypass(wf: any) { return wf.dispatchWorkflowAction({}) }
+`,
+    )
+    writeAllowlist(root, [])
+    const failures = checkEffectGateway({ rootDir: root })
+    expect(failures.some((f) => f.includes('invoke in invoke'))).toBe(true)
+    expect(failures.some((f) => f.includes('invoke in aliasBypass'))).toBe(true)
+    expect(failures.some((f) => f.includes('dispatchWorkflowAction in workflowBypass'))).toBe(true)
+  })
 })

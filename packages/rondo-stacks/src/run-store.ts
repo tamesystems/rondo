@@ -39,7 +39,23 @@ export type TerminalRunResult = {
   readonly alreadyFinalized?: true | undefined
 }
 export { assertRunHeadRunningAsync, readRunHeadAsync, transitionRunHeadAsync } from './run-plan.ts'
-export type { OrphanRunClaim, RunHeadRecord, RunHeadState } from './run-plan.ts'
+export type { CorruptTxRunEntry, OrphanRunClaim, RunHeadRecord, RunHeadState } from './run-plan.ts'
+
+export const inspectCorruptTxRunRecordsAsync = (scope: S, env: Env) =>
+  RP.inspectCorruptTxRunEntriesAsync(scope, storeOf(env))
+
+export const discardCorruptTxRunRecordAsync = (options: {
+  readonly scope: S
+  readonly scopeKey: string
+  readonly expectedRevision: string
+  readonly env: Env
+}) =>
+  RP.discardCorruptTxRunEntryAsync({
+    scope: options.scope,
+    scopeKey: options.scopeKey,
+    expectedRevision: options.expectedRevision,
+    store: storeOf(options.env),
+  })
 export interface RecordOutputRepairOptions {
   readonly scope: S
   readonly runId: string

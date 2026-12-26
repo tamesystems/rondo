@@ -106,7 +106,10 @@ final class CommonPolicyAndDescriptorTest {
                     "completeAck",
                     "[default]Line1/MES/CompleteAck",
                     TagAllowlistPolicy.TagMode.WRITE,
-                    false)));
+                    false),
+                "dynamicAck",
+                new TagAllowlistPolicy.DeclaredTag(
+                    "dynamicAck", "", TagAllowlistPolicy.TagMode.WRITE, false)));
 
     assertFalse(policy.authorizeWrite("rogueTag", Map.of()).allowed());
     assertFalse(policy.authorizeWrite("scaleWeight", Map.of()).allowed());
@@ -115,11 +118,23 @@ final class CommonPolicyAndDescriptorTest {
     assertTrue(defaultWrite.allowed());
     assertEquals("[default]Line1/MES/CompleteAck", defaultWrite.resolvedTagPath());
 
-    var overrideWrite =
+    var mismatchedOverride =
         policy.authorizeWrite(
             "completeAck", Map.of("completeAck", "[default]Line2/MES/CompleteAck"));
-    assertTrue(overrideWrite.allowed());
-    assertEquals("[default]Line2/MES/CompleteAck", overrideWrite.resolvedTagPath());
+    assertFalse(mismatchedOverride.allowed());
+
+    var claimedMismatch =
+        policy.authorizeWrite(
+            "completeAck", Map.of(), "[default]Line2/MES/CompleteAck");
+    assertFalse(claimedMismatch.allowed());
+
+    var dynamicWrite =
+        policy.authorizeWrite(
+            "dynamicAck",
+            Map.of("dynamicAck", "[default]Line2/MES/CompleteAck"),
+            "[default]Line2/MES/CompleteAck");
+    assertTrue(dynamicWrite.allowed());
+    assertEquals("[default]Line2/MES/CompleteAck", dynamicWrite.resolvedTagPath());
 
     assertTrue(policy.verifyMutationInputQualities(Map.of("scaleWeight", "Good")).allowed());
     assertTrue(policy.verifyMutationInputQualities(Map.of("scaleWeight", 192)).allowed());

@@ -98,6 +98,7 @@ export const EFFECT_SCOPE_KEY_PREFIX = `${EFFECT_SCOPE_KEY_VERSION}|`
 export type EffectScopeKind =
   | 'mutation-checkpoint'
   | 'bulk-ledger'
+  | 'bulk-manifest'
   | 'offline-item'
   | 'offline-entry'
   | 'tx-run'
@@ -111,6 +112,7 @@ export type EffectScopeKind =
 const EFFECT_SCOPE_KIND_SET: ReadonlySet<string> = new Set<EffectScopeKind>([
   'mutation-checkpoint',
   'bulk-ledger',
+  'bulk-manifest',
   'offline-item',
   'offline-entry',
   'tx-run',

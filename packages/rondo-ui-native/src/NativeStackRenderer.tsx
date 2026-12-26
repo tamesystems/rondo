@@ -18,6 +18,7 @@ import {
   resolveJdeLocalePreferences,
   StackSession,
   stepRequiresOutputRepair,
+  type BindingTouchesSpec,
   type BulkLedgerRecord,
   type BulkRecoveryVerdict,
   type EvalContext,
@@ -27,6 +28,7 @@ import {
   type JournalRunRecord,
   type JournalStepRecord,
   type MutationReconcileVerdict,
+  type PendingConfirmation,
   type StackRuntimeEnv,
   type StackSessionSnapshot,
   type StackSpec,
@@ -855,9 +857,91 @@ function renderSessionOverlays(
           testID="native-confirm-panel"
           title={evaluateText(pendingConfirm.title, ctx)}
           tone="warning"
-        />
+        >
+          {renderNativeConfirmDetails(pendingConfirm, ctx)}
+        </ConfirmPanel>
       ) : null}
     </>
+  )
+}
+
+function formatNativeTouches(touches: BindingTouchesSpec | undefined): string {
+  if (touches === undefined) {
+    return ''
+  }
+  const parts: string[] = []
+  const program = touches.program?.trim()
+  if (program) {
+    parts.push(program)
+  }
+  const reads = touches.reads?.map((n) => n.trim()).filter((n) => n !== '') ?? []
+  if (reads.length > 0) {
+    parts.push(`Reads ${reads.join(', ')}`)
+  }
+  const writes = touches.writes?.map((n) => n.trim()).filter((n) => n !== '') ?? []
+  if (writes.length > 0) {
+    parts.push(`Writes ${writes.join(', ')}`)
+  }
+  return parts.join(' · ')
+}
+
+interface NativeConfirmDetailItem {
+  readonly label: string
+  readonly value: string
+}
+
+function pushConfirmDetail(
+  items: NativeConfirmDetailItem[],
+  label: string,
+  value: string | undefined,
+): void {
+  const clean = value?.trim() ?? ''
+  if (clean !== '') {
+    items.push({ label, value: clean })
+  }
+}
+
+function resolveNativeConfirmRole(pending: PendingConfirmation, ctx: EvalContext): string {
+  return pending.envelope?.role ?? ctx.user.role ?? (ctx.roles ?? []).join(', ')
+}
+
+function collectNativeConfirmEnvelopeItems(
+  pending: PendingConfirmation,
+  ctx: EvalContext,
+): NativeConfirmDetailItem[] {
+  const env = pending.envelope
+  const items: NativeConfirmDetailItem[] = []
+  pushConfirmDetail(items, 'Environment', env ? env.environment : ctx.user.environment)
+  pushConfirmDetail(items, 'Server', env ? env.targetIdentity : undefined)
+  pushConfirmDetail(items, 'User', env ? env.userId : ctx.user.userId)
+  pushConfirmDetail(items, 'Role', resolveNativeConfirmRole(pending, ctx))
+  if (env !== undefined && env.branchPlant !== '*NONE') {
+    pushConfirmDetail(items, 'Branch', env.branchPlant)
+  }
+  if (env !== undefined) {
+    pushConfirmDetail(items, 'Stack', `${env.specId} v${env.specVersion}`)
+  }
+  return items
+}
+
+function renderNativeConfirmDetails(pending: PendingConfirmation, ctx: EvalContext): ReactNode {
+  const items = collectNativeConfirmEnvelopeItems(pending, ctx)
+  pushConfirmDetail(items, 'Destination', pending.destination)
+  pushConfirmDetail(items, 'JDE objects', formatNativeTouches(pending.touches))
+  for (const fact of pending.facts ?? []) {
+    pushConfirmDetail(items, fact.key, fact.value)
+  }
+  if (items.length === 0) {
+    return null
+  }
+  return (
+    <View style={styles.journalActionsGap} testID="native-confirm-details">
+      {items.map((entry) => (
+        <NativeText key={`${entry.label}:${entry.value}`} variant="meta">
+          {`${entry.label}: ${entry.value}`}
+        </NativeText>
+      ))}
+    </View>
   )
 }
 

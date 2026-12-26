@@ -401,6 +401,7 @@ export type StackAction =
       /** Optional JDE orchestration binding key for BI Publisher / Report Interconnect printing. */
       readonly binding?: string | undefined
       readonly inputs?: Readonly<Record<string, BindingExpr>> | undefined
+      readonly confirm?: boolean | undefined
     }
   | {
       readonly type: 'runUbe'
@@ -409,6 +410,7 @@ export type StackAction =
       readonly label?: string | undefined
       readonly targetStateKey?: string | undefined
       readonly downloadPdf?: boolean | undefined
+      readonly confirm?: boolean | undefined
     }
   | {
       readonly type: 'writeTag'
@@ -1280,6 +1282,17 @@ function hasDisallowedQuerySubmitControl(fs: Record<string, unknown>): boolean {
   return true
 }
 
+function isMissingMutatingSubmitControl(
+  mode: unknown,
+  action: unknown,
+  fs: Record<string, unknown>,
+): boolean {
+  if (mode !== 'mutation' || typeof action !== 'string' || action === 'R') {
+    return false
+  }
+  return typeof fs['submitControlId'] !== 'string' || fs['submitControlId'].trim() === ''
+}
+
 function validateFormServiceIntent(
   mode: 'query' | 'mutation',
   fs: unknown,
@@ -1303,6 +1316,9 @@ function validateFormServiceIntent(
   }
   if (mode === 'query' && hasDisallowedQuerySubmitControl(fs)) {
     return `${path} has mode "query" and cannot declare formService.submitControlId (DoAction).`
+  }
+  if (isMissingMutatingSubmitControl(mode, action, fs)) {
+    return `${path} has mutating Form Service action "${action}" and requires a non-empty formService.submitControlId (OK button ID).`
   }
   return undefined
 }
@@ -1468,6 +1484,11 @@ function checkBindingFormService(
   if (entry.mode === 'query' && hasDisallowedQuerySubmitControl(fs)) {
     errors.push(
       `orchestrations.${key} has mode "query" and cannot declare formService.submitControlId (DoAction).`,
+    )
+  }
+  if (isMissingMutatingSubmitControl(entry.mode, action, fs)) {
+    errors.push(
+      `orchestrations.${key} has mutating Form Service action "${String(action)}" and requires a non-empty formService.submitControlId (OK button ID).`,
     )
   }
 }

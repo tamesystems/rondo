@@ -49,6 +49,8 @@ export interface IgnitionGatewayPushOptions {
   readonly projectName: string
   readonly zipBytes: Uint8Array
   readonly allowInsecureHttp?: boolean | undefined
+  /** Verifies the imported project is present via Gateway readback (defaults to `true`). */
+  readonly verifyReadback?: boolean | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
 }
 
@@ -57,6 +59,7 @@ export interface IgnitionGatewayPushResult {
   readonly projectName: string
   readonly statusCode: number
   readonly byteLength: number
+  readonly verifiedReadback: boolean
 }
 
 export interface IgnitionBrowserZipResult {
@@ -667,9 +670,82 @@ export function buildIgnitionProjectFiles(
   return files
 }
 
+function tryParseJsonObject(rawText: string): Record<string, unknown> | undefined {
+  const trimmed = rawText.trim()
+  if (trimmed === '' || !trimmed.startsWith('{')) {
+    return undefined
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function assertIgnitionPushBodyClean(rawText: string, projectName: string): void {
+  const rec = tryParseJsonObject(rawText)
+  if (rec === undefined) {
+    return
+  }
+  const status = typeof rec['status'] === 'string' ? rec['status'].trim().toUpperCase() : ''
+  const errorText = typeof rec['error'] === 'string' ? rec['error'].trim() : ''
+  const hasErrors =
+    rec['success'] === false ||
+    status === 'ERROR' ||
+    status === 'FAILED' ||
+    errorText !== '' ||
+    (Array.isArray(rec['errors']) && rec['errors'].length > 0)
+  if (hasErrors) {
+    throw new Error(
+      errorText || `Ignition Gateway reported an import failure for "${projectName}".`,
+    )
+  }
+}
+
+async function verifyIgnitionProjectReadback(options: {
+  readonly fetcher: typeof globalThis.fetch
+  readonly cleanUrl: string
+  readonly token: string
+  readonly projectName: string
+}): Promise<void> {
+  const findEndpoint = `${options.cleanUrl}/data/api/v1/projects/find/${encodeURIComponent(options.projectName)}`
+  const readback = await options.fetcher(findEndpoint, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      'X-Ignition-API-Token': options.token,
+    },
+  })
+  if (!readback.ok) {
+    throw new Error(
+      `Ignition Gateway accepted the upload, but readback verification for "${options.projectName}" failed (HTTP ${readback.status}). Check the Gateway before retrying.`,
+    )
+  }
+  const text = (await readback.text().catch(() => '')).trim()
+  assertIgnitionPushBodyClean(text, options.projectName)
+  if (text.startsWith('{')) {
+    try {
+      const rec = JSON.parse(text) as Record<string, unknown>
+      if (typeof rec['name'] === 'string' && rec['name'].trim() !== options.projectName) {
+        throw new Error(
+          `Ignition Gateway readback returned project "${rec['name'].trim()}" instead of "${options.projectName}".`,
+        )
+      }
+    } catch (caught: unknown) {
+      if (caught instanceof Error && caught.message.includes('readback returned project')) {
+        throw caught
+      }
+    }
+  }
+}
+
 /**
  * Pushes a baked Ignition 8.3 Perspective Project `.zip` directly to an Ignition 8.3 Gateway
- * via its OpenAPI REST API using an RBAC API token (`X-Ignition-API-Token`).
+ * via its OpenAPI REST API using an RBAC API token (`X-Ignition-API-Token`), validating the
+ * reply payload and confirming presence via Gateway readback.
  */
 export async function pushIgnitionProjectToGateway(
   options: IgnitionGatewayPushOptions,
@@ -700,17 +776,29 @@ export async function pushIgnitionProjectToGateway(
     },
     body: bodyBytes,
   })
+  const rawBody = await response.text().catch(() => '')
   if (!response.ok) {
-    const snippet = (await response.text().catch(() => '')).trim().slice(0, 200)
+    const snippet = rawBody.trim().slice(0, 200)
     throw new Error(
       `Ignition 8.3 REST push failed (HTTP ${response.status}): ${snippet || response.statusText}`,
     )
+  }
+  assertIgnitionPushBodyClean(rawBody, options.projectName)
+  const verifyReadback = options.verifyReadback !== false
+  if (verifyReadback) {
+    await verifyIgnitionProjectReadback({
+      fetcher,
+      cleanUrl,
+      token,
+      projectName: options.projectName,
+    })
   }
   return {
     gatewayUrl: cleanUrl,
     projectName: options.projectName,
     statusCode: response.status,
     byteLength: options.zipBytes.byteLength,
+    verifiedReadback: verifyReadback,
   }
 }
 

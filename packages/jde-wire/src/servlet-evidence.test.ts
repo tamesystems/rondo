@@ -502,4 +502,37 @@ describe('servlet write settlement', () => {
     }
     expect(classifyMediaObjectUploadReply(reply).outcome).toBe('uncertain')
   })
+
+  it('GC-2.1: requires endpoint business evidence on MO upload, MO text, UBE submit, and rejects explicit zero rowsUpdated on Form Service mutations', () => {
+    // Bare wire SUCCESS without endpoint positive evidence must settle to uncertain (never confirmed)
+    expect(classifyMediaObjectUploadReply({ jde__status: 'SUCCESS' }).outcome).toBe('uncertain')
+    expect(classifyMediaObjectTextReply({ jde__status: 'SUCCESS' }).outcome).toBe('uncertain')
+    expect(classifyUbeSubmitReply({ jde__status: 'SUCCESS' }).outcome).toBe('uncertain')
+    expect(classifyUbeSubmitReply({ jde__status: 'SUCCESS', jobStatus: 'QUEUED' }).outcome).toBe(
+      'uncertain',
+    )
+
+    // Form Service mutation with explicit rowsUpdated: 0 settles to uncertain even without confirmationEvidence
+    expect(
+      classifyFormServiceReply({ fs_P4113_W4113A: { errors: [], rowsUpdated: 0 } }, 'mutation')
+        .outcome,
+    ).toBe('uncertain')
+    expect(
+      classifyFormServiceReply(
+        { fs_P4113_W4113A: { errors: [], data: { rowsUpdated: 0 } } },
+        'mutation',
+      ).outcome,
+    ).toBe('uncertain')
+    // Non-zero rowsUpdated or non-record data with empty errors still confirms
+    expect(
+      classifyFormServiceReply(
+        { fs_P4113_W4113A: { errors: [], data: { rowsUpdated: 1 } } },
+        'mutation',
+      ).outcome,
+    ).toBe('confirmed')
+    expect(
+      classifyFormServiceReply({ fs_P4113_W4113A: { errors: [], data: 'opaque' } }, 'mutation')
+        .outcome,
+    ).toBe('confirmed')
+  })
 })

@@ -152,6 +152,11 @@ export function claimWindow(request: ClaimRequest): {
   handoffDeadlineMs: number
   settleGraceMs: number
 } {
+  if (!Number.isFinite(request.nowMs)) {
+    throw new CheckpointWriteError('Durable effect clock returned a non-finite timestamp.', {
+      scopeKey: request.scopeKey,
+    })
+  }
   const { maxHandoffMs, settleGraceMs } = validateHandoffOptions(request)
   return { handoffDeadlineMs: request.nowMs + maxHandoffMs, settleGraceMs }
 }

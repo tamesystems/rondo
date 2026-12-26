@@ -67,7 +67,8 @@ export type VerifyStackEnvelopeResult =
   | { readonly ok: false; readonly error: string }
 
 const HEX_RE = /^[0-9a-f]+$/i
-const PRODUCTION_ENV_RE = /^(?:j?pd\d*|prod|production)$/i
+const PRODUCTION_ENV_RE =
+  /^(?:j?pd\d*[a-z0-9_-]*|prod[a-z0-9_-]*|.*(?:^|[_-])prod(?:[_-]|$).*|.*production.*|[a-z0-9_-]*pd\d+[a-z0-9_-]*|[a-z0-9_-]+[_-]pd)$/i
 const NON_PRODUCTION_ENV_RE = /^j?(?:dv|py)\d*$/i
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -76,7 +77,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function isProductionJdeEnvironment(environment: string | undefined): boolean {
   const trimmed = environment?.trim() ?? ''
-  return trimmed !== '' && PRODUCTION_ENV_RE.test(trimmed)
+  if (trimmed === '' || NON_PRODUCTION_ENV_RE.test(trimmed)) {
+    return false
+  }
+  return PRODUCTION_ENV_RE.test(trimmed)
 }
 
 /** True only for explicitly named JDE development/prototype environments (DV* / PY*). */

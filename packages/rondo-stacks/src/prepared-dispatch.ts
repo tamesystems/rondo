@@ -25,10 +25,12 @@ import {
 import {
   createStackMutationJournalStore,
   createUniqueToken,
+  findBlockingScopeClaimAsync,
   journalRecordToMutationCheckpoint,
   mutationCheckpointScopeKey,
   type MutationCheckpointPayload,
 } from './mutation-checkpoint-journal.ts'
+import { parseEffectScopeKey } from './scope-key.ts'
 
 // Prepared Immutable Dispatch Unit & `@tamesystems/durable-effects` kernel adapter (Wave 2-Pre / 2.1).
 // Every JDE mutation freezes its resolved inputs, mapped AIS payload, and optional pre-write
@@ -350,6 +352,28 @@ export async function dispatchPreparedMutation<T>(
     )
   }
   const store = createStackMutationJournalStore(env)
+  try {
+    const scope = { stackId: unit.specId, branchPlant: unit.branchPlant }
+    const isScriptCall = parseEffectScopeKey(unit.scopeKey)?.kind === 'script-call'
+    const excludedKeys = isScriptCall
+      ? [unit.scopeKey, mutationCheckpointScopeKey(scope)]
+      : unit.scopeKey
+    const crossScopeBlocking = await findBlockingScopeClaimAsync(store, scope, excludedKeys)
+    if (crossScopeBlocking !== undefined) {
+      const conflict = new AttemptConflictError(
+        `Another tab or earlier action has an unresolved ${crossScopeBlocking.status} claim ("${crossScopeBlocking.scopeKey}") in this Stack. Refresh and reconcile before sending another write.`,
+        {
+          scopeKey: crossScopeBlocking.scopeKey,
+          existingAttemptId: crossScopeBlocking.attemptId,
+          existingStatus: crossScopeBlocking.status,
+          actualRevision: crossScopeBlocking.revision,
+        },
+      )
+      return { outcome: 'blocked', error: conflict, message: conflict.message }
+    }
+  } catch (caught: unknown) {
+    return classifyPreClaimError(caught, env)
+  }
   let capturedValue: T | undefined
 
   try {

@@ -194,7 +194,7 @@ describe('Ignition Perspective Phase I-4: MES templates, Mode B bake & Level 5 e
       expect(bakeFlags.ignitionGatewayUrl).toBe('https://ignition.plant.example:8043')
     }
 
-    const calls: { url: string; token: string | null }[] = []
+    const calls: { url: string; method: string; token: string | null }[] = []
     const fakeFetch: typeof globalThis.fetch = async (input, init) => {
       let url: string
       if (typeof input === 'string') {
@@ -203,7 +203,10 @@ describe('Ignition Perspective Phase I-4: MES templates, Mode B bake & Level 5 e
         url = input instanceof URL ? input.href : input.url
       }
       const hdrs = new Headers(init?.headers)
-      calls.push({ url, token: hdrs.get('X-Ignition-API-Token') })
+      calls.push({ url, method: init?.method ?? 'GET', token: hdrs.get('X-Ignition-API-Token') })
+      if ((init?.method ?? 'GET') === 'GET') {
+        return new Response(JSON.stringify({ name: 'Plant1_MES' }), { status: 200 })
+      }
       return new Response('{}', { status: 200 })
     }
     const pushed = await pushIgnitionProjectToGateway({
@@ -214,12 +217,44 @@ describe('Ignition Perspective Phase I-4: MES templates, Mode B bake & Level 5 e
       fetch: fakeFetch,
     })
     expect(pushed.statusCode).toBe(200)
+    expect(pushed.verifiedReadback).toBe(true)
     expect(calls).toEqual([
       {
         url: 'https://ignition.plant.example:8043/data/api/v1/projects/import/Plant1_MES',
+        method: 'POST',
+        token: 'ign-rbac-secret',
+      },
+      {
+        url: 'https://ignition.plant.example:8043/data/api/v1/projects/find/Plant1_MES',
+        method: 'GET',
         token: 'ign-rbac-secret',
       },
     ])
+
+    // GC-2.2: HTTP 200 with error body or failed readback must fail closed
+    await expect(
+      pushIgnitionProjectToGateway({
+        gatewayUrl: 'https://ignition.plant.example:8043/',
+        apiToken: 'ign-rbac-secret',
+        projectName: 'Plant1_MES',
+        zipBytes: new Uint8Array([1, 2]),
+        fetch: async () =>
+          new Response(JSON.stringify({ error: 'Import rejected' }), { status: 200 }),
+      }),
+    ).rejects.toThrow(/Import rejected/i)
+
+    await expect(
+      pushIgnitionProjectToGateway({
+        gatewayUrl: 'https://ignition.plant.example:8043/',
+        apiToken: 'ign-rbac-secret',
+        projectName: 'Plant1_MES',
+        zipBytes: new Uint8Array([1, 2]),
+        fetch: async (_input, init) =>
+          (init?.method ?? 'GET') === 'POST'
+            ? new Response('{}', { status: 200 })
+            : new Response('Not Found', { status: 404 }),
+      }),
+    ).rejects.toThrow(/readback verification/i)
 
     await expect(
       pushIgnitionProjectToGateway({

@@ -94,6 +94,16 @@ public final class TagAllowlistPolicy {
 
   /** Checks whether a writeTag action for {@code tagKey} is permitted against the allowlist. */
   public Decision authorizeWrite(String tagKey, Map<String, String> designerTagOutputs) {
+    return authorizeWrite(tagKey, designerTagOutputs, null);
+  }
+
+  /**
+   * Checks whether a writeTag action for {@code tagKey} is permitted against the allowlist and
+   * verifies that Designer {@code tagOutputs} and any browser-claimed {@code tagPath} do not
+   * redirect the write away from the declared/authorized Ignition tag path (M3 / GC-2.5).
+   */
+  public Decision authorizeWrite(
+      String tagKey, Map<String, String> designerTagOutputs, String claimedTagPath) {
     if (tagKey == null || tagKey.isBlank()) {
       return Decision.deny("Tag key is blank.");
     }
@@ -106,11 +116,34 @@ public final class TagAllowlistPolicy {
       return Decision.deny("Tag '" + tagKey + "' is read-only and cannot be written by writeTag.");
     }
     String overridePath =
-        designerTagOutputs != null ? designerTagOutputs.getOrDefault(tagKey, "") : "";
-    String targetPath = !overridePath.isBlank() ? overridePath.trim() : spec.tagPath();
+        designerTagOutputs != null ? designerTagOutputs.getOrDefault(tagKey, "").trim() : "";
+    if (!spec.tagPath().isEmpty()
+        && !overridePath.isEmpty()
+        && !overridePath.equals(spec.tagPath())) {
+      return Decision.deny(
+          "Designer tagOutputs path '"
+              + overridePath
+              + "' mismatches declared tagPath '"
+              + spec.tagPath()
+              + "' for tag '"
+              + tagKey
+              + "'.");
+    }
+    String targetPath = !spec.tagPath().isEmpty() ? spec.tagPath() : overridePath;
     if (targetPath.isEmpty()) {
       return Decision.deny(
           "Writable tag '" + tagKey + "' has no Ignition tag path configured in props.tagOutputs or defaultPath.");
+    }
+    String claimed = claimedTagPath != null ? claimedTagPath.trim() : "";
+    if (!claimed.isEmpty() && !claimed.equals(targetPath)) {
+      return Decision.deny(
+          "Claimed tagPath '"
+              + claimed
+              + "' mismatches authorized Ignition tag path '"
+              + targetPath
+              + "' for tag '"
+              + tagKey
+              + "'.");
     }
     return Decision.allow(targetPath);
   }

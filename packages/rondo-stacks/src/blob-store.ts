@@ -7,7 +7,12 @@ import type {
   IndexedDbObjectStoreLike,
 } from '@tamesystems/durable-effects/indexeddb'
 
-import { browserSessionStorage, type StackRuntimeEnv, type StackStorage } from './bulk-recovery.ts'
+import {
+  browserSessionStorage,
+  type StackLockManager,
+  type StackRuntimeEnv,
+  type StackStorage,
+} from './bulk-recovery.ts'
 
 // Content-addressed binary blob store for offline Media Object photo/PDF uploads (Phase 20 — Wave 2).
 // Keeps large binary payloads out of JSON state & journal records; mobile targets can plug in
@@ -43,6 +48,8 @@ export type BlobContentFingerprint = (input: BlobUploadInput) => string
 
 export interface BlobStoreOptions {
   readonly fingerprint?: BlobContentFingerprint | undefined
+  /** Optional cross-tab lock manager serializing non-IDB storage owner read-modify-writes. */
+  readonly locks?: StackLockManager | undefined
 }
 
 export interface StackBlobStore {
@@ -52,6 +59,8 @@ export interface StackBlobStore {
   release(blobId: string, owner: BlobOwner): Promise<void>
   /** Unconditionally deletes a blob and all of its owners (explicit administrative cleanup). */
   remove(blobId: string): Promise<void>
+  /** Optional enumeration of stored blob IDs for orphan garbage collection (GC-2.4). */
+  listBlobIds?(): Promise<readonly string[]>
 }
 
 /** Raised when a content fingerprint maps different content to an already-stored blob ID. */
@@ -239,19 +248,29 @@ function parseStorageRecord(blobId: string, raw: string): StoredBlobRecord | und
 
 const storageLocks = new Map<string, Promise<void>>()
 
-function withStorageBlobLock<T>(storageKey: string, work: () => Promise<T>): Promise<T> {
-  const previous = storageLocks.get(storageKey) ?? Promise.resolve()
-  const run = previous.then(work, work)
-  const tail = run.then(
-    () => undefined,
-    () => undefined,
-  )
-  storageLocks.set(storageKey, tail)
-  return run.finally(() => {
-    if (storageLocks.get(storageKey) === tail) {
-      storageLocks.delete(storageKey)
-    }
-  })
+function withStorageBlobLock<T>(
+  storageKey: string,
+  work: () => Promise<T>,
+  locks?: StackLockManager,
+): Promise<T> {
+  const runLocal = () => {
+    const previous = storageLocks.get(storageKey) ?? Promise.resolve()
+    const run = previous.then(work, work)
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    storageLocks.set(storageKey, tail)
+    return run.finally(() => {
+      if (storageLocks.get(storageKey) === tail) {
+        storageLocks.delete(storageKey)
+      }
+    })
+  }
+  if (locks !== undefined) {
+    return locks.request(`rondo.blob.${storageKey}`, {}, () => runLocal())
+  }
+  return runLocal()
 }
 
 /** Fallback blob store persisted via any async/sync `StackStorage` (e.g. SQLite or a Gateway). */
@@ -261,6 +280,7 @@ export function createStorageBlobStore(
   options?: BlobStoreOptions,
 ): StackBlobStore {
   const fingerprint = options?.fingerprint ?? defaultFingerprint
+  const locks = options?.locks
   const keyFor = (blobId: string): string => `${BLOB_STORAGE_PREFIX}${blobId}`
 
   const readRecord = async (blobId: string): Promise<StoredBlobRecord | undefined> => {
@@ -275,66 +295,91 @@ export function createStorageBlobStore(
     async put(input, owner) {
       const blobId = fingerprint(input)
       const storageKey = keyFor(blobId)
-      return withStorageBlobLock(storageKey, async () => {
-        const existing = await readRecord(blobId)
-        if (existing !== undefined) {
-          assertContentMatches(existing, input)
-          if (owner === undefined || containsOwner(existing.owners, owner)) {
+      return withStorageBlobLock(
+        storageKey,
+        async () => {
+          const existing = await readRecord(blobId)
+          if (existing !== undefined) {
+            assertContentMatches(existing, input)
+            if (owner === undefined || containsOwner(existing.owners, owner)) {
+              return blobId
+            }
+            await storage.setItem(
+              storageKey,
+              serializeStorageRecord({ ...existing, owners: withOwner(existing.owners, owner) }),
+            )
             return blobId
           }
+          const copy = new Uint8Array(input.bytes.byteLength)
+          copy.set(input.bytes)
           await storage.setItem(
             storageKey,
-            serializeStorageRecord({ ...existing, owners: withOwner(existing.owners, owner) }),
+            serializeStorageRecord({
+              blobId,
+              fileName: input.fileName,
+              mimeType: input.mimeType,
+              bytes: copy,
+              sizeBytes: copy.byteLength,
+              createdAt: now(),
+              owners: owner === undefined ? [] : [{ ...owner }],
+            }),
           )
           return blobId
-        }
-        const copy = new Uint8Array(input.bytes.byteLength)
-        copy.set(input.bytes)
-        await storage.setItem(
-          storageKey,
-          serializeStorageRecord({
-            blobId,
-            fileName: input.fileName,
-            mimeType: input.mimeType,
-            bytes: copy,
-            sizeBytes: copy.byteLength,
-            createdAt: now(),
-            owners: owner === undefined ? [] : [{ ...owner }],
-          }),
-        )
-        return blobId
-      })
+        },
+        locks,
+      )
     },
     async get(blobId) {
       const storageKey = keyFor(blobId)
-      return withStorageBlobLock(storageKey, async () => {
-        const record = await readRecord(blobId)
-        return record === undefined ? undefined : copyRecord(record)
-      })
+      return withStorageBlobLock(
+        storageKey,
+        async () => {
+          const record = await readRecord(blobId)
+          return record === undefined ? undefined : copyRecord(record)
+        },
+        locks,
+      )
     },
     async release(blobId, owner) {
       const storageKey = keyFor(blobId)
-      await withStorageBlobLock(storageKey, async () => {
-        const existing = await readRecord(blobId)
-        if (existing === undefined || !containsOwner(existing.owners, owner)) {
-          return
-        }
-        const remaining = existing.owners.filter((entry) => !sameOwner(entry, owner))
-        if (remaining.length === 0) {
-          await storage.removeItem(storageKey)
-          return
-        }
-        await storage.setItem(
-          storageKey,
-          serializeStorageRecord({ ...existing, owners: remaining }),
-        )
-      })
+      await withStorageBlobLock(
+        storageKey,
+        async () => {
+          const existing = await readRecord(blobId)
+          if (existing === undefined || !containsOwner(existing.owners, owner)) {
+            return
+          }
+          const remaining = existing.owners.filter((entry) => !sameOwner(entry, owner))
+          if (remaining.length === 0) {
+            await storage.removeItem(storageKey)
+            return
+          }
+          await storage.setItem(
+            storageKey,
+            serializeStorageRecord({ ...existing, owners: remaining }),
+          )
+        },
+        locks,
+      )
     },
     async remove(blobId) {
       const storageKey = keyFor(blobId)
-      await withStorageBlobLock(storageKey, async () => {
-        await storage.removeItem(storageKey)
-      })
+      await withStorageBlobLock(
+        storageKey,
+        async () => {
+          await storage.removeItem(storageKey)
+        },
+        locks,
+      )
+    },
+    async listBlobIds() {
+      if (typeof storage.keys !== 'function') {
+        return []
+      }
+      const allKeys = await storage.keys()
+      return allKeys
+        .filter((key) => key.startsWith(BLOB_STORAGE_PREFIX))
+        .map((key) => key.slice(BLOB_STORAGE_PREFIX.length))
     },
   }
 }
@@ -494,6 +539,38 @@ export function createIndexedDbBlobStore(
         store.delete(blobId)
       })
     },
+    async listBlobIds() {
+      let db: IndexedDbDatabaseLike | undefined
+      try {
+        const database = await openBlobDatabase(factory)
+        db = database
+        return await new Promise<readonly string[]>((resolve, reject) => {
+          const tx = database.transaction(BLOB_OBJECT_STORE, 'readonly', { durability: 'strict' })
+          const store = tx.objectStore(BLOB_OBJECT_STORE)
+          if (typeof store.getAllKeys !== 'function') {
+            resolve([])
+            return
+          }
+          const req = store.getAllKeys()
+          let keys: readonly string[] = []
+          req.onsuccess = () => {
+            keys = Array.isArray(req.result)
+              ? req.result.filter((item): item is string => typeof item === 'string')
+              : []
+          }
+          tx.oncomplete = () => resolve(keys)
+          tx.onerror = () => reject(tx.error)
+          tx.onabort = () => reject(tx.error)
+        })
+      } catch (caught: unknown) {
+        throw new CheckpointWriteError('IndexedDB blob enumeration failed.', {
+          cause: caught,
+          scopeKey: BLOB_STORAGE_PREFIX,
+        })
+      } finally {
+        db?.close()
+      }
+    },
   }
 }
 
@@ -606,9 +683,49 @@ export function resolveBlobStore(env: StackRuntimeEnv): StackBlobStore {
     }
   }
   if (storage !== undefined) {
-    return createStorageBlobStore(storage, env.now)
+    return createStorageBlobStore(storage, env.now, { locks: env.locks() })
   }
   return unavailableBlobStore()
+}
+
+export interface OrphanBlobGcResult {
+  readonly scanned: number
+  readonly removed: readonly string[]
+  readonly retained: readonly string[]
+}
+
+/**
+ * Mark-and-sweep orphan garbage collector for staged binary blobs (GC-2.4): removes any blob
+ * whose owners are all absent from `liveRunIds` (and whose age meets optional `minAgeMs`).
+ */
+export async function collectOrphanedBlobsAsync(
+  blobStore: StackBlobStore,
+  liveRunIds: ReadonlySet<string>,
+  options?: { readonly nowMs?: number | undefined; readonly minAgeMs?: number | undefined },
+): Promise<OrphanBlobGcResult> {
+  if (typeof blobStore.listBlobIds !== 'function') {
+    return { scanned: 0, removed: [], retained: [] }
+  }
+  const blobIds = await blobStore.listBlobIds()
+  const nowMs = options?.nowMs ?? Date.now()
+  const minAgeMs = options?.minAgeMs ?? 0
+  const removed: string[] = []
+  const retained: string[] = []
+  for (const blobId of blobIds) {
+    const record = await blobStore.get(blobId)
+    if (record === undefined) {
+      continue
+    }
+    const hasLiveOwner = record.owners.some((owner) => liveRunIds.has(owner.runId))
+    const oldEnough = nowMs - record.createdAt >= minAgeMs
+    if (!hasLiveOwner && oldEnough) {
+      await blobStore.remove(blobId)
+      removed.push(blobId)
+    } else {
+      retained.push(blobId)
+    }
+  }
+  return { scanned: blobIds.length, removed, retained }
 }
 
 /** Releases an owner reference after a durable commit, retrying one transient storage failure. */

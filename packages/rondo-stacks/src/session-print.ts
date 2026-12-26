@@ -2,6 +2,7 @@ import { requireStackEffectMode, type StackEffectMode } from './bulk-recovery.ts
 import { compileLabelPrintIntent, executeIntent } from './durable-write-capability.ts'
 import { evaluateExpr, evaluateText } from './eval.ts'
 import { prepareZplLabel } from './label-print.ts'
+import { printLabelScopeKey } from './mutation-checkpoint-journal.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
 import type { StackAction, StackSpec } from './spec.ts'
@@ -205,6 +206,15 @@ async function runSessionPrintZpl(
         endpoint,
       })
       const unit = createPreparedDispatchUnit({
+        scopeKey: printLabelScopeKey(
+          { stackId: dispatchedScopeId, branchPlant: ticket.branchPlant },
+          {
+            environment: envelope.environment,
+            userId: envelope.userId,
+            targetIdentity: envelope.targetIdentity,
+            printerEndpoint: endpoint,
+          },
+        ),
         specId: dispatchedScopeId,
         branchPlant: ticket.branchPlant,
         bindingKey: `print:${action.label}`,

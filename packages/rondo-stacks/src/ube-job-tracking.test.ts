@@ -937,16 +937,16 @@ describe('A11-3a tracked UBE busy phase and PDF/polling hardening', () => {
     session.dispose()
   })
 
-  it('AT4b: says so when a confirmed submission carries no job number, and never polls for it', async () => {
+  it('AT4b: settles a jobless SUCCESS submission to uncertain requiring reconciliation, and never polls for it', async () => {
     const { session, count } = startUbeSession('a11-at4b', () => ({ jde__status: 'SUCCESS' }))
     await session.runActions([RUN_INVOICES])
     expect(count(DATA_SERVICE)).toBe(0)
     expect(session.snapshot.busy).toBe(false)
+    expect(session.snapshot.pendingReconcile).toBeDefined()
     expect(session.snapshot.notice).toMatchObject({
       status: 'unknown',
-      headline: 'Submitted Print Invoices — no job number returned',
+      headline: 'Submit R42565 unconfirmed',
     })
-    expect(session.snapshot.notice?.guidance).toMatch(/before resubmitting/)
     session.dispose()
   })
 

@@ -18,7 +18,12 @@ import {
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
   type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
-import { effectScopeKey, resolveEffectScope, type EffectScopeInput } from './scope-key.ts'
+import {
+  effectScopeKey,
+  parseEffectScopeKey,
+  resolveEffectScope,
+  type EffectScopeInput,
+} from './scope-key.ts'
 
 // Selective `@tamesystems/durable-effects` `JournalStore` adapter for Stack mutation checkpoints,
 // bulk ledgers, transaction steps/sub-units, offline entries, and confined scripts.
@@ -102,6 +107,51 @@ export function tagWriteScopePrefix(
 
 export function bulkLedgerScopeKey(scope: EffectScopeInput): string {
   return effectScopeKey('bulk-ledger', scope)
+}
+
+/**
+ * Destination-bound bulk claim key including JDE environment, user ID, and host target identity
+ * (M3 / GC-2.5) so concurrent sessions across environments/users/targets never collide.
+ */
+export function bulkLedgerDestinationScopeKey(
+  scope: EffectScopeInput,
+  identity: {
+    readonly environment: string
+    readonly userId: string
+    readonly targetIdentity: string
+  },
+): string {
+  return effectScopeKey(
+    'bulk-ledger',
+    scope,
+    identity.environment,
+    identity.userId,
+    identity.targetIdentity,
+  )
+}
+
+/**
+ * Destination-bound ZPL label print claim key including JDE environment, user ID, host target
+ * identity, and resolved Zebra printer endpoint (M3 / GC-2.5).
+ */
+export function printLabelScopeKey(
+  scope: EffectScopeInput,
+  identity: {
+    readonly environment: string
+    readonly userId: string
+    readonly targetIdentity: string
+    readonly printerEndpoint?: string | undefined
+  },
+): string {
+  const printer = identity.printerEndpoint?.trim() || 'default-printer'
+  return effectScopeKey(
+    'mutation-checkpoint',
+    scope,
+    identity.environment,
+    identity.userId,
+    identity.targetIdentity,
+    printer,
+  )
 }
 
 export function effectScopeSpecId(scope: EffectScopeInput): string {
@@ -407,6 +457,57 @@ export async function deleteJournalIndexRecord(options: {
     )
   }
   await data.deleteData(options.scopeKey, { ifMatch: existing.revision })
+}
+
+const STACK_BLOCKING_CLAIM_KIND_SET: ReadonlySet<string> = new Set([
+  'mutation-checkpoint',
+  'bulk-ledger',
+  'offline-entry',
+  'tx-step',
+  'tx-unit',
+  'tx-blob',
+  'tx-print',
+  'tag-write',
+  'script-call',
+])
+
+/**
+ * Live durable cross-tab / cross-category write gate (GC-2.4): scans all blocking
+ * (`pending` / `uncertain` / `quarantined`) claims persisted under the Stack scope in a single
+ * `store.list('v2|')` pass so a tab that opened before another tab claimed a write can never
+ * bypass reconciliation across categories.
+ */
+export async function findBlockingScopeClaimAsync(
+  store: JournalStore,
+  scope: EffectScopeInput,
+  excludeScopeKey?: string | readonly string[],
+): Promise<JournalRecord<unknown, unknown> | undefined> {
+  const resolved = resolveEffectScope(scope)
+  if (resolved.stackId === '') {
+    return undefined
+  }
+  let excluded: ReadonlySet<string> | undefined
+  if (typeof excludeScopeKey === 'string') {
+    excluded = new Set([excludeScopeKey])
+  } else if (excludeScopeKey !== undefined) {
+    excluded = new Set(excludeScopeKey)
+  }
+  const records = await store.list('v2|')
+  for (const record of records) {
+    if (!isBlockingStatus(record.status) || excluded?.has(record.scopeKey) === true) {
+      continue
+    }
+    const parsed = parseEffectScopeKey(record.scopeKey)
+    if (
+      parsed !== undefined &&
+      STACK_BLOCKING_CLAIM_KIND_SET.has(parsed.kind) &&
+      parsed.stackId === resolved.stackId &&
+      parsed.branchPlant === resolved.branchPlant
+    ) {
+      return record
+    }
+  }
+  return undefined
 }
 
 /**

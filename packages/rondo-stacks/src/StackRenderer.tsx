@@ -428,6 +428,45 @@ function renderConfirmFacts(spec: StackSpec, pending: PendingConfirmation): Remi
   )
 }
 
+function renderConfirmDestinationMeta(spec: StackSpec, pending: PendingConfirmation): RemixNode {
+  const env = pending.envelope
+  const branch = env !== undefined && env.branchPlant !== '*NONE' ? env.branchPlant : ''
+  const entries: readonly (readonly [string, string])[] = [
+    ['Server', env !== undefined ? env.targetIdentity : ''],
+    ['Branch', branch],
+    ['Stack', `${spec.meta.id} v${spec.version}`],
+    ['Destination', pending.destination ?? ''],
+  ]
+  return (
+    <div role="group" aria-label="Target destination and stack" mix={operatingContextMeta}>
+      {entries.map(([label, raw]) => {
+        const clean = raw.trim()
+        return clean !== '' ? renderContextMetaItem(label, clean) : null
+      })}
+    </div>
+  )
+}
+
+function renderConfirmTouches(touches: readonly string[]): RemixNode {
+  if (touches.length === 0) {
+    return null
+  }
+  return (
+    <div role="group" aria-label="JD Edwards objects" mix={confirmTouchesRow}>
+      <span mix={operatingContextLabel}>JDE objects</span>
+      <strong mix={operatingContextValue}>
+        {touches.map((entry, index) =>
+          index < touches.length - 1 ? (
+            [<span mix={confirmTouchesEntry}>{`${entry} ·`}</span>, ' ']
+          ) : (
+            <span mix={confirmTouchesEntry}>{entry}</span>
+          ),
+        )}
+      </strong>
+    </div>
+  )
+}
+
 function renderConfirmModal(
   spec: StackSpec,
   pending: PendingConfirmation | undefined,
@@ -468,20 +507,8 @@ function renderConfirmModal(
         {renderContextMetaItem('User', userId.trim())}
         {renderContextMetaItem('Role', role?.trim() || loadedRoles)}
       </div>
-      {touches.length > 0 ? (
-        <div role="group" aria-label="JD Edwards objects" mix={confirmTouchesRow}>
-          <span mix={operatingContextLabel}>JDE objects</span>
-          <strong mix={operatingContextValue}>
-            {touches.map((entry, index) =>
-              index < touches.length - 1 ? (
-                [<span mix={confirmTouchesEntry}>{`${entry} ·`}</span>, ' ']
-              ) : (
-                <span mix={confirmTouchesEntry}>{entry}</span>
-              ),
-            )}
-          </strong>
-        </div>
-      ) : null}
+      {renderConfirmDestinationMeta(spec, pending)}
+      {renderConfirmTouches(touches)}
       {renderConfirmFacts(spec, pending)}
       <p mix={confirmCopy}>{evaluateText({ $template: pending.message }, ctx)}</p>
     </ModalDialog>

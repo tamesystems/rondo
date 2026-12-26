@@ -362,6 +362,7 @@ function classifyMediaObjectReply(
       negative: flag === 'negative',
       ambiguous:
         hasIncompleteEnvelope(reply, wire) || flag === 'ambiguous' || seq.kind === 'invalid',
+      requireEndpointPositive: true,
       rejectMessage: flag === 'negative' ? bodyMessage || messages.flagRejectFallback : undefined,
       ambiguousMessage,
     },
@@ -555,6 +556,7 @@ export function classifyUbeSubmitReply(reply: unknown): UbeSubmitWriteOutcome {
       negative: status.negative,
       ambiguous: hasIncompleteEnvelope(reply, wire) || job.kind === 'invalid' || status.ambiguous,
       possibleWrite: status.positive,
+      requireEndpointPositive: true,
       rejectMessage,
       ambiguousMessage,
     },
@@ -606,6 +608,14 @@ function isEmptyOrUndefinedArray(value: unknown): boolean {
   return value === undefined || (Array.isArray(value) && value.length === 0)
 }
 
+function hasExplicitZeroRowsUpdated(node: Readonly<Record<string, unknown>>): boolean {
+  if (ownField(node, 'rowsUpdated') === 0) {
+    return true
+  }
+  const data = ownField(node, 'data')
+  return isPlainRecord(data) && ownField(data, 'rowsUpdated') === 0
+}
+
 function inspectSingleFormNode(node: Readonly<Record<string, unknown>>): {
   readonly hasError: boolean
   readonly hasWarning: boolean
@@ -620,7 +630,8 @@ function inspectSingleFormNode(node: Readonly<Record<string, unknown>>): {
     Array.isArray(errs) &&
     errs.length === 0 &&
     isEmptyOrUndefinedArray(sysErrs) &&
-    isEmptyOrUndefinedArray(warns)
+    isEmptyOrUndefinedArray(warns) &&
+    !hasExplicitZeroRowsUpdated(node)
   return { hasError, hasWarning, isCleanMutationNode }
 }
 

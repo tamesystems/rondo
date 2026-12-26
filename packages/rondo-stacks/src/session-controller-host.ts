@@ -43,6 +43,7 @@ export interface ConfirmPromptRequest {
   readonly message: string
   readonly actionLabel: string
   readonly bindingKey?: string | undefined
+  readonly destination?: string | undefined
   readonly touches?: BindingTouchesSpec | undefined
   readonly facts?: readonly PendingConfirmationFact[] | undefined
   readonly run: () => Promise<boolean | void>

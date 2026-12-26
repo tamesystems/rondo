@@ -917,6 +917,15 @@ export async function readMutationCheckpointAsync(
   if (primary !== undefined) {
     return primary
   }
+  const scopedMutationRecords = await store.list<MutationCheckpointPayload, undefined>(
+    effectScopePrefix('mutation-checkpoint', scope),
+  )
+  const scopedPrimary = firstBlockingCheckpoint(
+    scopedMutationRecords.map((item) => journalRecordToMutationCheckpoint(specId, item)),
+  )
+  if (scopedPrimary !== undefined) {
+    return scopedPrimary
+  }
   const tagRecords = await store.list<MutationCheckpointPayload, undefined>(
     tagCheckpointPrefix(scope, filter),
   )

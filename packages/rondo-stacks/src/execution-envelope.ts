@@ -1,4 +1,5 @@
-import { canonicalJson, stableHash64 } from '@tamesystems/durable-effects'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { canonicalJson } from '@tamesystems/durable-effects'
 import { assertNever, type EnterpriseOne } from '@tamesystems/rondo-host'
 
 import {
@@ -193,9 +194,30 @@ function canonicalBindingContract(
   }
 }
 
-/** Computes a deterministic hash of an orchestration binding's execution contract. */
+function sha256CanonicalDigest(value: unknown): string {
+  const bytes = new TextEncoder().encode(canonicalJson(value))
+  const digest = sha256(bytes)
+  let hex = ''
+  for (const byte of digest) {
+    hex += byte.toString(16).padStart(2, '0')
+  }
+  return `sha256:${hex}`
+}
+
+/** Computes a deterministic SHA-256 JCS digest of an orchestration binding's execution contract. */
 export function computeBindingContractHash(binding: OrchestrationBinding): string {
-  return stableHash64(canonicalJson(canonicalBindingContract(binding)))
+  return sha256CanonicalDigest(canonicalBindingContract(binding))
+}
+
+/**
+ * Computes a Clear-Confirm SHA-256 JCS digest over a session execution envelope and bound
+ * operation payload (M3 / SOL-06) so confirmations bind deterministically to destination and inputs.
+ */
+export function computeConfirmationEnvelopeDigest(
+  envelope: SessionExecutionEnvelope,
+  payload: unknown,
+): string {
+  return sha256CanonicalDigest({ envelope, payload })
 }
 
 function canonicalOrchStepContract(
@@ -365,15 +387,13 @@ export function computeTransactionPlanHash(
     spec.derived,
     spec.tags,
   )
-  return stableHash64(
-    canonicalJson({
-      transactionId,
-      offlineQueueable: transaction.offlineQueueable === true,
-      steps: transaction.steps.map((step) => canonicalTransactionStepContract(spec, step)),
-      derivedDefs,
-      tagSpecs,
-    }),
-  )
+  return sha256CanonicalDigest({
+    transactionId,
+    offlineQueueable: transaction.offlineQueueable === true,
+    steps: transaction.steps.map((step) => canonicalTransactionStepContract(spec, step)),
+    derivedDefs,
+    tagSpecs,
+  })
 }
 
 type EnvelopeSourceOptions =

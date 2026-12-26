@@ -282,10 +282,10 @@ function createOrchestrationInvoker(bridge: ScriptHostBridge) {
     },
   )
 
-  return { invoke, getWorstStatus: () => worstStatus }
+  return { invokeHostCall: invoke, getWorstStatus: () => worstStatus }
 }
 
-function createScriptRuntime(bridge: ScriptHostBridge, invoke: ReturnType<typeof Host.fn>) {
+function createScriptRuntime(bridge: ScriptHostBridge, invokeHostCall: ReturnType<typeof Host.fn>) {
   return Runtime.make({
     limits: { timeoutMs: SCRIPT_ACTIVE_TIMEOUT_MS, maxOutputBytes: SCRIPT_MAX_OUTPUT_BYTES },
     globals: () => ({
@@ -338,15 +338,15 @@ function createScriptRuntime(bridge: ScriptHostBridge, invoke: ReturnType<typeof
         const launcher = bridge.openE1App ?? bridge.enterpriseOne.openApp
         return launcher ? launcher(request) : false
       }),
-      call: invoke,
+      call: invokeHostCall,
     }),
   })
 }
 
 /** Runs a confined Psychoscript action against the Stack's declared host capabilities. */
 export async function runStackScript(bridge: ScriptHostBridge): Promise<ScriptExecutionResult> {
-  const { invoke, getWorstStatus } = createOrchestrationInvoker(bridge)
-  const runtime = createScriptRuntime(bridge, invoke)
+  const { invokeHostCall, getWorstStatus } = createOrchestrationInvoker(bridge)
+  const runtime = createScriptRuntime(bridge, invokeHostCall)
   const result = await runtime.execute(bridge.script.code)
   if (!result.ok) {
     return {

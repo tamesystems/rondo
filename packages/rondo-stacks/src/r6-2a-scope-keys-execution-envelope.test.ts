@@ -294,7 +294,7 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys & Bound Execution Envelop
       orchestration: 'ORCH_POST_V1',
       mode: 'mutation',
     })
-    expect(queued.executionEnvelope?.bindingHash).toMatch(/^[0-9a-f]{16}$/)
+    expect(queued.executionEnvelope?.bindingHash).toMatch(/^sha256:[0-9a-f]{64}$/)
 
     // 1. Cross-user sync (USER_B in JDV920, branch 00030): visible, but REFUSED (not-sent, 0 calls).
     const sessionB = new StackSession(() => {}, env)
@@ -396,7 +396,7 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys & Bound Execution Envelop
       specVersion: '1',
       transactionId: 'twoStep',
     })
-    expect(queuedRun?.executionEnvelope?.planHash).toMatch(/^[0-9a-f]{16}$/)
+    expect(queuedRun?.executionEnvelope?.planHash).toMatch(/^sha256:[0-9a-f]{64}$/)
 
     // 1. Cross-user sync (USER_B) -> REFUSED (not-sent, 0 calls), paused_failed.
     const sessionB = new StackSession(() => {}, env)

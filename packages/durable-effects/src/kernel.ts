@@ -331,6 +331,31 @@ function formatErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+async function claimCheckpointWithTerminalSupersede<Payload>(
+  store: JournalStore,
+  params: ClaimRequest<Payload>,
+  terminal: RunDurableEffectOptions['terminal'],
+): Promise<JournalRecord<Payload, unknown>> {
+  try {
+    return await claimCheckpoint<Payload>(store, params)
+  } catch (caught: unknown) {
+    if (
+      params.expectedRevision === undefined &&
+      terminal === 'release' &&
+      isAttemptConflictError(caught) &&
+      (caught.existingStatus === 'confirmed' || caught.existingStatus === 'rejected') &&
+      caught.existingAttemptId !== params.attemptId &&
+      caught.actualRevision !== undefined
+    ) {
+      return await claimCheckpoint<Payload>(store, {
+        ...params,
+        expectedRevision: caught.actualRevision,
+      })
+    }
+    throw caught
+  }
+}
+
 async function claimCheckpoint<Payload>(
   store: JournalStore,
   params: ClaimRequest<Payload>,
@@ -411,6 +436,17 @@ function readDispatchResult<Output>(result: DispatchResult<Output>): DispatchRes
   }
 }
 
+function monotonicRecordNow(
+  rawNowMs: number,
+  record: Pick<JournalRecord, 'createdAtMs' | 'updatedAtMs'>,
+): number {
+  const baseline = Math.max(record.createdAtMs, record.updatedAtMs)
+  if (!Number.isFinite(rawNowMs)) {
+    return baseline
+  }
+  return Math.max(rawNowMs, baseline)
+}
+
 async function finalizeEffectResult<Payload, Output>(
   store: JournalStore,
   claimed: JournalRecord<Payload, unknown>,
@@ -418,13 +454,14 @@ async function finalizeEffectResult<Payload, Output>(
   clock: () => number,
   createId: () => string,
 ): Promise<DurableEffectResult<Payload, Output>> {
+  const settledAtMs = monotonicRecordNow(clock(), claimed)
   if (result.outcome === 'confirmed') {
     const settlement = await settleOrKeepUncertain<Payload, Output>(store, claimed, {
       status: 'confirmed',
       nextRevision: createId(),
       output: result.output,
       message: result.message,
-      nowMs: clock(),
+      nowMs: settledAtMs,
     })
     if (resolveSettlementOutcome('confirmed', settlement.settled !== null) !== 'confirmed') {
       return {
@@ -448,7 +485,7 @@ async function finalizeEffectResult<Payload, Output>(
       status: 'rejected',
       nextRevision: createId(),
       message: result.message,
-      nowMs: clock(),
+      nowMs: settledAtMs,
     })
     if (resolveSettlementOutcome('rejected', settlement.settled !== null) !== 'rejected') {
       return {
@@ -471,7 +508,7 @@ async function finalizeEffectResult<Payload, Output>(
     status: 'uncertain',
     nextRevision: createId(),
     message: result.message,
-    nowMs: clock(),
+    nowMs: settledAtMs,
   })
   return {
     outcome: 'uncertain',
@@ -519,18 +556,22 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
         options.payload === undefined
           ? (undefined as Payload)
           : (parseWireJsonValue(options.payload) as Payload)
-      const claimed = await claimCheckpoint<Payload>(store, {
-        scopeKey,
-        attemptId,
-        nextRevision: createId(),
-        expectedRevision: options.expectedRevision,
-        maxHandoffMs,
-        settleGraceMs,
-        payload: frozenPayload,
-        stepIndex: 0,
-        steps: [],
-        nowMs: clock(),
-      })
+      const claimed = await claimCheckpointWithTerminalSupersede<Payload>(
+        store,
+        {
+          scopeKey,
+          attemptId,
+          nextRevision: createId(),
+          expectedRevision: options.expectedRevision,
+          maxHandoffMs,
+          settleGraceMs,
+          payload: frozenPayload,
+          stepIndex: 0,
+          steps: [],
+          nowMs: clock(),
+        },
+        options.terminal,
+      )
 
       if (effectiveSignal?.aborted === true) {
         return await finalizeEffectResult(
@@ -703,6 +744,19 @@ async function applyReconcileVerdict<Payload, Evidence>(
   }
 }
 
+function resolvePendingWindowDeadline(
+  current: JournalRecord<unknown, unknown>,
+  scopeKey: string,
+): number | undefined {
+  if (current.status !== 'pending') {
+    return undefined
+  }
+  if (current.handoffDeadlineMs === undefined || current.settleGraceMs === undefined) {
+    throw new CheckpointWriteError('Pending attempt is missing its handoff window.', { scopeKey })
+  }
+  return current.handoffDeadlineMs + current.settleGraceMs
+}
+
 /**
  * Reconciles an unresolved (`'pending'` or `'uncertain'`) attempt bound strictly to its
  * `attemptId` and `expectedRevision` using a caller-supplied `Reconciler`.
@@ -726,28 +780,30 @@ export async function reconcileAttempt<Payload = unknown, Evidence = unknown>(
   const createId = options.createId ?? createDefaultId
   const current = await loadUnresolvedForReconcile<Payload>(target)
   // Absence must be observed after the window, even if a slow read-back returns later.
-  const observedAtMs = clock()
-  let retryAfterMs: number | undefined
-  if (current.status === 'pending') {
-    if (current.handoffDeadlineMs === undefined || current.settleGraceMs === undefined) {
-      throw new CheckpointWriteError('Pending attempt is missing its handoff window.', { scopeKey })
-    }
-    retryAfterMs = current.handoffDeadlineMs + current.settleGraceMs
-  }
+  const rawObservedAtMs = clock()
+  const clockRolledBack = !Number.isFinite(rawObservedAtMs) || rawObservedAtMs < current.createdAtMs
+  const observedAtMs = clockRolledBack ? current.createdAtMs : rawObservedAtMs
+  const retryAfterMs = resolvePendingWindowDeadline(current, scopeKey)
   const { verdict, evidence, message } = await reconciler(current, signal)
   const check = { verdict, evidence, message }
   await assertNotActivelyDispatching(store, scopeKey, attemptId, expectedRevision, current.revision)
   assertNotAborted(signal)
-  if (retryAfterMs !== undefined && !(observedAtMs >= retryAfterMs)) {
-    if (check.verdict === 'absent') {
-      return { verdict: 'retry-after', retryAfterMs, record: current, released: false }
-    }
-    // Keep the pending fence across inconclusive probes by other handles.
-    if (check.verdict === 'unknown') {
-      return { ...check, record: current, released: false }
-    }
+  const windowStillOpen =
+    retryAfterMs !== undefined && (clockRolledBack || observedAtMs < retryAfterMs)
+  if (windowStillOpen && check.verdict === 'absent') {
+    return { verdict: 'retry-after', retryAfterMs, record: current, released: false }
   }
-  return applyReconcileVerdict(target, current, check, clock(), createId)
+  if (windowStillOpen && check.verdict === 'unknown') {
+    // Keep the pending fence across inconclusive probes by other handles.
+    return { ...check, record: current, released: false }
+  }
+  return applyReconcileVerdict(
+    target,
+    current,
+    check,
+    monotonicRecordNow(clock(), current),
+    createId,
+  )
 }
 
 const ATTEST_VERDICTS = new Set<AttestVerdict>(['confirmed', 'absent', 'discard-quarantined'])

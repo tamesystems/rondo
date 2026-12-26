@@ -52,6 +52,7 @@ export {
 } from './approvals.ts'
 export {
   BlobCollisionError,
+  collectOrphanedBlobsAsync,
   computeBlobContentId,
   createBrowserBlobStore,
   createIndexedDbBlobStore,
@@ -61,6 +62,7 @@ export {
   type BlobOwner,
   type BlobStoreOptions,
   type BlobUploadInput,
+  type OrphanBlobGcResult,
   type StackBlobStore,
   type StoredBlobRecord,
 } from './blob-store.ts'
@@ -113,6 +115,7 @@ export {
   buildSessionExecutionEnvelope,
   buildTransactionExecutionEnvelope,
   computeBindingContractHash,
+  computeConfirmationEnvelopeDigest,
   computeTransactionPlanHash,
   DEFAULT_TARGET_IDENTITY,
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
@@ -167,9 +170,12 @@ export {
 } from './run-plan.ts'
 export {
   createRunPlanAsync,
+  discardCorruptTxRunRecordAsync,
+  inspectCorruptTxRunRecordsAsync,
   projectLiveRunAsync,
   projectScopeRunsAsync,
   recoverProjectedRunsAsync,
+  type CorruptTxRunEntry,
 } from './run-store.ts'
 export {
   ATTACHMENT_LOAD_FAILURE_HEADLINE,
@@ -292,13 +298,16 @@ export {
   type SyncMutationCheckpointInspection,
 } from './bulk-recovery.ts'
 export {
+  bulkLedgerDestinationScopeKey,
   bulkLedgerScopeKey,
   createBrowserJournalStore,
   createStackMutationJournalStore,
   createUniqueToken,
+  findBlockingScopeClaimAsync,
   journalRecordToBulkLedger,
   journalRecordToMutationCheckpoint,
   mutationCheckpointScopeKey,
+  printLabelScopeKey,
   tagWriteScopeKey,
   tagWriteScopePrefix,
   type BulkLedgerPayload,
@@ -983,6 +992,14 @@ export {
   type StackStateRef,
   type StackWalkContext,
 } from './stack-ir.ts'
+export {
+  bulkBatchManifestScopeKey,
+  clearBulkBatchManifestAsync,
+  readBulkBatchManifestAsync,
+  type BulkBatchManifestEntry,
+  type BulkBatchManifestRecord,
+  type BulkBatchRowStatus,
+} from './session-bulk.ts'
 export {
   StackSession,
   type AcknowledgeReconcileOptions,

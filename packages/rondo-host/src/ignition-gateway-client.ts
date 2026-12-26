@@ -60,6 +60,9 @@ export interface IgnitionGatewayHealth {
   readonly aisReachable: boolean
   readonly sqliteReady: boolean
   readonly authMode?: 'oidc' | 'token' | 'serviceAccount' | undefined
+  readonly environment?: string | undefined
+  readonly userId?: string | undefined
+  readonly role?: string | undefined
   readonly message?: string | undefined
 }
 
@@ -447,6 +450,15 @@ async function postGatewayFiles(
   return parsed
 }
 
+function readNonEmptyRecString(rec: Record<string, unknown>, key: string): string | undefined {
+  const val = rec[key]
+  return typeof val === 'string' && val.trim() !== '' ? val.trim() : undefined
+}
+
+function parseGatewayAuthMode(raw: unknown): 'oidc' | 'token' | 'serviceAccount' | undefined {
+  return raw === 'oidc' || raw === 'token' || raw === 'serviceAccount' ? raw : undefined
+}
+
 async function fetchGatewayHealth(cfg: GatewayPostConfig): Promise<IgnitionGatewayHealth> {
   const response = await fetchWithTimeout(
     cfg.fetchFn,
@@ -469,11 +481,33 @@ async function fetchGatewayHealth(cfg: GatewayPostConfig): Promise<IgnitionGatew
     connectionProfile: cfg.connectionProfile,
     aisReachable: rec.aisReachable === true,
     sqliteReady: rec.sqliteReady === true,
-    authMode:
-      rec.authMode === 'oidc' || rec.authMode === 'token' || rec.authMode === 'serviceAccount'
-        ? rec.authMode
-        : undefined,
+    authMode: parseGatewayAuthMode(rec.authMode),
+    environment: readNonEmptyRecString(rec, 'environment'),
+    userId: readNonEmptyRecString(rec, 'userId'),
+    role: readNonEmptyRecString(rec, 'role'),
     message: typeof rec.message === 'string' ? rec.message : undefined,
+  }
+}
+
+function buildConfirmedReauthUser(
+  currentUser: EnterpriseUser,
+  reply: unknown,
+  credentials: IgnitionReauthCredentials,
+): EnterpriseUser {
+  const rec = typeof reply === 'object' && reply !== null ? (reply as Record<string, unknown>) : {}
+  const confirmedUserId = readNonEmptyRecString(rec, 'userId')
+  if (confirmedUserId === undefined) {
+    throw new Error(
+      'Ignition Gateway re-authentication reply did not include a server-confirmed JD Edwards userId.',
+    )
+  }
+  const environment = readNonEmptyRecString(rec, 'environment') ?? credentials.environment
+  const role = readNonEmptyRecString(rec, 'role') ?? credentials.role
+  return {
+    ...currentUser,
+    userId: confirmedUserId,
+    ...(environment !== undefined ? { environment } : {}),
+    ...(role !== undefined ? { role } : {}),
   }
 }
 
@@ -571,18 +605,7 @@ export function createIgnitionGatewayClient(
         },
         'session re-authentication',
       )
-      const rec =
-        typeof reply === 'object' && reply !== null ? (reply as Record<string, unknown>) : {}
-      const nextUser: EnterpriseUser = {
-        ...currentUser,
-        userId:
-          typeof rec.userId === 'string' && rec.userId.trim() !== ''
-            ? rec.userId
-            : credentials.username,
-        environment:
-          typeof rec.environment === 'string' ? rec.environment : credentials.environment,
-        role: typeof rec.role === 'string' ? rec.role : credentials.role,
-      }
+      const nextUser = buildConfirmedReauthUser(currentUser, reply, credentials)
       currentUser = nextUser
       return nextUser
     },

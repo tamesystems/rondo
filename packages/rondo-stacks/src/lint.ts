@@ -1546,7 +1546,7 @@ function lintFormServiceBindings(spec: StackSpec, findings: LintFinding[]): void
     }
     if (fs.formServiceAction !== 'R' && !fs.submitControlId?.trim()) {
       findings.push({
-        severity: 'warning',
+        severity: 'error',
         code: 'FORM_SERVICE_MISSING_SUBMIT',
         message: `Mutating Form Service binding "${binding.label}" has no submitControlId (OK button ID).`,
         location: loc,

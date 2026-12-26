@@ -122,7 +122,23 @@ describe('Stack mutation evidence', () => {
     }
   })
 
-  const formService = { formName: 'P4113_W4113A', formServiceAction: 'U' } as const
+  it('GC-2.1: rejects mutating Form Service bindings without submitControlId in parseStackSpec and lintStackSpec', () => {
+    const withoutSubmit = {
+      ...write,
+      formService: { formName: 'P4113_W4113A', formServiceAction: 'U' as const },
+    }
+    const parsed = parseStackSpec(spec(withoutSubmit))
+    expect(parsed.ok).toBe(false)
+    if (!parsed.ok) {
+      expect(parsed.errors.some((e) => e.includes('submitControlId'))).toBe(true)
+    }
+  })
+
+  const formService = {
+    formName: 'P4113_W4113A',
+    formServiceAction: 'U',
+    submitControlId: '12',
+  } as const
   const form = (rowsUpdated: number) => ({
     fs_P4113_W4113A: { errors: [], data: { gridData: { rowset: [] }, rowsUpdated } },
   })

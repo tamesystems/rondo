@@ -312,12 +312,72 @@ const hasText = (v: unknown): boolean => typeof v === 'string' && v.trim() !== '
 const STEP_KEYS = ['jde__debugId', 'jde__debugNextStep', 'jde__debugTrace'] as const
 const STOP_FLAGS = ['jde__debugStopped', 'jde__debugStop', 'stopped'] as const
 const STOP_STATUS = ['jde__debugStatus', 'jde__status', 'status'] as const
+const DEBUG_ERROR_STATUSES: ReadonlySet<string> = new Set([
+  'ERROR',
+  'FAIL',
+  'FAILED',
+  'FAILURE',
+  'REJECTED',
+])
+const DEBUG_STOP_OK_STATUSES: ReadonlySet<string> = new Set([
+  'SUCCESS',
+  'OK',
+  'STOPPED',
+  'CANCELLED',
+  'CANCELED',
+  'TERMINATED',
+  'COMPLETED',
+  'TRUE',
+])
 
 const hasStepAck = (r: Record<string, unknown>): boolean =>
   STEP_KEYS.some((k) => hasText(r[k])) ||
   (typeof r['jde__debugId'] === 'number' && Number.isFinite(r['jde__debugId'])) ||
   Array.isArray(r['jde__debugData']) ||
   (r['jde__debugLastStepOutput'] ?? null) !== null
+
+function hasPositiveStopStatus(reply: Record<string, unknown>): boolean {
+  return STOP_STATUS.some((k) => {
+    const raw = reply[k]
+    return typeof raw === 'string' && DEBUG_STOP_OK_STATUSES.has(raw.trim().toUpperCase())
+  })
+}
+
+function findDebugDirectError(parsed: Record<string, unknown>): string | undefined {
+  for (const field of ['jde__debugError', 'error', 'errorMessage'] as const) {
+    const raw = parsed[field]
+    if (raw === undefined || raw === null || raw === false || raw === '') {
+      continue
+    }
+    const msg = isPlainRecord(raw) ? raw['message'] : raw
+    return typeof msg === 'string' && msg.trim()
+      ? msg.trim()
+      : 'Studio reported a debug error. Check JD Edwards before continuing.'
+  }
+  return parsed['success'] === false
+    ? 'Studio reported that the live debug step did not succeed. Check JD Edwards before continuing.'
+    : undefined
+}
+
+function findDebugReplyError(parsed: Record<string, unknown>): string | undefined {
+  const direct = findDebugDirectError(parsed)
+  if (direct !== undefined) {
+    return direct
+  }
+  for (const key of STOP_STATUS) {
+    const raw = parsed[key]
+    if (typeof raw === 'string' && DEBUG_ERROR_STATUSES.has(raw.trim().toUpperCase())) {
+      return `Studio reported debug status "${raw.trim()}". Check JD Edwards before continuing.`
+    }
+  }
+  for (const listKey of ['errors', 'sysErrors', 'jde__errors', 'warnings', 'jde__warnings']) {
+    const raw = parsed[listKey]
+    if (Array.isArray(raw) && raw.length > 0) {
+      return 'Studio returned debug errors or warnings. Check JD Edwards before continuing.'
+    }
+  }
+  return undefined
+}
 
 function hasActionDebugAck(reply: Record<string, unknown>, action: StudioDebugAction): boolean {
   switch (action) {
@@ -329,7 +389,7 @@ function hasActionDebugAck(reply: Record<string, unknown>, action: StudioDebugAc
       return (
         hasStepAck(reply) ||
         STOP_FLAGS.some((k) => reply[k] === true) ||
-        STOP_STATUS.some((k) => hasText(reply[k]))
+        hasPositiveStopStatus(reply)
       )
     default:
       return assertNever(action)
@@ -342,16 +402,9 @@ function parseDebugReply(parsed: unknown, action: StudioDebugAction): Record<str
       'Studio returned an unreadable debug reply. Check JD Edwards before continuing.',
     )
   }
-  for (const error of [parsed['jde__debugError'], parsed['error']]) {
-    if (error === undefined || error === null || error === false || error === '') {
-      continue
-    }
-    const message = isPlainRecord(error) ? error['message'] : error
-    throw new Error(
-      typeof message === 'string' && message.trim()
-        ? message
-        : 'Studio reported a debug error. Check JD Edwards before continuing.',
-    )
+  const errorMsg = findDebugReplyError(parsed)
+  if (errorMsg !== undefined) {
+    throw new Error(errorMsg)
   }
   if (Object.keys(parsed).length === 0 || !hasActionDebugAck(parsed, action)) {
     throw new Error(

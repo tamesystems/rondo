@@ -115,7 +115,7 @@ function preflightSpec(overrides?: Partial<StackSpec>): StackSpec {
         label: 'Form Mutation',
         mode: 'mutation',
         inputFormat: 'inputs',
-        formService: { formName: 'P4101_W4101A', formServiceAction: 'C' },
+        formService: { formName: 'P4101_W4101A', formServiceAction: 'C', submitControlId: '12' },
       },
     },
     scripts: {

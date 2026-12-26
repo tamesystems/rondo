@@ -323,6 +323,8 @@ export interface PendingConfirmation {
   readonly message: string
   readonly actionLabel: string
   readonly bindingKey?: string | undefined
+  readonly destination?: string | undefined
+  readonly envelope?: SessionExecutionEnvelope | undefined
   readonly touches?: BindingTouchesSpec | undefined
   readonly facts?: readonly PendingConfirmationFact[] | undefined
   readonly onConfirm: () => void
@@ -1056,6 +1058,7 @@ export class StackSession {
     readonly message: string
     readonly actionLabel: string
     readonly bindingKey?: string | undefined
+    readonly destination?: string | undefined
     readonly touches?: BindingTouchesSpec | undefined
     readonly facts?: readonly PendingConfirmationFact[] | undefined
     readonly run: () => Promise<boolean | void>
@@ -1068,12 +1071,15 @@ export class StackSession {
       return
     }
     const token = options.confirmToken ?? gate.createConfirmToken()
+    const envelope = this.#buildActiveEnvelope()
     this.#activeConfirmToken = token
     this.#pendingConfirm = {
       title: options.title,
       message: options.message,
       actionLabel: options.actionLabel,
       ...(options.bindingKey !== undefined ? { bindingKey: options.bindingKey } : {}),
+      ...(options.destination !== undefined ? { destination: options.destination } : {}),
+      ...(envelope !== undefined ? { envelope } : {}),
       ...(options.touches !== undefined ? { touches: options.touches } : {}),
       ...(options.facts !== undefined && options.facts.length > 0 ? { facts: options.facts } : {}),
       onConfirm: () => {
@@ -1801,7 +1807,12 @@ export class StackSession {
       docScope: docScope || undefined,
     })
     return {
-      storageKey: buildReadSnapshotStorageKey(scope, bindingKey, resolvedInputs),
+      storageKey: buildReadSnapshotStorageKey(
+        scope,
+        bindingKey,
+        resolvedInputs,
+        String(spec.version),
+      ),
       scopeKey: buildStackScopeKey(scope),
     }
   }
@@ -1830,6 +1841,7 @@ export class StackSession {
         {
           schemaVersion: 1,
           scopeKey,
+          specVersion: String(options.spec.version),
           binding: options.bindingKey,
           cachedAt: now,
           ttlSeconds: options.cacheSpec.ttlSeconds,
@@ -1870,7 +1882,10 @@ export class StackSession {
       options.resolvedInputs,
     )
     const cached = await readOfflineSnapshotAsync(storageKey, this.#env)
-    if (cached === undefined) {
+    if (
+      cached === undefined ||
+      (cached.specVersion !== undefined && cached.specVersion !== String(options.spec.version))
+    ) {
       return false
     }
     const now = this.#env.now()
@@ -5447,7 +5462,32 @@ export class StackSession {
     return true
   }
 
-  async #runUbeAction(action: Extract<StackAction, { type: 'runUbe' }>): Promise<boolean> {
+  async #runUbeAction(
+    action: Extract<StackAction, { type: 'runUbe' }>,
+    remaining: readonly StackAction[],
+    item?: Record<string, unknown>,
+  ): Promise<boolean> {
+    if (action.confirm === true) {
+      const label = action.label?.trim() || `${action.reportName} (${action.reportVersion})`
+      this.#promptConfirm({
+        title: `Submit ${label}?`,
+        message: `Submit batch report ${action.reportName} (${action.reportVersion}) in JD Edwards EnterpriseOne?`,
+        actionLabel: 'Submit report',
+        destination: `UBE ${action.reportName} (${action.reportVersion})`,
+        facts: [
+          { key: 'Report', value: action.reportName },
+          { key: 'Version', value: action.reportVersion },
+        ],
+        run: () => this.#executeUbeAction(action),
+        remaining,
+        item,
+      })
+      return false
+    }
+    return this.#executeUbeAction(action)
+  }
+
+  async #executeUbeAction(action: Extract<StackAction, { type: 'runUbe' }>): Promise<boolean> {
     const label = action.label?.trim() || `${action.reportName} (${action.reportVersion})`
     const targetKey = action.targetStateKey?.trim() || '__lastUbeReport'
     const active = this.#activeUbeRun
@@ -5899,6 +5939,7 @@ export class StackSession {
       title: `Write PLC tag "${label}"?`,
       message: `Set ${tagSpec?.defaultPath ?? action.tag} to "${valueText}"?`,
       actionLabel: 'Write Tag',
+      destination: `PLC ${tagSpec?.defaultPath ?? action.tag}`,
       confirmToken: prepared.confirmToken,
       run: () => this.#executeWriteTag(spec, action, item, prepared),
       remaining,
@@ -6312,6 +6353,43 @@ export class StackSession {
     return ok === true
   }
 
+  #runPrintLabelAction(
+    spec: StackSpec,
+    action: Extract<StackAction, { type: 'printLabel' }>,
+    remaining: readonly StackAction[],
+    item?: Record<string, unknown>,
+  ): Promise<boolean> {
+    if (action.confirm !== true) {
+      return runSessionPrintLabel(this.#host, spec, action, item)
+    }
+    const ctx = this.context(item)
+    const endpoint = action.printerEndpoint
+      ? evaluateText(action.printerEndpoint, ctx).trim()
+      : undefined
+    const copiesRaw = action.copies !== undefined ? evaluateExpr(action.copies, ctx) : 1
+    const copiesText =
+      typeof copiesRaw === 'number' || typeof copiesRaw === 'string' ? String(copiesRaw) : '1'
+    const destination =
+      action.format === 'zpl'
+        ? `Printer ${endpoint || 'default Zebra printer'}`
+        : `Report ${action.binding ?? action.label}`
+    this.#promptConfirm({
+      title: `Print "${action.label}"?`,
+      message: `Send "${action.label}" to ${destination}?`,
+      actionLabel: 'Print label',
+      destination,
+      facts: [
+        { key: 'Label', value: action.label },
+        ...(action.format === 'zpl' ? [{ key: 'Copies', value: copiesText }] : []),
+        ...(endpoint ? [{ key: 'Printer', value: endpoint }] : []),
+      ],
+      run: () => runSessionPrintLabel(this.#host, spec, action, item),
+      remaining,
+      item,
+    })
+    return Promise.resolve(false)
+  }
+
   async #runSingle(
     action: StackAction,
     remaining: readonly StackAction[],
@@ -6336,9 +6414,9 @@ export class StackSession {
       case 'runScript':
         return this.#runScriptAction(spec, action, remaining, item)
       case 'printLabel':
-        return runSessionPrintLabel(this.#host, spec, action, item)
+        return this.#runPrintLabelAction(spec, action, remaining, item)
       case 'runUbe':
-        return this.#runUbeAction(action)
+        return this.#runUbeAction(action, remaining, item)
       case 'writeTag':
         return this.#runWriteTagAction(spec, action, remaining, item)
       case 'runTransaction':
