@@ -1,5 +1,5 @@
 import { assertTestCoverage, createSut, propertyTest, testPaths } from '@xstate/test'
-import * as fc from 'fast-check'
+import * as fc from 'fast-check-v4'
 import { describe, expect, it } from 'vite-plus/test'
 import { createMachine, types } from 'xstate'
 

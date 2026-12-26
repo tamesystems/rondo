@@ -1,5 +1,5 @@
 import { getSimplePaths as getGraphSimplePaths } from '@statelyai/graph'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { createMachine } from 'xstate'
 import { getSimplePaths } from 'xstate/graph'
@@ -340,9 +340,9 @@ describe('bounded orchestration scenario analysis', () => {
     expect(analysis.executionScenariosPartial).toBe(true)
   })
 
-  it('counts match SDK enumeration on 250+ generated small trees (fast-check)', () => {
+  it('counts match SDK enumeration on 250+ generated small trees (fast-check)', async () => {
     let checked = 0
-    fc.assert(
+    await fc.assert(
       fc.property(generatedTreeArb, (doc) => {
         checked += 1
         const sdk = sdkEnumerationCounts(doc)

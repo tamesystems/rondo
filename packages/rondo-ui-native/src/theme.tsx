@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
 
-import { themes as nativeThemes, tokens as nativeTokens } from './kento-tokens.ts'
+import { resolveTokens as resolveNativeTokens, tokens as nativeTokens } from './kento-tokens.ts'
 
 export type NativeThemeMode = 'light' | 'dark' | 'high-contrast'
 export type NativeTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
@@ -74,7 +74,7 @@ export const handheldMetrics = {
 } as const
 
 function selectNativeColors(mode: NativeThemeMode) {
-  return nativeThemes[mode]
+  return resolveNativeTokens({ theme: mode })
 }
 
 export function buildNativePalette(mode: NativeThemeMode): NativePalette {

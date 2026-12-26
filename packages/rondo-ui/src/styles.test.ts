@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { darkColor, highContrastColor, lightColor, type Tone } from './styles.ts'
-import { axes, cssVar, darkTokens, resolveTokens, tokens } from './tokens.ts'
+import { axes, cssVar, darkTokens, resolveTokens, themes, tokens } from './tokens.ts'
 
 type Rgb = readonly [number, number, number]
 
@@ -287,8 +287,9 @@ describe('Kento multi-axis Redwood tokens', () => {
   it('resolves desktop and HMI density axes alongside theme contexts', () => {
     expect(tokens['density.controlHeight']).toBe('36px')
     expect(tokens['density.bodyFontSize']).toBe('14px')
-    expect(axes.density.hmi['density.controlHeight']).toBe('52px')
-    expect(axes.density.hmi['density.checkboxSize']).toBe('26px')
+    expect(axes.density).toContain('hmi')
+    expect(themes['density=hmi']['density.controlHeight']).toBe('52px')
+    expect(themes['density=hmi']['density.checkboxSize']).toBe('26px')
 
     const darkHmi = resolveTokens({ theme: 'dark', density: 'hmi' })
     expect(darkHmi['core.bg.body']).toBe('#201e1c')

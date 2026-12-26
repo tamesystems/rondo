@@ -67,7 +67,7 @@ function collectStepIds(doc: OrchestrationDocument): string[] {
 }
 
 describe('Adversarial Logic Extension Simulator — fast-check PBT', () => {
-  it('always terminates safely within bounded steps even on adversarial while loops and arithmetic', () => {
+  it('always terminates safely within bounded steps even on adversarial while loops and arithmetic', async () => {
     const numArb = fc.integer({ min: -500, max: 500 })
     const exprArb = fc.constantFrom(
       'A + B',
@@ -80,7 +80,7 @@ describe('Adversarial Logic Extension Simulator — fast-check PBT', () => {
     )
     const loopCondArb = fc.constantFrom('Counter < 1000', '1 == 1', 'A == A', 'Counter < 2')
 
-    fc.assert(
+    await fc.assert(
       fc.property(numArb, numArb, exprArb, loopCondArb, (a, b, expr, loopCond) => {
         const doc: LogicExtensionDoc = {
           kind: 'logic_extension',
@@ -127,11 +127,11 @@ describe('Adversarial Logic Extension Simulator — fast-check PBT', () => {
 })
 
 describe('Form Recorder D2 Declarative Drag — fast-check PBT', () => {
-  it('conserves exact action multiset and supports reversible reordering across all drag candidates', () => {
+  it('conserves exact action multiset and supports reversible reordering across all drag candidates', async () => {
     const actionCountArb = fc.integer({ min: 2, max: 8 })
     const seedArb = fc.integer({ min: 1, max: 100_000 })
 
-    fc.assert(
+    await fc.assert(
       fc.property(actionCountArb, seedArb, (count, seed) => {
         let session = startFormRecorderSession({
           application: 'P4113',
@@ -238,7 +238,7 @@ function assertTicketedMoveResult(options: {
 }
 
 describe('M10 E4 ticketed drag drop — fast-check PBT', () => {
-  it('refuses stale drops and commits current-ticket moves across edits, undo/redo and document switches', () => {
+  it('refuses stale drops and commits current-ticket moves across edits, undo/redo and document switches', async () => {
     const fixtureSteps = [
       { id: 'step_a', name: 'A', type: 'Notification' },
       { id: 'step_b', name: 'B', type: 'Notification' },
@@ -248,7 +248,7 @@ describe('M10 E4 ticketed drag drop — fast-check PBT', () => {
       { maxLength: 10 },
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(opsArb, (ops) => {
         let doc = openTicketedOrchestration('ORCH_Drag', fixtureSteps)
         let context = { sessionId: 1, docLoadId: 1 }

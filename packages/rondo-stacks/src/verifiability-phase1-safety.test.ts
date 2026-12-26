@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { AttemptConflictError, DurabilityPolicyError } from '@tamesystems/durable-effects'
@@ -879,7 +879,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     expect(settled.message).toBeUndefined()
   })
 
-  it('exhaustive 72-row decision table & property: buildRowIdentityKey rejects blanks, non-scalars, NaN, and unpaired surrogates while preserving injectivity', () => {
+  it('exhaustive 72-row decision table & property: buildRowIdentityKey rejects blanks, non-scalars, NaN, and unpaired surrogates while preserving injectivity', async () => {
     const idField1Samples = [
       { invalid: true, value: undefined },
       { invalid: true, value: null },
@@ -939,7 +939,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     const nonBlankWellFormed = fc
       .string({ minLength: 1, maxLength: 16 })
       .filter((s) => s.trim().length > 0 && s.isWellFormed())
-    fc.assert(
+    await fc.assert(
       fc.property(
         nonBlankWellFormed,
         nonBlankWellFormed,
@@ -961,7 +961,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     )
   })
 
-  it('exhaustive 120-row decision table & property: scope-key encoding rejects unpaired surrogates, validates branch/plant, and refuses blank/ill-formed stored keys', () => {
+  it('exhaustive 120-row decision table & property: scope-key encoding rejects unpaired surrogates, validates branch/plant, and refuses blank/ill-formed stored keys', async () => {
     const envs = [undefined, 'jdv920'] as const
     const users = [undefined, '00123', 'a|b'] as const
     const branches = [undefined, '  ', UNSPECIFIED_BRANCH_PLANT, '00030', '30'] as const
@@ -1059,7 +1059,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     const tokenArb = fc
       .string({ minLength: 1, maxLength: 12 })
       .filter((s) => s.trim().length > 0 && s.isWellFormed())
-    fc.assert(
+    await fc.assert(
       fc.property(tokenArb, tokenArb, tokenArb, tokenArb, (u1, b1, u2, b2) => {
         const k1 = buildStackScopeKey(
           resolveStackScope({ environment: 'JDV', userId: u1, branchPlant: b1, stackId: 's' }),

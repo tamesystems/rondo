@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -560,7 +560,7 @@ describe('M10 E3 Logic Extension moves are verbatim', () => {
     expect(wire['statements']).toEqual([ifStatement(3, [assignment(1)], [])])
   })
 
-  it('preserves the multiset of statements field-for-field across any sequence of legal moves', () => {
+  it('preserves the multiset of statements field-for-field across any sequence of legal moves', async () => {
     const baseMeta = lexMeta([
       assignment(1),
       ifStatement(3, [assignment(11), table(12)], [table(13)]),
@@ -570,7 +570,7 @@ describe('M10 E3 Logic Extension moves are verbatim', () => {
     const baseDefinition = JSON.parse(String(baseMeta['lexDefinition'])) as Row
     const baseMultiset = statementMultiset(baseDefinition)
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(fc.tuple(fc.nat(1000), fc.nat(1000)), { minLength: 1, maxLength: 10 }),
         (operations) => {

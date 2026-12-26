@@ -121,8 +121,8 @@ describe('Wave 0 structural safety invariants', () => {
     expect(items?.properties?.type).toBeUndefined()
   })
 
-  it('property: any arbitrary JSON that passes parseStackSpec never throws in lintStackSpec or walkStackSpec', () => {
-    fc.assert(
+  it('property: any arbitrary JSON that passes parseStackSpec never throws in lintStackSpec or walkStackSpec', async () => {
+    await fc.assert(
       fc.property(fc.jsonValue(), (raw) => {
         const parsed = parseStackSpec(raw)
         if (parsed.ok) {

@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm'
 import { z } from 'zod'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { isJdeConfigurationError, isJdeError, JdeConfigurationError } from './errors.ts'
@@ -498,7 +498,7 @@ describe('decodeOperationResponse mutation asymmetry', () => {
     )
   })
 
-  it('property: response-side schema failure on a mutation ALWAYS settles uncertain', () => {
+  it('property: response-side schema failure on a mutation ALWAYS settles uncertain', async () => {
     const failingSchema = syncSchema<unknown, never>(() => ({
       ok: false,
       message: 'Always fails response decode',
@@ -510,7 +510,7 @@ describe('decodeOperationResponse mutation asymmetry', () => {
       effect: 'mutation',
     })
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.dictionary(
           fc

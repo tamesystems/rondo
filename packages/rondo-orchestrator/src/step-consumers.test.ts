@@ -301,7 +301,7 @@ describe('R12 slice 6a: step consumers address rows by key', () => {
     })
   })
 
-  it('property: generated documents with non-record rows edit only the key row', () => {
+  it('property: generated documents with non-record rows edit only the key row', async () => {
     const rowArb = fc.record({
       id: fc.string({ minLength: 1, maxLength: 4 }),
       name: fc.string({ minLength: 1, maxLength: 4 }),
@@ -320,7 +320,7 @@ describe('R12 slice 6a: step consumers address rows by key', () => {
       ),
       { maxLength: 6 },
     )
-    fc.assert(
+    await fc.assert(
       fc.property(listArb, listArb, fc.integer({ min: 0, max: 1000 }), (first, second, seed) => {
         const entries = first.map((entry, index) =>
           entry.kind === 'row' ? { ...entry.value, tag: `r_${index}` } : entry.value,

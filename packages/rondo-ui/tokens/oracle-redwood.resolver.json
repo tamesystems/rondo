@@ -7,7 +7,7 @@
       "description": "Foundational Redwood color palettes, spacing, border radii, shadows, animation curves, z-index layers, typography scales, and DVT colors.",
       "sources": [
         {
-          "$ref": "packages/rondo-ui/tokens/primitives.tokens.json"
+          "$ref": "./primitives.tokens.json"
         }
       ]
     }
@@ -19,20 +19,20 @@
       "contexts": {
         "light": [
           {
-            "$ref": "packages/rondo-ui/tokens/light.tokens.json"
+            "$ref": "./light.tokens.json"
           }
         ],
         "dark": [
           {
-            "$ref": "packages/rondo-ui/tokens/dark.tokens.json"
+            "$ref": "./dark.tokens.json"
           }
         ],
         "high-contrast": [
           {
-            "$ref": "packages/rondo-ui/tokens/light.tokens.json"
+            "$ref": "./light.tokens.json"
           },
           {
-            "$ref": "packages/rondo-ui/tokens/high-contrast.tokens.json"
+            "$ref": "./high-contrast.tokens.json"
           }
         ]
       }
@@ -43,12 +43,12 @@
       "contexts": {
         "desktop": [
           {
-            "$ref": "packages/rondo-ui/tokens/density.desktop.tokens.json"
+            "$ref": "./density.desktop.tokens.json"
           }
         ],
         "hmi": [
           {
-            "$ref": "packages/rondo-ui/tokens/density.hmi.tokens.json"
+            "$ref": "./density.hmi.tokens.json"
           }
         ]
       }

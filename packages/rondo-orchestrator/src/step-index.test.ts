@@ -1373,7 +1373,7 @@ function runScheduledControls(index: number, runControl: (control: ControlOp) =>
 }
 
 describe('step-index kernel properties: tagged-row trees across edit histories', () => {
-  it('keeps keys unique, stable and non-reused across insert/delete/move/transfer/leaf/replace/undo/redo/divergence/save over >=51 edits', () => {
+  it('keeps keys unique, stable and non-reused across insert/delete/move/transfer/leaf/replace/undo/redo/divergence/save over >=51 edits', async () => {
     const editArb = fc.record<EditOp>({
       kind: fc.constantFrom(...EDIT_KINDS),
       seed: fc.integer({ min: 0, max: 1_000_000 }),
@@ -1383,7 +1383,7 @@ describe('step-index kernel properties: tagged-row trees across edit histories',
       seed: fc.integer({ min: 0, max: 1_000_000 }),
     })
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 1_000_000 }),
         fc.integer({ min: 0, max: 1_000_000 }),

@@ -1,5 +1,5 @@
 import { runDurableEffect } from '@tamesystems/durable-effects'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
@@ -201,7 +201,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     expect(concurrentRead.map((r) => r.runId).sort()).toEqual(['c1', 'c2', 'c3'])
   })
 
-  it('encodes, parses, and exact-matches versioned v2 effectScopeKey tuples across all kinds with zero prefix collisions', () => {
+  it('encodes, parses, and exact-matches versioned v2 effectScopeKey tuples across all kinds with zero prefix collisions', async () => {
     expect(EFFECT_SCOPE_KEY_VERSION).toBe('v2')
     expect(EFFECT_SCOPE_KEY_PREFIX).toBe('v2|')
 
@@ -290,7 +290,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     const nonBlank = fc
       .string({ minLength: 1, maxLength: 20 })
       .filter((s) => s.trim() !== '' && s.isWellFormed())
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom<EffectScopeKind>(...allKinds),
         nonBlank,

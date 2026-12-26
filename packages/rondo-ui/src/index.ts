@@ -158,19 +158,17 @@ export {
 } from './styles.ts'
 export {
   axes,
+  compoundOverrides,
   contextAttributes,
   cssVar,
-  cssVarNames,
   cssVars,
   darkTokens,
+  getTheme,
   highContrastTokens,
   resolveTokens,
   themes,
   tokens,
-  type AxisName,
-  type ContextSelection,
-  type CssVar,
-  type CssVarName,
   type ThemeName,
+  type TokenMap,
   type TokenName,
 } from './tokens.ts'

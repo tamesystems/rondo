@@ -1,5 +1,6 @@
 import { assertTestCoverage, createSut, propertyTest, testPaths } from '@xstate/test'
 import * as fc from 'fast-check'
+import * as fc4 from 'fast-check-v4'
 import { describe, expect, it } from 'vite-plus/test'
 import { createMachine, types } from 'xstate'
 
@@ -230,11 +231,11 @@ describe('MBT (@xstate/test): OrchestrationDebugController Lifecycle', () => {
           bpOnLast: snapshot.context.bpOnLast,
         }),
       events: {
-        START: fc.constant({}),
-        TOGGLE_BP_LAST: fc.constant({}),
-        STEP_NEXT: fc.constant({}),
-        CONTINUE: fc.constant({}),
-        STOP: fc.constant({}),
+        START: fc4.constant({}),
+        TOGGLE_BP_LAST: fc4.constant({}),
+        STEP_NEXT: fc4.constant({}),
+        CONTINUE: fc4.constant({}),
+        STOP: fc4.constant({}),
       },
       sut,
       failures: true,
@@ -249,7 +250,7 @@ describe('MBT (@xstate/test): OrchestrationDebugController Lifecycle', () => {
     })
 
     const evCfg = {
-      generate: fc.constant({}),
+      generate: fc4.constant({}),
       when: ({
         snapshot,
         event,
@@ -300,7 +301,7 @@ function collectLexIds(list: readonly LogicExtensionStatement[]): string[] {
 }
 
 describe('PBT (fast-check): Logic Extension D2 Declarative Dragging Invariants', () => {
-  it('never loses, duplicates, or self-nests statements across arbitrary root, THEN/ELSE, and While trees', () => {
+  it('never loses, duplicates, or self-nests statements across arbitrary root, THEN/ELSE, and While trees', async () => {
     const itemArb = fc.record({
       kind: fc.constantFrom<'assignment' | 'table_io' | 'if_else' | 'while_loop'>(
         'assignment',
@@ -312,7 +313,7 @@ describe('PBT (fast-check): Logic Extension D2 Declarative Dragging Invariants',
       childB: fc.integer({ min: 0, max: 2 }),
     })
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(itemArb, { minLength: 2, maxLength: 5 }), (specs) => {
         let seq = 0
         const mkAssign = (): LogicExtensionStatement => {

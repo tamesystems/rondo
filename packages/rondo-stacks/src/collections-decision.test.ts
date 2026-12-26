@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { decideCollectionAction, type ResolvedCollectionInput } from './collections-decision.ts'
@@ -425,7 +425,7 @@ describe('decideCollectionAction (pure Tier-0 decision kernel)', () => {
     })
   })
 
-  it('property: collection edits never return a row containing a non-finite number', () => {
+  it('property: collection edits never return a row containing a non-finite number', async () => {
     const decimalValueArb = fc.oneof(
       fc.constant(Number.MAX_VALUE),
       fc.constant(-Number.MAX_VALUE),
@@ -442,7 +442,7 @@ describe('decideCollectionAction (pure Tier-0 decision kernel)', () => {
       ),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(decimalValueArb, decimalValueArb, (existing, incoming) => {
         const rows = [{ item: 'A', qty: existing }]
         const upserted = decideCollectionAction(rows, {
@@ -477,13 +477,13 @@ describe('decideCollectionAction (pure Tier-0 decision kernel)', () => {
     )
   })
 
-  it('preserves immutability, max caps, and strict key validity across generated collection operations', () => {
+  it('preserves immutability, max caps, and strict key validity across generated collection operations', async () => {
     const rowArb = fc.record({
       item: fc.constantFrom('', '001', '1', '002', 'A'),
       qty: fc.integer({ min: 0, max: 20 }),
     })
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(rowArb, { maxLength: 6 }),
         fc.constantFrom<'append' | 'upsert' | 'remove' | 'patch' | 'clear'>(

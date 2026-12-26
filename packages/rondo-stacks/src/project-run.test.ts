@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -1038,7 +1038,7 @@ describe('Tier-0 projectRun decision kernel', () => {
       expect(unmatchedPendingAllDone.status).toBe('paused_unconfirmed')
     })
 
-    it('AT2: fast-check property proves any blocking claim prevents completed or discarded across arbitrary plans, claims, and options', () => {
+    it('AT2: fast-check property proves any blocking claim prevents completed or discarded across arbitrary plans, claims, and options', async () => {
       const stepKindArb = fc.constantFrom(
         'freshness' as const,
         'orchestration' as const,
@@ -1170,7 +1170,7 @@ describe('Tier-0 projectRun decision kernel', () => {
         ),
       })
 
-      fc.assert(
+      await fc.assert(
         fc.property(planArb, claimsArb, optionsArb, (plan, claims, options) => {
           const projected = projectRun(plan, claims, options)
           expect(projected.status).not.toBe('completed')

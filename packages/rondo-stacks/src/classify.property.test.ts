@@ -113,8 +113,8 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
     expect(classifyJdeMutationOutcome(reply, false).status).toBe('failure')
   })
 
-  it('never throws on arbitrary JS values and always returns a valid status', () => {
-    fc.assert(
+  it('never throws on arbitrary JS values and always returns a valid status', async () => {
+    await fc.assert(
       fc.property(fc.anything(), (payload) => {
         const readRes = classifyJdeOutcome(payload)
         const mutRes = classifyJdeMutationOutcome(payload)
@@ -127,8 +127,8 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
     )
   })
 
-  it('differential parity: rondo-stacks read & mutation classifiers match @tamesystems/jde-wire 1:1', () => {
-    fc.assert(
+  it('differential parity: rondo-stacks read & mutation classifiers match @tamesystems/jde-wire 1:1', async () => {
+    await fc.assert(
       fc.property(jdeEnvelopeArb, (reply) => {
         const expectedRead = mapExpectedWireOutcome(classifyReadOutcome(reply).outcome)
         const expectedMutation = mapExpectedWireOutcome(classifyMutationOutcome(reply).outcome)
@@ -139,7 +139,7 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
     )
   })
 
-  it('never classifies non-object replies (primitives, null, undefined, arrays) as success', () => {
+  it('never classifies non-object replies (primitives, null, undefined, arrays) as success', async () => {
     const nonObject = fc.oneof(
       fc.constant(null),
       fc.constant(undefined),
@@ -148,7 +148,7 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
       fc.boolean(),
       fc.array(fc.jsonValue(), { maxLength: 4 }),
     )
-    fc.assert(
+    await fc.assert(
       fc.property(nonObject, (payload) => {
         expect(classifyJdeOutcome(payload).status).not.toBe('success')
         expect(classifyJdeMutationOutcome(payload).status).toBe('unknown')
@@ -157,8 +157,8 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
     )
   })
 
-  it('keeps numeric HTTP errors distinct from business rejections', () => {
-    fc.assert(
+  it('keeps numeric HTTP errors distinct from business rejections', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 400, max: 599 }), fc.boolean(), (status, nested) => {
         const reply = nested ? { ServiceRequest1: { fs_FORM: { status } } } : { status }
         expect(classifyJdeOutcome(reply).status).toBe('failure')
@@ -167,7 +167,7 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
     )
   })
 
-  it('classifies business failures as failure for reads and mutations', () => {
+  it('classifies business failures as failure for reads and mutations', async () => {
     const failedReply = fc.oneof(
       fc
         .tuple(errorStatus, fc.boolean())
@@ -186,7 +186,7 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
         ok: fc.boolean(),
       }),
     )
-    fc.assert(
+    await fc.assert(
       fc.property(failedReply, (reply) => {
         expect(classifyJdeOutcome(reply).status).toBe('failure')
         expect(classifyJdeMutationOutcome(reply).status).toBe('failure')
@@ -195,7 +195,7 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
     )
   })
 
-  it('always treats WARNING (even with exception or errors), non-SUCCESS jde__status, or bare message as unknown', () => {
+  it('always treats WARNING (even with exception or errors), non-SUCCESS jde__status, or bare message as unknown', async () => {
     const inconclusiveReply = fc.oneof(
       fc.record({
         status: fc.constant('WARNING'),
@@ -217,7 +217,7 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
         message: fc.string({ minLength: 1 }).filter((m) => !/token|session/i.test(m)),
       }),
     )
-    fc.assert(
+    await fc.assert(
       fc.property(inconclusiveReply, (reply) => {
         expect(classifyJdeOutcome(reply).status).toBe('unknown')
         expect(classifyJdeMutationOutcome(reply).status).toBe('unknown')
@@ -253,8 +253,8 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
     expect(classifyJdeOutcome({ status: '  WARNING  ' }).status).toBe('unknown')
   })
 
-  it('classifies clean SUCCESS replies without problem signals as success for both read and mutation', () => {
-    fc.assert(
+  it('classifies clean SUCCESS replies without problem signals as success for both read and mutation', async () => {
+    await fc.assert(
       fc.property(safeMessage, (msg) => {
         const reply = {
           jde__status: 'SUCCESS',

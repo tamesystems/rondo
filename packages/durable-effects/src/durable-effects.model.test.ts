@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { assertTestCoverage, createSut, testPaths } from '@xstate/test'
 import * as fc from 'fast-check'
+import * as fc4 from 'fast-check-v4'
 import { describe, expect, it } from 'vite-plus/test'
 import { createMachine, types } from 'xstate'
 
@@ -603,16 +604,16 @@ describe('durable-effects model-based & DST verification', () => {
       pathGenerator: 'edges',
       serializeState: (snapshot) => `${String(snapshot.value)}:${snapshot.context.recordStatus}`,
       events: {
-        RUN_CONFIRM: fc.constant({}),
-        RUN_REJECT_NOT_SENT: fc.constant({}),
-        RUN_UNCERTAIN: fc.constant({}),
-        CRASH_MID_DISPATCH: fc.constant({}),
-        STORAGE_FAIL_PRE_DISPATCH: fc.constant({}),
-        COMPETING_CLAIM: fc.constant({}),
-        STALE_SETTLE: fc.constant({}),
-        RECONCILE_CONFIRMED: fc.constant({}),
-        RECONCILE_ABSENT: fc.constant({}),
-        RECONCILE_UNKNOWN: fc.constant({}),
+        RUN_CONFIRM: fc4.constant({}),
+        RUN_REJECT_NOT_SENT: fc4.constant({}),
+        RUN_UNCERTAIN: fc4.constant({}),
+        CRASH_MID_DISPATCH: fc4.constant({}),
+        STORAGE_FAIL_PRE_DISPATCH: fc4.constant({}),
+        COMPETING_CLAIM: fc4.constant({}),
+        STALE_SETTLE: fc4.constant({}),
+        RECONCILE_CONFIRMED: fc4.constant({}),
+        RECONCILE_ABSENT: fc4.constant({}),
+        RECONCILE_UNKNOWN: fc4.constant({}),
       },
       sut: createKernelSut(makeStore),
       failures: true,
@@ -644,7 +645,7 @@ describe('durable-effects model-based & DST verification', () => {
     )
 
     await fc.assert(
-      fc.asyncProperty(actionsArb, async (actions) => {
+      fc.property(actionsArb, async (actions) => {
         const inner = createFileJournal()
         let seq = 0
         const st: DstState = {

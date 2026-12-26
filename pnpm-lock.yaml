@@ -247,8 +247,11 @@ catalogs:
       specifier: ~58.1.0
       version: 58.1.0
     fast-check:
-      specifier: 4.11.0
-      version: 4.11.0
+      specifier: 5.0.1
+      version: 5.0.1
+    fast-check-v4:
+      specifier: npm:fast-check@4.11.1
+      version: 4.11.1
     happy-dom:
       specifier: 21.0.4
       version: 21.0.4
@@ -289,6 +292,10 @@ catalogs:
 overrides:
   vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
   vitest: 5.1.2
+  '@statelyai/test>fast-check:peer': '-'
+  '@xstate/test>fast-check:peer': '-'
+
+packageExtensionsChecksum: sha256-CL1r++hblPpxXYJztM3zPSjBmTcBPmTL5mB0+2dKayE=
 
 importers:
 
@@ -313,8 +320,8 @@ importers:
         specifier: workspace:*
         version: link:packages/e2e-world
       '@tamesystems/kento':
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 0.7.2
+        version: 0.7.2
       '@tamesystems/rondo-contracts':
         specifier: workspace:*
         version: link:packages/rondo-contracts
@@ -323,10 +330,13 @@ importers:
         version: 5.1.2(@voidzero-dev/vite-plus-core@8.4.5000(@arethetypeswrong/core@0.18.5)(@types/node@26.6.12)(esbuild@0.27.7)(publint@0.3.25)(terser@5.51.4)(typescript@7.1.2)(yaml@2.9.1))(msw@3.0.10(@types/node@26.6.12)(@voidzero-dev/vite-plus-core@8.4.5000(@arethetypeswrong/core@0.18.5)(@types/node@26.6.12)(esbuild@0.27.7)(publint@0.3.25)(terser@5.51.4)(typescript@7.1.2)(yaml@2.9.1))(supports-color@8.1.1)(typescript@7.1.2))(playwright@1.66.1)(vitest@5.1.2)
       '@xstate/test':
         specifier: 'catalog:'
-        version: 2.0.0-beta.10(fast-check@4.11.0)(vitest@5.1.2)(zod@4.6.7)
+        version: 2.0.0-beta.10(vitest@5.1.2)(zod@4.6.7)
       fast-check:
         specifier: 'catalog:'
-        version: 4.11.0
+        version: 5.0.1
+      fast-check-v4:
+        specifier: 'catalog:'
+        version: fast-check@4.11.1
       happy-dom:
         specifier: 'catalog:'
         version: 21.0.4
@@ -532,10 +542,13 @@ importers:
     devDependencies:
       '@xstate/test':
         specifier: 'catalog:'
-        version: 2.0.0-beta.10(fast-check@4.11.0)(vitest@5.1.2)(zod@4.6.7)
+        version: 2.0.0-beta.10(vitest@5.1.2)(zod@4.6.7)
       fast-check:
         specifier: 'catalog:'
-        version: 4.11.0
+        version: 5.0.1
+      fast-check-v4:
+        specifier: 'catalog:'
+        version: fast-check@4.11.1
       vite-plus:
         specifier: 'catalog:'
         version: 1.12.0(@arethetypeswrong/core@0.18.5)(@types/node@26.6.12)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(esbuild@0.27.7)(happy-dom@21.0.4)(msw@3.0.10(@types/node@26.6.12)(@voidzero-dev/vite-plus-core@8.4.5000(@arethetypeswrong/core@0.18.5)(@types/node@26.6.12)(esbuild@0.27.7)(publint@0.3.25)(terser@5.51.4)(typescript@7.1.2)(yaml@2.9.1))(supports-color@8.1.1)(typescript@7.1.2))(playwright@1.66.1)(publint@0.3.25)(terser@5.51.4)(typescript@7.1.2)(yaml@2.9.1)
@@ -669,7 +682,7 @@ importers:
         version: 2.7.1(fflate@0.8.3)(xstate@6.0.0-beta.15)(zod@4.6.7)
       fast-check:
         specifier: 'catalog:'
-        version: 4.11.0
+        version: 5.0.1
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
@@ -850,10 +863,13 @@ importers:
     devDependencies:
       '@xstate/test':
         specifier: 'catalog:'
-        version: 2.0.0-beta.10(fast-check@4.11.0)(vitest@5.1.2)(zod@4.6.7)
+        version: 2.0.0-beta.10(vitest@5.1.2)(zod@4.6.7)
       fast-check:
         specifier: 'catalog:'
-        version: 4.11.0
+        version: 5.0.1
+      fast-check-v4:
+        specifier: 'catalog:'
+        version: fast-check@4.11.1
 
   packages/rondo-ui:
     dependencies:
@@ -3126,21 +3142,18 @@ packages:
     engines: {node: '>=20'}
     peerDependencies:
       effect: ^4.0.0
-      fast-check: ^4.9.0
       vitest: 5.1.2
       zod: ^3.25.0 || ^4.0.0
     peerDependenciesMeta:
       effect:
-        optional: true
-      fast-check:
         optional: true
       vitest:
         optional: true
       zod:
         optional: true
 
-  '@tamesystems/kento@0.4.0':
-    resolution: {integrity: sha512-1He9OtpOTZNQ32ry29NsI8lb8sbKC9VBKC/UPeY1PHwd2nLkzhQqYJRI7I3o4RM51/NEGpLglLC7wj/IukcDEQ==}
+  '@tamesystems/kento@0.7.2':
+    resolution: {integrity: sha512-vOAfACeJCATk1y7H2VhCUSxextMLRlbTpvhhU/eLBnzi1u2HA3fNFNNH0ly4Y0ch0ngb/x/htLdPAjAgWGF1Jg==}
     engines: {node: '>=18.0.0'}
     hasBin: true
 
@@ -3607,13 +3620,10 @@ packages:
     resolution: {integrity: sha512-Re5I/igysN8HSiZMsualt9nrdjuDbZuKlLqrA83Qhou0ku5r+Ze96bnYtEIF+xm3hD5VpOe45RZ37KEEKQAeHA==}
     peerDependencies:
       effect: ^4.0.0
-      fast-check: ^4.9.0
       vitest: 5.1.2
       zod: ^3.25.0 || ^4.0.0
     peerDependenciesMeta:
       effect:
-        optional: true
-      fast-check:
         optional: true
       vitest:
         optional: true
@@ -4291,9 +4301,13 @@ packages:
   exponential-backoff@3.1.3:
     resolution: {integrity: sha512-ZgEeZXj30q+I0EN+CbSSpIyPaJ5HVQD18Z1m+u1FXbAeT94mr1zw50q4q6jiiC447Nl/YTcIYSAftiGqetwXCA==}
 
-  fast-check@4.11.0:
-    resolution: {integrity: sha512-V4Uc238rhQOdQlc+Gz7JG6SGBtrWnWL8d/6RyiBeCMcNKMhF6DZ0KkAVHJSyNV5r4lA0PmIpZ6iRpTVoz4qjoA==}
+  fast-check@4.11.1:
+    resolution: {integrity: sha512-Kj5b8mS4aSm19XLX0jMewF+uixh57G8Uw2kE5vhjXETUuJzAQ6r3j3c3intUplKjbw4q8nq9UkBHeSHw4gw5tA==}
     engines: {node: '>=12.17.0'}
+
+  fast-check@5.0.1:
+    resolution: {integrity: sha512-QhqzI5HwDBlYie0+RelgFvb/M8vadSaq23nAGsVU8KDYrVAog+2xMJ7OOLLhQEsCR4hjQ+UMSNMXaBBnKjZ7fA==}
+    engines: {node: '>=22.12.0'}
 
   fast-deep-equal@3.1.3:
     resolution: {integrity: sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==}
@@ -7874,15 +7888,15 @@ snapshots:
       xstate: 6.0.0-beta.15
       zod: 4.6.7
 
-  '@statelyai/test@2.0.0-beta.9(fast-check@4.11.0)(vitest@5.1.2)(zod@4.6.7)':
+  '@statelyai/test@2.0.0-beta.9(vitest@5.1.2)(zod@4.6.7)':
     dependencies:
+      fast-check: 4.11.1
       xstate: 6.0.0-beta.15
     optionalDependencies:
-      fast-check: 4.11.0
       vitest: 5.1.2(@types/node@26.6.12)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.5000(@arethetypeswrong/core@0.18.5)(@types/node@26.6.12)(esbuild@0.27.7)(publint@0.3.25)(terser@5.51.4)(typescript@7.1.2)(yaml@2.9.1))(happy-dom@21.0.4)(msw@3.0.10(@types/node@26.6.12)(@voidzero-dev/vite-plus-core@8.4.5000(@arethetypeswrong/core@0.18.5)(@types/node@26.6.12)(esbuild@0.27.7)(publint@0.3.25)(terser@5.51.4)(typescript@7.1.2)(yaml@2.9.1))(supports-color@8.1.1)(typescript@7.1.2))
       zod: 4.6.7
 
-  '@tamesystems/kento@0.4.0': {}
+  '@tamesystems/kento@0.7.2': {}
 
   '@testing-library/dom@10.4.2':
     dependencies:
@@ -8235,11 +8249,11 @@ snapshots:
 
   '@xmldom/xmldom@0.9.12': {}
 
-  '@xstate/test@2.0.0-beta.10(fast-check@4.11.0)(vitest@5.1.2)(zod@4.6.7)':
+  '@xstate/test@2.0.0-beta.10(vitest@5.1.2)(zod@4.6.7)':
     dependencies:
-      '@statelyai/test': 2.0.0-beta.9(fast-check@4.11.0)(vitest@5.1.2)(zod@4.6.7)
+      '@statelyai/test': 2.0.0-beta.9(vitest@5.1.2)(zod@4.6.7)
+      fast-check: 4.11.1
     optionalDependencies:
-      fast-check: 4.11.0
       vitest: 5.1.2(@types/node@26.6.12)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.5000(@arethetypeswrong/core@0.18.5)(@types/node@26.6.12)(esbuild@0.27.7)(publint@0.3.25)(terser@5.51.4)(typescript@7.1.2)(yaml@2.9.1))(happy-dom@21.0.4)(msw@3.0.10(@types/node@26.6.12)(@voidzero-dev/vite-plus-core@8.4.5000(@arethetypeswrong/core@0.18.5)(@types/node@26.6.12)(esbuild@0.27.7)(publint@0.3.25)(terser@5.51.4)(typescript@7.1.2)(yaml@2.9.1))(supports-color@8.1.1)(typescript@7.1.2))
       zod: 4.6.7
 
@@ -8930,7 +8944,11 @@ snapshots:
 
   exponential-backoff@3.1.3: {}
 
-  fast-check@4.11.0:
+  fast-check@4.11.1:
+    dependencies:
+      pure-rand: 8.4.2
+
+  fast-check@5.0.1:
     dependencies:
       pure-rand: 8.4.2
 

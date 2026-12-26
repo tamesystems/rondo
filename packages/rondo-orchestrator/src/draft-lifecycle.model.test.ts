@@ -1,5 +1,6 @@
 import { assertTestCoverage, createSut, propertyTest, testPaths } from '@xstate/test'
 import * as fc from 'fast-check'
+import * as fc4 from 'fast-check-v4'
 import { describe, expect, it } from 'vite-plus/test'
 import { createMachine, types } from 'xstate'
 
@@ -179,9 +180,9 @@ describe('MBT (@xstate/test): DraftHistory Undo/Redo & Branch Truncation', () =>
           futureCount: snapshot.context.futureCount,
         }),
       events: {
-        PUSH: fc.constant({}),
-        UNDO: fc.constant({}),
-        REDO: fc.constant({}),
+        PUSH: fc4.constant({}),
+        UNDO: fc4.constant({}),
+        REDO: fc4.constant({}),
       },
       sut,
       failures: true,
@@ -196,7 +197,7 @@ describe('MBT (@xstate/test): DraftHistory Undo/Redo & Branch Truncation', () =>
     })
 
     const evCfg = {
-      generate: fc.constant({}),
+      generate: fc4.constant({}),
       when: ({
         snapshot,
         event,
@@ -260,7 +261,7 @@ describe('PBT (fast-check): Env-Compare Hazards, PR Gate Safety & Wire Auto-Matc
     const targetEnvArb = fc.constantFrom('JPY920', 'JPD920')
 
     await fc.assert(
-      fc.asyncProperty(dvHostArb, targetEnvArb, async (dvHost, targetEnv) => {
+      fc.property(dvHostArb, targetEnvArb, async (dvHost, targetEnv) => {
         const udo: StudioSingleUdoResponse = {
           omwObjectName: 'CONN_PBT_01',
           name: 'CONN_External',
@@ -287,14 +288,14 @@ describe('PBT (fast-check): Env-Compare Hazards, PR Gate Safety & Wire Auto-Matc
     )
   })
 
-  it('PR Quality Gate always rejects Groovy scripts containing JVM exit or shell execution hazards', () => {
+  it('PR Quality Gate always rejects Groovy scripts containing JVM exit or shell execution hazards', async () => {
     const hazardArb = fc.constantFrom(
       'System.exit(1)',
       'Runtime.getRuntime().exec("rm -rf /")',
       'new ProcessBuilder("sh").start()',
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(hazardArb, fc.stringMatching(/^[A-Za-z0-9_]{3,10}$/), (hazard, suffix) => {
         const report = verifyOrchestratorWorkspace({
           records: [

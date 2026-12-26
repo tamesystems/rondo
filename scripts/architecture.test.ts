@@ -15,7 +15,7 @@ import {
   typeScale,
   zIndex,
 } from '../packages/rondo-ui/src/index.ts'
-import { themes as nativeThemes } from '../packages/rondo-ui-native/src/kento-tokens.ts'
+import { resolveTokens as resolveNativeTokens } from '../packages/rondo-ui-native/src/kento-tokens.ts'
 import { buildNativePalette } from '../packages/rondo-ui-native/src/theme.tsx'
 import {
   computeRatePct,
@@ -703,9 +703,9 @@ function checkKentoTokenProvenance(): string[] {
   ])
   const kentoNativeValues = new Set<string>(
     [
-      ...(Object.values(nativeThemes.light) as unknown[]),
-      ...(Object.values(nativeThemes.dark) as unknown[]),
-      ...(Object.values(nativeThemes['high-contrast']) as unknown[]),
+      ...(Object.values(resolveNativeTokens({ theme: 'light' })) as unknown[]),
+      ...(Object.values(resolveNativeTokens({ theme: 'dark' })) as unknown[]),
+      ...(Object.values(resolveNativeTokens({ theme: 'high-contrast' })) as unknown[]),
     ].filter((value): value is string => typeof value === 'string'),
   )
   const failures: string[] = []

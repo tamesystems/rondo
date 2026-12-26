@@ -38,10 +38,10 @@ const METRICS: CardMetrics = {
 
 const ZOOMS = [0.85, 1, 1.15] as const
 
-function safelyRun(body: () => void): () => void {
-  return () => {
+function safelyRun(body: () => void | Promise<void>): () => Promise<void> {
+  return async () => {
     try {
-      body()
+      await body()
     } catch (error) {
       if (error instanceof Error && error.name === 'AssertionError') {
         throw error
@@ -903,7 +903,7 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
 
   it(
     'layout property: generated trees and canvas fixtures keep cards apart in lanes with landings and invertible transforms',
-    safelyRun(() => {
+    safelyRun(async () => {
       const checkTree = (tree: FlowTree, width: number, stepKey: StepKey): void => {
         const arrangement = arrangementForWidth(width)
         const cardWidth = cardWidthFor(tree, width, arrangement)
@@ -935,7 +935,7 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
           }
         }
       }
-      fc.assert(
+      await fc.assert(
         fc.property(
           fc.integer({ min: 0, max: 50_000 }),
           fc.integer({ min: 0, max: 50_000 }),
@@ -988,9 +988,9 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
 
   it(
     'landing property: one-pass landings equal full layouts for 2,000 generated drags at 85%, 100% and 115% zoom',
-    safelyRun(() => {
+    safelyRun(async () => {
       let drags = 0
-      fc.assert(
+      await fc.assert(
         fc.property(
           fc.integer({ min: 0, max: 100_000 }),
           fc.integer({ min: 0, max: 100_000 }),
@@ -1074,8 +1074,8 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
 
   it(
     'landing separation property: declared candidate landings are more than 12 px apart for generated trees and every fixture',
-    safelyRun(() => {
-      fc.assert(
+    safelyRun(async () => {
+      await fc.assert(
         fc.property(rowSpecsArb(2), fc.integer({ min: 360, max: 1400 }), (spec, width) => {
           const tree = treeFromRowSpecs(spec)
           const keys = flowTreeStepKeys(tree)

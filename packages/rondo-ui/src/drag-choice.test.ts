@@ -123,13 +123,13 @@ describe('drag-choice geometry and scoring', () => {
     expect(chooseClosest(landings, { x: 95, y: 61 }, frame, 'moved', 6)).toBe('origin')
   })
 
-  it('fast-check: keeps the shown candidate within stickiness of the raw minimum', () => {
+  it('fast-check: keeps the shown candidate within stickiness of the raw minimum', async () => {
     const pointArb = fc.record({
       id: fc.string({ minLength: 1, maxLength: 6 }),
       x: fc.integer({ min: -500, max: 500 }),
       y: fc.integer({ min: -500, max: 500 }),
     })
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(pointArb, { minLength: 1, maxLength: 12 }),
         fc.integer({ min: -500, max: 500 }),
@@ -343,7 +343,7 @@ describe('drag-choice pure gesture transitions', () => {
     expect(gestureTransition(ended, { type: 'POINTER', inside: true })).toBe(ended)
   })
 
-  it('fast-check: any event order ends at most once and never changes its terminal outcome', () => {
+  it('fast-check: any event order ends at most once and never changes its terminal outcome', async () => {
     const eventArb: fc.Arbitrary<GestureEvent> = fc.oneof(
       fc.boolean().map((inside) => ({ type: 'BEGIN' as const, inside })),
       fc.boolean().map((ok) => ({ type: 'SAMPLED' as const, ok })),
@@ -357,7 +357,7 @@ describe('drag-choice pure gesture transitions', () => {
       fc.constant<GestureEvent>({ type: 'CANCEL' }),
       fc.constant<GestureEvent>({ type: 'TERMINATE' }),
     )
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(eventArb, { maxLength: 16 }), (events) => {
         let state = initialGestureState()
         let terminalOutcome: string | undefined

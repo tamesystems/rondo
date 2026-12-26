@@ -1,5 +1,6 @@
 import { assertTestCoverage, createSut, propertyTest, testPaths } from '@xstate/test'
 import * as fc from 'fast-check'
+import * as fc4 from 'fast-check-v4'
 import { describe, expect, it } from 'vite-plus/test'
 import { createMachine, types } from 'xstate'
 
@@ -310,15 +311,15 @@ describe('MBT (@xstate/test): Form Recorder & Parameterized Compiler', () => {
           returnCount: snapshot.context.returnCount,
         }),
       events: {
-        START: fc.constant({}),
-        EDIT_ITEM: fc.constant({}),
-        EDIT_QTY: fc.constant({}),
-        CLICK_OK: fc.constant({}),
-        TOGGLE_RETURN_ITEM: fc.constant({}),
-        TOGGLE_FIRST_PARAM: fc.constant({}),
-        REMOVE_LAST: fc.constant({}),
-        COMPILE: fc.constant({}),
-        STOP: fc.constant({}),
+        START: fc4.constant({}),
+        EDIT_ITEM: fc4.constant({}),
+        EDIT_QTY: fc4.constant({}),
+        CLICK_OK: fc4.constant({}),
+        TOGGLE_RETURN_ITEM: fc4.constant({}),
+        TOGGLE_FIRST_PARAM: fc4.constant({}),
+        REMOVE_LAST: fc4.constant({}),
+        COMPILE: fc4.constant({}),
+        STOP: fc4.constant({}),
       },
       sut,
       failures: true,
@@ -333,7 +334,7 @@ describe('MBT (@xstate/test): Form Recorder & Parameterized Compiler', () => {
     })
 
     const eventConfig = {
-      generate: fc.constant({}),
+      generate: fc4.constant({}),
       when: ({
         snapshot,
         event,
@@ -409,7 +410,7 @@ function makeDocFromSteps(steps: readonly OrchestrationStepNode[]): Orchestratio
 }
 
 describe('PBT (fast-check): World-Class Orchestrator Core Invariants', () => {
-  it('D2 Declarative Dragging candidates never lose, duplicate, or cycle steps across root & Rule branches', () => {
+  it('D2 Declarative Dragging candidates never lose, duplicate, or cycle steps across root & Rule branches', async () => {
     const stepArb = fc.record({
       kind: fc.constantFrom<OrchestrationStepType>(
         'DataRequest',
@@ -423,7 +424,7 @@ describe('PBT (fast-check): World-Class Orchestrator Core Invariants', () => {
       falseCount: fc.integer({ min: 0, max: 2 }),
     })
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(stepArb, { minLength: 2, maxLength: 5 }), (specs) => {
         let seq = 0
         const mkLeaf = (t: OrchestrationStepType): OrchestrationStepNode => {
@@ -469,11 +470,11 @@ describe('PBT (fast-check): World-Class Orchestrator Core Invariants', () => {
     )
   })
 
-  it('Wire Mapper expressions round-trip across all transform presets and never throw on preview', () => {
+  it('Wire Mapper expressions round-trip across all transform presets and never throw on preview', async () => {
     const pathArb = fc.stringMatching(/^[A-Za-z][A-Za-z0-9_.]{0,18}$/)
     const kindArb = fc.constantFrom<WireTransformKind>('raw', 'trim', 'upper', 'lower', 'date_jde')
 
-    fc.assert(
+    await fc.assert(
       fc.property(pathArb, kindArb, fc.string({ maxLength: 24 }), (path, kind, sampleVal) => {
         const formatted = formatWireExpression(path, kind)
         const parsed = parseWireExpression(formatted)
@@ -498,7 +499,7 @@ describe('PBT (fast-check): World-Class Orchestrator Core Invariants', () => {
     })
 
     const secretArb = fc.stringMatching(/^SECRET_[A-Za-z0-9]{6,14}$/)
-    fc.assert(
+    await fc.assert(
       fc.property(
         secretArb,
         fc.integer({ min: 1, max: 1500 }),
@@ -538,12 +539,12 @@ describe('PBT (fast-check): World-Class Orchestrator Core Invariants', () => {
     )
   })
 
-  it('Git-Native serialization + companion .groovy rehydration preserves edits deterministically', () => {
+  it('Git-Native serialization + companion .groovy rehydration preserves edits deterministically', async () => {
     const groovyArb = fc
       .array(fc.stringMatching(/^[A-Za-z0-9_ ()=".:;+-]{1,40}$/), { minLength: 1, maxLength: 6 })
       .map((lines) => lines.join('\n'))
 
-    fc.assert(
+    await fc.assert(
       fc.property(groovyArb, (scriptBody) => {
         const files = serializeUdoToGitFiles('custom_request', {
           omwObjectName: 'SREQ_PBT_GRV',

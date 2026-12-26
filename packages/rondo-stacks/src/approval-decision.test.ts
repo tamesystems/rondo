@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { decideApproval, resolveApprovalTier } from './approval-decision.ts'
@@ -330,13 +330,13 @@ describe('Tier-0 approval decision kernel', () => {
     expect(blockedSla.hoursRemaining).toBeUndefined()
   })
 
-  it('property: tier selection is monotone in amount within a contiguous ladder', () => {
+  it('property: tier selection is monotone in amount within a contiguous ladder', async () => {
     const tiers = ladder()
     const indexOf = (amount: number): number => {
       const tier = resolveApprovalTier(tiers, amount)
       return tiers.findIndex((candidate) => candidate.id === tier?.id)
     }
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.double({ min: 0, max: 10_000, noNaN: true, noDefaultInfinity: true }),
         fc.double({ min: 0, max: 10_000, noNaN: true, noDefaultInfinity: true }),
@@ -351,9 +351,9 @@ describe('Tier-0 approval decision kernel', () => {
     )
   })
 
-  it('property: never authorizes when the role check fails', () => {
+  it('property: never authorizes when the role check fails', async () => {
     const rolePool = ['', ' ', 'LOW', 'MID', 'low', 'mid', 'OTHER', '*ALL', '*all']
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.option(fc.constantFrom(...rolePool)),
         fc.option(fc.boolean()),
@@ -392,7 +392,7 @@ describe('Tier-0 approval decision kernel', () => {
     )
   })
 
-  it('property: total over arbitrary inputs and never throws', () => {
+  it('property: total over arbitrary inputs and never throws', async () => {
     const tierArb = fc.record({
       id: fc.string(),
       label: fc.string(),
@@ -432,7 +432,7 @@ describe('Tier-0 approval decision kernel', () => {
       fc.double({ noNaN: true, noDefaultInfinity: true }),
       fc.constant(Number.NaN),
     )
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(tierArb, { maxLength: 5 }),
         amountArb,

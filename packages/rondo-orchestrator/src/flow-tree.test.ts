@@ -427,10 +427,10 @@ function assertBranchReorderPlans(): void {
   expect(toRoot?.sameLane).toBe(false)
 }
 
-function safelyRun(body: () => void): () => void {
-  return () => {
+function safelyRun(body: () => void | Promise<void>): () => Promise<void> {
+  return async () => {
     try {
-      body()
+      await body()
     } catch (error) {
       if (error instanceof Error && error.name === 'AssertionError') {
         throw error
@@ -786,8 +786,8 @@ describe('flow-tree kernel: lanes, order and declareMoves', () => {
 
   it(
     'flow-tree property: declared moves equal the independent remove-and-insert model',
-    safelyRun(() => {
-      fc.assert(
+    safelyRun(async () => {
+      await fc.assert(
         fc.property(
           fc.integer({ min: 0, max: 5000 }),
           fc.integer({ min: 0, max: 5000 }),

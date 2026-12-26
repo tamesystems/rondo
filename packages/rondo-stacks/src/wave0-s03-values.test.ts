@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -394,8 +394,8 @@ describe('exhaustive decision tables & properties for field-rules and values', (
     expect(observations.filter((o) => o.emitted === 'block').length).toBeGreaterThan(0)
   })
 
-  it('property: numeric range warn rules pass optional blank and in-range values and warn outside bounds', () => {
-    fc.assert(
+  it('property: numeric range warn rules pass optional blank and in-range values and warn outside bounds', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: -50, max: 50 }),
         fc.integer({ min: 1, max: 50 }),
@@ -456,8 +456,8 @@ describe('exhaustive decision tables & properties for field-rules and values', (
     expect(invalidHits).toBeGreaterThan(0)
   })
 
-  it('property: aggregate skips blanks/invalids and decimal helpers remain exact with div-by-zero returning undefined', () => {
-    fc.assert(
+  it('property: aggregate skips blanks/invalids and decimal helpers remain exact with div-by-zero returning undefined', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: -20, max: 0 }),
         fc.integer({ min: 1, max: 25 }),

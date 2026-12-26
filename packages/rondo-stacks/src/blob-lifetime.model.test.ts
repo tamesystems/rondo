@@ -527,7 +527,7 @@ describe('blob lifetime model (StackSession + shared storage + mock AIS)', () =>
     const totals: Record<string, number> = {}
 
     await fc.assert(
-      fc.asyncProperty(fc.array(MODEL_ACTION_ARB, { maxLength: 20 }), async (actions) => {
+      fc.property(fc.array(MODEL_ACTION_ARB, { maxLength: 20 }), async (actions) => {
         const harness = createHarness()
         try {
           for (let index = 0; index < actions.length; index += 1) {

@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
 import {
   applyComponentPatches,
@@ -350,8 +350,8 @@ describe('original to first serialization', () => {
       assertIdentity(id, raw)
     }
   })
-  it('preserves arbitrary vendor trees, falsy values and absent containers on every sample', () => {
-    fc.assert(
+  it('preserves arbitrary vendor trees, falsy values and absent containers on every sample', async () => {
+    await fc.assert(
       fc.property(extension, fc.boolean(), (vendor, flag) => {
         for (const [id, raw] of corpus) {
           assertIdentity(id, {
@@ -369,7 +369,7 @@ describe('original to first serialization', () => {
       assertIdentity(id, {})
     }
   })
-  it('keeps incomplete records, mixed aliases and null row fields intact', () => {
+  it('keeps incomplete records, mixed aliases and null row fields intact', async () => {
     assertIdentity('form_request', {
       serviceRequestSteps: [{ appOID: 'APP_FORM' }],
       formMode: 'old',
@@ -386,7 +386,7 @@ describe('original to first serialization', () => {
       ],
     })
     assertIdentity('orchestration', { orchestrationSteps: false, steps: [{ type: 'Rule' }] })
-    fc.assert(
+    await fc.assert(
       fc.property(extension, (value) => {
         assertIdentity('logic_extension', {
           lexDefinition: JSON.stringify({
@@ -476,8 +476,8 @@ function checkLeaf(id: StudioComponentId, field: FamilyFieldSpec, token: string)
 }
 
 describe('schema leaf locality', () => {
-  it('edits each projected scalar and string-list field across all 19 schemas', () => {
-    fc.assert(
+  it('edits each projected scalar and string-list field across all 19 schemas', async () => {
+    await fc.assert(
       fc.property(fc.stringMatching(/^Edit[A-Za-z0-9]{1,9}$/), (token) => {
         for (const schema of Object.values(STUDIO_FAMILY_SCHEMAS)) {
           for (const field of schema.fields) {
@@ -490,7 +490,7 @@ describe('schema leaf locality', () => {
       { numRuns: 8 },
     )
   })
-  it('edits nested rows without disturbing siblings, aliases or vendor fields', () => {
+  it('edits nested rows without disturbing siblings, aliases or vendor fields', async () => {
     const cases: [StudioComponentId, Row, (string | number)[], string][] = [
       [
         'form_request',
@@ -563,7 +563,7 @@ describe('schema leaf locality', () => {
         'outputMappings[0].returnControlID',
       ],
     ]
-    fc.assert(
+    await fc.assert(
       fc.property(fc.stringMatching(/^V[A-Za-z0-9]{1,6}$/), (value) => {
         for (const [id, raw, path, expected] of cases) {
           const doc = viewComponentDocument(id, raw)
@@ -719,7 +719,7 @@ describe('native statement patches', () => {
       },
     ])
   })
-  it('edits native parameters, objects and mapping aliases one leaf at a time', () => {
+  it('edits native parameters, objects and mapping aliases one leaf at a time', async () => {
     const cases: [(string | number)[], (string | number)[]][] = [
       [
         ['statements', 1, 'operation'],
@@ -754,7 +754,7 @@ describe('native statement patches', () => {
         ['structure', 0, 'dict'],
       ],
     ]
-    fc.assert(
+    await fc.assert(
       fc.property(fc.stringMatching(/^X[0-9]+$/), (value) => {
         for (const [path, wire] of cases) {
           const doc = viewComponentDocument('logic_extension', { lexDefinition })
@@ -1078,7 +1078,7 @@ describe('wire patch primitives', () => {
     expect(doc).toMatchObject({ name: 'S1', cronString: 'new' })
     expect(diffComponentToPatches(doc)).toEqual([])
   })
-  it('distinguishes every falsy value and reports added and removed elements', () => {
+  it('distinguishes every falsy value and reports added and removed elements', async () => {
     const before = { a: [null, false, 0, '', {}], gone: 0 }
     const after = { a: [false, 0, '', null, {}, []], new: null }
     expect(diffWireTrees(before, after).map((d) => [d.path, d.kind])).toEqual([
@@ -1091,7 +1091,7 @@ describe('wire patch primitives', () => {
       ['new', 'added'],
     ])
     expect(diffWireTrees(after, before)[4]?.kind).toBe('removed')
-    fc.assert(
+    await fc.assert(
       fc.property(fc.jsonValue(), fc.jsonValue(), (a, b) => {
         expect(diffWireTrees(a, JSON.parse(JSON.stringify(a)))).toEqual([])
         expect(diffWireTrees(a, b).length === 0).toBe(JSON.stringify(a) === JSON.stringify(b))

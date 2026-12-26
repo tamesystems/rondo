@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { KeyedMutex } from './async-mutex.ts'
@@ -483,22 +483,22 @@ describe('durable-effects internal-utils exact boundaries', () => {
     })
   })
 
-  it('property: assertValidScopeKey accepts exact length bounds and rejects over-length or unpaired surrogates', () => {
+  it('property: assertValidScopeKey accepts exact length bounds and rejects over-length or unpaired surrogates', async () => {
     expect(() => assertValidScopeKey('')).toThrow(CheckpointWriteError)
     expect(() => assertValidScopeKey('   \t\n ')).toThrow(CheckpointWriteError)
-    fc.assert(
+    await fc.assert(
       fc.property(fc.integer({ min: 16_380, max: 16_384 }), (len) => {
         expect(() => assertValidScopeKey('a'.repeat(len))).not.toThrow()
       }),
       { numRuns: 10, seed: 2026 },
     )
-    fc.assert(
+    await fc.assert(
       fc.property(fc.integer({ min: 16_385, max: 16_420 }), (len) => {
         expect(() => assertValidScopeKey('a'.repeat(len))).toThrow(CheckpointWriteError)
       }),
       { numRuns: 20, seed: 2026 },
     )
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.string({ maxLength: 16 }),
         fc.string({ maxLength: 16 }),

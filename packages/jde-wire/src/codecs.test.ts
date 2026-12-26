@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -161,8 +161,8 @@ describe('JDE codec property tests', () => {
       )
     })
 
-  it('round-trips every 1900-2899 date through CYYDDD Julian format', () => {
-    fc.assert(
+  it('round-trips every 1900-2899 date through CYYDDD Julian format', async () => {
+    await fc.assert(
       fc.property(validCalendarDate, ({ year, month, day }) => {
         const localDate = new Date(year, month - 1, day)
         const julian = formatJdeDate(localDate, 'julian')
@@ -172,8 +172,8 @@ describe('JDE codec property tests', () => {
     )
   })
 
-  it('round-trips every date through MM/DD/YYYY and parseJdeCalendarDate', () => {
-    fc.assert(
+  it('round-trips every date through MM/DD/YYYY and parseJdeCalendarDate', async () => {
+    await fc.assert(
       fc.property(validCalendarDate, ({ year, month, day }) => {
         const localDate = new Date(year, month - 1, day)
         const formatted = formatJdeDate(localDate, 'MM/DD/YYYY')
@@ -187,9 +187,9 @@ describe('JDE codec property tests', () => {
     )
   })
 
-  it('round-trips ISO dates through formatJdeDateOrder for MDY, DMY, and YMD', () => {
+  it('round-trips ISO dates through formatJdeDateOrder for MDY, DMY, and YMD', async () => {
     const orderArb = fc.constantFrom<JdeDateOrder>('MDY', 'DMY', 'YMD')
-    fc.assert(
+    await fc.assert(
       fc.property(validCalendarDate, orderArb, ({ year, month, day }, order) => {
         const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
         const rendered = formatJdeDateOrder(iso, order)
@@ -198,9 +198,9 @@ describe('JDE codec property tests', () => {
     )
   })
 
-  it('treats leading and trailing space padding as equal in jdeEquals', () => {
+  it('treats leading and trailing space padding as equal in jdeEquals', async () => {
     const spaces = fc.string({ unit: fc.constant(' '), maxLength: 8 })
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string(), spaces, spaces, (core, leftPad, rightPad) => {
         expect(jdeEquals(`${leftPad}${core}${rightPad}`, core.trim())).toBe(true)
       }),

@@ -642,7 +642,7 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
       'owner-abort',
     )
     await fc.assert(
-      fc.asyncProperty(fc.array(actionArb, { maxLength: 8 }), async (actions) => {
+      fc.property(fc.array(actionArb, { maxLength: 8 }), async (actions) => {
         const deferred = deferredSampler()
         const host = document.createElement('div')
         const source = document.createElement('button')

@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -630,7 +630,7 @@ describe('classifyMutationOutcome', () => {
     expect(classifyMutationOutcome({ jde__simpleMessage: 'Saved' }).outcome).toBe('uncertain')
   })
 
-  it('property: {} and arbitrary objects without explicit SUCCESS or forms are never confirmed', () => {
+  it('property: {} and arbitrary objects without explicit SUCCESS or forms are never confirmed', async () => {
     const safeKey = fc
       .string({ minLength: 1, maxLength: 16 })
       .filter(
@@ -642,15 +642,15 @@ describe('classifyMutationOutcome', () => {
       fc.oneof(fc.string(), fc.integer(), fc.boolean(), fc.constant(null)),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(arbitraryPayload, (payload) => {
         expect(classifyMutationOutcome(payload).outcome).not.toBe('confirmed')
       }),
     )
   })
 
-  it('property: warning/continue-on-error replies always settle uncertain', () => {
-    fc.assert(
+  it('property: warning/continue-on-error replies always settle uncertain', async () => {
+    await fc.assert(
       fc.property(fc.string({ minLength: 1, maxLength: 40 }), (detail) => {
         const reply = {
           jde__status: 'WARNING',
@@ -930,7 +930,7 @@ describe('exhaustive decision tables & bounds for reply and reply-scan', () => {
     expect(tags.filter((t) => t === 'expired-precedence').length).toBeGreaterThan(0)
   })
 
-  it('verifies exact REPLY_DEPTH_MAX, REPLY_NODES_MAX boundaries and arbitrary scary rowset isolation', () => {
+  it('verifies exact REPLY_DEPTH_MAX, REPLY_NODES_MAX boundaries and arbitrary scary rowset isolation', async () => {
     for (let depth = REPLY_DEPTH_MAX - 2; depth <= REPLY_DEPTH_MAX + 4; depth += 1) {
       let nested: Record<string, unknown> = { status: 'SUCCESS' }
       for (let i = 0; i < depth; i += 1) {
@@ -947,7 +947,7 @@ describe('exhaustive decision tables & bounds for reply and reply-scan', () => {
       expect(classifyReply(record).status).toBe(keys >= REPLY_NODES_MAX ? 'invalid' : 'ok')
     }
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom(
           'Invalid Token',

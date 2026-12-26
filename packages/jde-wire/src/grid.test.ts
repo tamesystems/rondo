@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -641,8 +641,8 @@ describe('exhaustive grid envelope matrix & boundary properties', () => {
     expect(counts.get('root-ack-success')).toBeGreaterThan(0)
   })
 
-  it('property: extractJdeGridRows throws RangeError on summary.records mismatch or maxRows overflow', () => {
-    fc.assert(
+  it('property: extractJdeGridRows throws RangeError on summary.records mismatch or maxRows overflow', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 10 }),
         fc.integer({ min: 0, max: 10 }),
@@ -665,7 +665,7 @@ describe('exhaustive grid envelope matrix & boundary properties', () => {
       { numRuns: 60, seed: 2026 },
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 8 }),
         fc.integer({ min: 1, max: 12 }),

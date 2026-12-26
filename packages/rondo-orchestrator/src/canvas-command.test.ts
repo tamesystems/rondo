@@ -190,10 +190,10 @@ function rowOfKey(doc: OrchestrationWorkbenchDoc, key: StepKey): unknown {
   return readAtPath(currentWireSnapshot(doc), entry.path)
 }
 
-function safelyRun(body: () => void): () => void {
-  return () => {
+function safelyRun(body: () => void | Promise<void>): () => Promise<void> {
+  return async () => {
     try {
-      body()
+      await body()
     } catch (error) {
       if (error instanceof Error && error.name === 'AssertionError') {
         throw error
@@ -910,8 +910,8 @@ describe('R12 slice 5 canvas commands', () => {
 
   it(
     'property: every declared candidate commits to state() as one verbatim command and one undo stop',
-    safelyRun(() => {
-      fc.assert(
+    safelyRun(async () => {
+      await fc.assert(
         fc.property(
           fc.integer({ min: 0, max: 4000 }),
           fc.integer({ min: 0, max: 4000 }),

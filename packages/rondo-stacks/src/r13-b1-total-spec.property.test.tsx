@@ -465,18 +465,17 @@ function wrongPrimitive(current: unknown): unknown {
   return 42
 }
 
-function malformedExpression(): unknown {
-  return fc.sample(
-    fc.constantFrom(
-      { $cond: { op: 'xor', value: { $state: 'x' } }, whenTrue: 1, whenFalse: 0 },
-      { $math: { op: 'pow', left: 1, right: 2 } },
-      { $state: 42 },
-      { $count: { from: 7 } },
-      { $find: { from: 'rows', where: { op: 'nope', value: 1 } } },
-      { $bogus: true },
-    ),
-    1,
-  )[0]
+const MALFORMED_EXPRESSIONS = [
+  { $cond: { op: 'xor', value: { $state: 'x' } }, whenTrue: 1, whenFalse: 0 },
+  { $math: { op: 'pow', left: 1, right: 2 } },
+  { $state: 42 },
+  { $count: { from: 7 } },
+  { $find: { from: 'rows', where: { op: 'nope', value: 1 } } },
+  { $bogus: true },
+] as const
+
+function malformedExpression(seed: number): unknown {
+  return MALFORMED_EXPRESSIONS[seed % MALFORMED_EXPRESSIONS.length]
 }
 
 function ensureExpressionPath(raw: Record<string, unknown>): string {
@@ -513,7 +512,7 @@ function buildMutated(
   }
   if (mode === 'badExpr') {
     const target = ensureExpressionPath(spec)
-    writeAtPath(spec, target, malformedExpression())
+    writeAtPath(spec, target, malformedExpression(seed))
     return { raw: spec, expectedPath: target }
   }
   const primitive = paths.primitives[seed % Math.max(1, paths.primitives.length)]
@@ -567,7 +566,7 @@ function runAcceptedSpec(spec: StackSpec): void {
 }
 
 describe('R13 B1 schema-driven property validation', () => {
-  it('every schema-generated spec with one mutation either renders cleanly or is rejected with a path', () => {
+  it('every schema-generated spec with one mutation either renders cleanly or is rejected with a path', async () => {
     const specArb = arbFor(STACK_SPEC_SCHEMA_DOC.root, STACK_SPEC_SCHEMA_DEFS, 0)
     const property = fc.property(
       specArb,
@@ -603,12 +602,12 @@ describe('R13 B1 schema-driven property validation', () => {
         }
       },
     )
-    fc.assert(property, { numRuns: 80, seed: 20261215 })
+    await fc.assert(property, { numRuns: 80, seed: 20261215 })
   })
 
-  it('exposes schema validation directly for every generated spec without throwing', () => {
+  it('exposes schema validation directly for every generated spec without throwing', async () => {
     const specArb = arbFor(STACK_SPEC_SCHEMA_DOC.root, STACK_SPEC_SCHEMA_DEFS, 0)
-    fc.assert(
+    await fc.assert(
       fc.property(specArb, (generated) => {
         const errors: string[] = []
         expect(() =>

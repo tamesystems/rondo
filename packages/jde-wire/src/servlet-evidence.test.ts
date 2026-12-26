@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -409,8 +409,8 @@ describe('Tier-0 @tamesystems/jde-wire servlet positive-evidence rules (R6.4a)',
     }
   })
 
-  it('property: non-numeric UBE jobNumber strings never confirm', () => {
-    fc.assert(
+  it('property: non-numeric UBE jobNumber strings never confirm', async () => {
+    await fc.assert(
       fc.property(
         fc.string({ minLength: 1, maxLength: 24 }).filter((s) => !/^\s*\d{1,15}\s*$/.test(s)),
         (nonNumeric) => {

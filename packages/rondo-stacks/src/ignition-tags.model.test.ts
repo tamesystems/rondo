@@ -1,5 +1,6 @@
 import { assertTestCoverage, createSut, propertyTest, testPaths } from '@xstate/test'
 import * as fc from 'fast-check'
+import * as fc4 from 'fast-check-v4'
 import { describe, expect, it } from 'vite-plus/test'
 import { createMachine, types } from 'xstate'
 
@@ -278,12 +279,12 @@ describe('Ignition SCADA OPC-UA Tag Quality & Gateway Disconnect — XState v6 M
       serializeState: (snapshot) =>
         `${String(snapshot.value)}:${snapshot.context.tagQuality}:${snapshot.context.dispatchedCount}:${snapshot.context.blockedCount}`,
       events: {
-        SET_TAG_BAD: fc.constant({}),
-        SET_TAG_UNCERTAIN: fc.constant({}),
-        SET_TAG_GOOD: fc.constant({}),
-        DROP_GATEWAY: fc.constant({}),
-        RECONNECT_GATEWAY: fc.constant({}),
-        DISPATCH_MUTATION: fc.constant({}),
+        SET_TAG_BAD: fc4.constant({}),
+        SET_TAG_UNCERTAIN: fc4.constant({}),
+        SET_TAG_GOOD: fc4.constant({}),
+        DROP_GATEWAY: fc4.constant({}),
+        RECONNECT_GATEWAY: fc4.constant({}),
+        DISPATCH_MUTATION: fc4.constant({}),
       },
       sut,
       failures: true,
@@ -298,7 +299,7 @@ describe('Ignition SCADA OPC-UA Tag Quality & Gateway Disconnect — XState v6 M
     })
 
     const evCfg = {
-      generate: fc.constant({}),
+      generate: fc4.constant({}),
       when: ({
         snapshot,
         event,
@@ -336,7 +337,7 @@ describe('Ignition SCADA OPC-UA Tag Quality & Gateway Disconnect — XState v6 M
     })
   })
 
-  it('fast-check PBT classifies non-good OPC-UA quality codes as non-good', () => {
+  it('fast-check PBT classifies non-good OPC-UA quality codes as non-good', async () => {
     const nonGoodArb = fc.constantFrom(
       'Bad',
       'Bad_Stale',
@@ -348,7 +349,7 @@ describe('Ignition SCADA OPC-UA Tag Quality & Gateway Disconnect — XState v6 M
       'GARBAGE_CODE',
       '',
     )
-    fc.assert(
+    await fc.assert(
       fc.property(nonGoodArb, (raw) => {
         expect(normalizeTagQuality(raw)).not.toBe('good')
       }),

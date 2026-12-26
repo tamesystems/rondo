@@ -16,8 +16,8 @@ import {
   GuardedReconcileNotice,
   NativeStackRenderer,
   NativeThemeProvider,
-  nativeThemes,
   QuantityField,
+  resolveNativeTokens,
   ScanField,
   SignatureField,
   type OperatorFeedbackKind,
@@ -470,8 +470,9 @@ describe('NativeStackRenderer', () => {
 
   it('supports high-contrast native palette, visible SignatureField ink strokes, and native decisionBar parity', async () => {
     const hc = buildNativePalette('high-contrast')
-    expect(hc.bgSurface).toBe(nativeThemes['high-contrast']['core.bg.content'])
-    expect(hc.textPrimary).toBe(nativeThemes['high-contrast']['core.text.primary'])
+    const hcTokens = resolveNativeTokens({ theme: 'high-contrast' })
+    expect(hc.bgSurface).toBe(hcTokens['core.bg.content'])
+    expect(hc.textPrimary).toBe(hcTokens['core.text.primary'])
 
     const onChangeSig = vi.fn()
     const sigRoot = makeRoot()

@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -267,8 +267,8 @@ describe('19-family component codecs lossless round-trip property tests', () => 
 
   it.each(STUDIO_COMPONENTS.map((c) => [c.id, c.udoType, c.udoSubtype] as const))(
     'preserves domain fields and arbitrary vendor extensions losslessly for %s (%s/%s)',
-    (componentId) => {
-      fc.assert(
+    async (componentId) => {
+      await fc.assert(
         fc.property(safeTokenArb, safeTokenArb, vendorExtensionArb, (name, desc, vendorExt) => {
           const original = buildSampleMetaForFamily(componentId, name, desc, vendorExt)
           const parsed1 = parseComponentDocument(componentId, original, `FALLBACK_${name}`)

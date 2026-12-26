@@ -1,5 +1,6 @@
 import { assertTestCoverage, createSut, propertyTest, testPaths } from '@xstate/test'
 import * as fc from 'fast-check'
+import * as fc4 from 'fast-check-v4'
 import { describe, expect, it } from 'vite-plus/test'
 import { createMachine, types } from 'xstate'
 
@@ -181,11 +182,11 @@ describe('StudioWriteClient — XState v6 Lifecycle MBT & Environment/Path Safet
       serializeState: (snapshot) =>
         `${String(snapshot.value)}:${snapshot.context.savedCount}:${snapshot.context.conflictCount}`,
       events: {
-        RESERVE: fc.constant({}),
-        SAVE_OK: fc.constant({}),
-        SAVE_STALE: fc.constant({}),
-        UNRESERVE: fc.constant({}),
-        REQUEST_PUBLISH: fc.constant({}),
+        RESERVE: fc4.constant({}),
+        SAVE_OK: fc4.constant({}),
+        SAVE_STALE: fc4.constant({}),
+        UNRESERVE: fc4.constant({}),
+        REQUEST_PUBLISH: fc4.constant({}),
       },
       sut,
       failures: true,
@@ -200,7 +201,7 @@ describe('StudioWriteClient — XState v6 Lifecycle MBT & Environment/Path Safet
     })
 
     const evCfg = {
-      generate: fc.constant({}),
+      generate: fc4.constant({}),
       when: ({
         snapshot,
         event,
@@ -235,9 +236,9 @@ describe('StudioWriteClient — XState v6 Lifecycle MBT & Environment/Path Safet
     })
   })
 
-  it('fast-check PBT blocks non-DV environments and rejects path-traversal write routes', () => {
+  it('fast-check PBT blocks non-DV environments and rejects path-traversal write routes', async () => {
     const prodEnvArb = fc.constantFrom('JPY920', 'JPD920', 'PY920', 'PD920', 'PROD', 'CRP920')
-    fc.assert(
+    await fc.assert(
       fc.property(prodEnvArb, (env) => {
         expect(isWriteAllowedEnvironment(env)).toBe(false)
         const client = createOfflineStudioWriteClient(env)
@@ -252,7 +253,7 @@ describe('StudioWriteClient — XState v6 Lifecycle MBT & Environment/Path Safet
       '/jderest/studio/udo/save/ORCH\r\nX-Inject: 1',
       '/jderest/v2/dataservice',
     )
-    fc.assert(
+    await fc.assert(
       fc.property(badPathArb, (path) => {
         expect(isAllowedStudioWritePath(path)).toBe(false)
       }),

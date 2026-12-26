@@ -118,8 +118,8 @@ function patchArbitrary(): fc.Arbitrary<StackPatch> {
 }
 
 describe('StackSpec patch & starter property-based fuzzing', () => {
-  it('never throws on arbitrary patch sequences and every accepted result round-trips through parseStackSpec', () => {
-    fc.assert(
+  it('never throws on arbitrary patch sequences and every accepted result round-trips through parseStackSpec', async () => {
+    await fc.assert(
       fc.property(fc.array(patchArbitrary(), { minLength: 1, maxLength: 15 }), (patches) => {
         let current: StackSpec = HELD_ORDERS_STACK
         for (const patch of patches) {
@@ -138,13 +138,13 @@ describe('StackSpec patch & starter property-based fuzzing', () => {
     )
   })
 
-  it('guarantees every built-in sample and every generated starter Stack passes parseStackSpec and lintStackSpec with zero errors', () => {
+  it('guarantees every built-in sample and every generated starter Stack passes parseStackSpec and lintStackSpec with zero errors', async () => {
     for (const sample of SAMPLE_STACKS) {
       expect(parseStackSpec(sample).ok).toBe(true)
       expect(hasLintErrors(lintStackSpec(sample))).toBe(false)
     }
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         safeIdent,
         safeText,

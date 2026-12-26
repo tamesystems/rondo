@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -638,7 +638,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
     })
   })
 
-  it('satisfies uniqueness and eligibility invariants across arbitrary generated inputs', () => {
+  it('satisfies uniqueness and eligibility invariants across arbitrary generated inputs', async () => {
     const tokenArb = fc.constantFrom('', '  ', '001', '1', 'A1', 'a1', 'CASE-1', 'X9')
     const packArb = fc.record({
       barcode: tokenArb,
@@ -652,7 +652,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       eligible: fc.boolean(),
     })
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         tokenArb,
         fc.constantFrom<'first' | 'unique'>('first', 'unique'),

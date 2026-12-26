@@ -58,8 +58,8 @@ describe('Tier-0 canonical-json & frozen claim payload authority (R6.4b)', () =>
     expect(() => parseWireJsonValue(wide, { maxNodes: 1 })).toThrow(RangeError)
   })
 
-  it('produces identical canonicalJson across arbitrary key permutations (fast-check)', () => {
-    fc.assert(
+  it('produces identical canonicalJson across arbitrary key permutations (fast-check)', async () => {
+    await fc.assert(
       fc.property(
         fc.dictionary(
           fc.string({ minLength: 1, maxLength: 8 }),

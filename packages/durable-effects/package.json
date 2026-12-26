@@ -67,6 +67,7 @@
   "devDependencies": {
     "@xstate/test": "catalog:",
     "fast-check": "catalog:",
+    "fast-check-v4": "catalog:",
     "vite-plus": "catalog:",
     "xstate": "catalog:"
   },

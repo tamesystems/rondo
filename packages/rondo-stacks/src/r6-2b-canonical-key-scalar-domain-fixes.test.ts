@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -83,13 +83,13 @@ describe('R6.2b — Single canonicalKeyScalar authority & live collection/scan d
     }
   })
 
-  it('property: canonicalKeyScalar, buildRowIdentityKey, and scope-key encoding are injective across well-formed scalars and never collide ill-formed UTF-16', () => {
+  it('property: canonicalKeyScalar, buildRowIdentityKey, and scope-key encoding are injective across well-formed scalars and never collide ill-formed UTF-16', async () => {
     const wellFormedNonBlank = fc
       .string({ minLength: 1, maxLength: 16 })
       .filter((s) => s.trim().length > 0 && s.isWellFormed())
     const loneSurrogate = fc.constantFrom('\uD800', '\uD801', '\uDBFF', '\uDC00', '\uDFFF')
 
-    fc.assert(
+    await fc.assert(
       fc.property(wellFormedNonBlank, wellFormedNonBlank, (a, b) => {
         const sa = canonicalKeyScalar(a)
         const sb = canonicalKeyScalar(b)
@@ -104,7 +104,7 @@ describe('R6.2b — Single canonicalKeyScalar authority & live collection/scan d
       { numRuns: 150, seed: 6201 },
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.string({ maxLength: 6 }).filter((s) => s.isWellFormed()),
         loneSurrogate,
@@ -143,7 +143,7 @@ describe('R6.2b — Single canonicalKeyScalar authority & live collection/scan d
       { numRuns: 100, seed: 6202 },
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         wellFormedNonBlank,
         wellFormedNonBlank,
@@ -490,14 +490,14 @@ describe('R6.2b — Single canonicalKeyScalar authority & live collection/scan d
     expect(badPatch.changed).toBe(false)
   })
 
-  it('property: every successful keyed collection write preserves strict pairwise identity uniqueness', () => {
+  it('property: every successful keyed collection write preserves strict pairwise identity uniqueness', async () => {
     const keyValArb = fc.constantFrom('', '001', '1', '002', 'A', {}, Number.NaN, '\uD800')
     const rowArb = fc.record({
       item: keyValArb,
       qty: fc.constantFrom(0, 1, '5', '1,000', '', 'bad'),
     })
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(rowArb, { maxLength: 5 }),
         fc.constantFrom<'append' | 'upsert' | 'patch'>('append', 'upsert', 'patch'),

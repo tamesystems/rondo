@@ -1,5 +1,5 @@
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { type MutationCheckpoint } from './bulk-recovery.ts'
@@ -553,8 +553,8 @@ describe('exhaustive decision table & properties for compare/reconcile evidence'
     expect(counts.get('absent-baseline')).toBeGreaterThan(0)
   })
 
-  it('property: compareRows delta and decreasedBy verify fresh within tolerance and drift strictly beyond tolerance', () => {
-    fc.assert(
+  it('property: compareRows delta and decreasedBy verify fresh within tolerance and drift strictly beyond tolerance', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 10, max: 100 }),
         fc.integer({ min: 1, max: 25 }),
