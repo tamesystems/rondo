@@ -577,6 +577,209 @@ export function renderAttachmentsBlockFields(
   )
 }
 
+const DERIVED_AGG_OPTIONS = [
+  { value: 'count', label: 'Count rows ($count)' },
+  { value: 'sum', label: 'Sum column ($sum)' },
+  { value: 'template', label: 'Expression / template' },
+] as const
+
+type DerivedEditorKind = (typeof DERIVED_AGG_OPTIONS)[number]['value']
+
+function inspectDerivedExpr(expr: BindingExpr): {
+  readonly kind: DerivedEditorKind
+  readonly path: string
+  readonly field: string
+} {
+  if (expr === null || typeof expr !== 'object') {
+    return { kind: 'template', path: formatInputBinding(expr), field: '' }
+  }
+  if ('$count' in expr) {
+    const from = typeof expr.$count === 'string' ? expr.$count : expr.$count.from
+    return { kind: 'count', path: from, field: '' }
+  }
+  if ('$sum' in expr) {
+    return { kind: 'sum', path: expr.$sum.from, field: expr.$sum.field }
+  }
+  if ('$template' in expr) {
+    return { kind: 'template', path: expr.$template, field: '' }
+  }
+  return { kind: 'template', path: formatInputBinding(expr), field: '' }
+}
+
+function buildDerivedExpr(kind: DerivedEditorKind, path: string, field: string): BindingExpr {
+  const cleanPath = path.trim() || 'rows'
+  const cleanField = field.trim() || 'amount'
+  switch (kind) {
+    case 'count':
+      return { $count: cleanPath }
+    case 'sum':
+      return { $sum: { from: cleanPath, field: cleanField } }
+    case 'template':
+      return parseInputBinding(path)
+  }
+}
+
+/** Visual authoring editor for named pure derived expressions (`spec.derived`). */
+export function renderDerivedFieldsEditor(env: AdvancedEditorEnv): RemixNode {
+  const entries = Object.entries(env.spec.derived ?? {})
+  const stateKeys = collectKnownStateKeys(env.spec)
+  const addDerived = () => {
+    const existing = new Set(entries.map(([k]) => k))
+    let idx = entries.length + 1
+    while (existing.has(`derivedMetric${idx}`)) {
+      idx += 1
+    }
+    const key = `derivedMetric${idx}`
+    const defaultPath = stateKeys[0]?.key ?? 'rows'
+    env.onPatch({ op: 'setDerived', key, expr: { $count: defaultPath } })
+  }
+  return (
+    <div mix={groupBox} data-derived-editor="true">
+      <div mix={groupHeader}>
+        <span mix={areaLabel}>{`Derived calculations (${entries.length})`}</span>
+        <Button size="sm" variant="ghost" onPress={addDerived}>
+          + Add derived
+        </Button>
+      </div>
+      {entries.length === 0 ? (
+        <p mix={[muted, tinyNote]}>
+          {'Create reusable calculations (addressable via {{derived.name}} or $derived).'}
+        </p>
+      ) : (
+        entries.map(([key, expr]) => {
+          const parsed = inspectDerivedExpr(expr)
+          const needsField = parsed.kind !== 'count' && parsed.kind !== 'template'
+          return (
+            <div key={key} mix={itemCard}>
+              <div mix={itemHeader}>
+                <strong mix={itemTitle}>{key}</strong>
+                <Tooltip label={`Remove derived ${key}`} align="end">
+                  <button
+                    type="button"
+                    aria-label={`Remove derived ${key}`}
+                    mix={[
+                      miniRemoveBtn,
+                      on('click', () => env.onPatch({ op: 'removeDerived', key })),
+                    ]}
+                  >
+                    <Icon name="trash" size={13} />
+                  </button>
+                </Tooltip>
+              </div>
+              <SelectField
+                id={`insp-derived-kind-${key}`}
+                label="Calculation"
+                value={parsed.kind}
+                options={[...DERIVED_AGG_OPTIONS]}
+                onChange={(nextKind) =>
+                  env.onPatch({
+                    op: 'setDerived',
+                    key,
+                    expr: buildDerivedExpr(
+                      nextKind as DerivedEditorKind,
+                      parsed.path,
+                      parsed.field,
+                    ),
+                  })
+                }
+              />
+              <TextField
+                id={`insp-derived-path-${key}`}
+                label={parsed.kind === 'template' ? 'Expression / template' : 'State array path'}
+                value={parsed.path}
+                onChange={(nextPath) =>
+                  env.onPatch({
+                    op: 'setDerived',
+                    key,
+                    expr: buildDerivedExpr(parsed.kind, nextPath, parsed.field),
+                  })
+                }
+              />
+              {needsField ? (
+                <TextField
+                  id={`insp-derived-field-${key}`}
+                  label="Row column / field key"
+                  value={parsed.field}
+                  onChange={(nextField) =>
+                    env.onPatch({
+                      op: 'setDerived',
+                      key,
+                      expr: buildDerivedExpr(parsed.kind, parsed.path, nextField),
+                    })
+                  }
+                />
+              ) : null}
+            </div>
+          )
+        })
+      )}
+    </div>
+  )
+}
+
+/** Visual editor for inline column validation constraints on editable tables (`required`, `min`, `max`, `pattern`). */
+export function renderTableColumnValidationsEditor(options: {
+  readonly tableId: string
+  readonly columns: readonly TableColumnSpec[]
+  readonly onChangeColumns: (next: readonly TableColumnSpec[]) => void
+}): RemixNode {
+  const { tableId, columns, onChangeColumns } = options
+  const editableCols = columns.filter((col) => col.editable === true)
+  const patchCol = (colKey: string, patch: Partial<TableColumnSpec>) => {
+    onChangeColumns(columns.map((c) => (c.key === colKey ? { ...c, ...patch } : c)))
+  }
+  return (
+    <div mix={groupBox} data-table-validations-editor="true">
+      <div mix={groupHeader}>
+        <span mix={areaLabel}>{`Grid cell validation (${editableCols.length} editable)`}</span>
+      </div>
+      {editableCols.length === 0 ? (
+        <p mix={[muted, tinyNote]}>
+          Mark a column as editable to configure required, min/max bounds, or regex validation.
+        </p>
+      ) : (
+        editableCols.map((col) => (
+          <div key={col.key} mix={itemCard}>
+            <div mix={itemHeader}>
+              <strong mix={itemTitle}>{`${col.label} (${col.key})`}</strong>
+            </div>
+            <SwitchField
+              id={`insp-tval-req-${tableId}-${col.key}`}
+              label="Required cell"
+              checked={col.required === true}
+              onChange={(required) => patchCol(col.key, { required: required || undefined })}
+            />
+            <TextField
+              id={`insp-tval-min-${tableId}-${col.key}`}
+              label="Minimum value (optional)"
+              value={col.min !== undefined ? String(col.min) : ''}
+              onChange={(raw) => {
+                const n = raw.trim() === '' ? undefined : Number(raw)
+                patchCol(col.key, { min: n !== undefined && Number.isFinite(n) ? n : undefined })
+              }}
+            />
+            <TextField
+              id={`insp-tval-max-${tableId}-${col.key}`}
+              label="Maximum value (optional)"
+              value={col.max !== undefined ? String(col.max) : ''}
+              onChange={(raw) => {
+                const n = raw.trim() === '' ? undefined : Number(raw)
+                patchCol(col.key, { max: n !== undefined && Number.isFinite(n) ? n : undefined })
+              }}
+            />
+            <TextField
+              id={`insp-tval-pat-${tableId}-${col.key}`}
+              label="Regex pattern (optional)"
+              value={col.pattern ?? ''}
+              onChange={(pattern) => patchCol(col.key, { pattern: pattern.trim() || undefined })}
+            />
+          </div>
+        ))
+      )}
+    </div>
+  )
+}
+
 const groupBox = css({
   display: 'grid',
   gap: '8px',

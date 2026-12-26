@@ -99,6 +99,7 @@ import { DirectAisConnectModal, type DirectAisConnection } from './DirectAisConn
 import { DiscoverPanel } from './DiscoverPanel.tsx'
 import { JdeSetupHealthModal } from './JdeSetupHealthModal.tsx'
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
+import { loadPublishedStackForRemix } from './remix-loader.ts'
 import {
   clearDraftCatalog,
   duplicateStackSpec,
@@ -534,6 +535,9 @@ interface ActiveViewOptions {
   readonly initialDesignPanel?: StudioInitialPanel | undefined
   readonly initialDesignFocusMode?: boolean | undefined
   readonly missingStackId?: string | undefined
+  readonly remixBusy?: boolean | undefined
+  readonly remixError?: string | undefined
+  readonly onRemixFromJde?: (() => void) | undefined
   readonly onDismissMissingStack?: (() => void) | undefined
   readonly onStartCreateFromMissing?: (() => void) | undefined
   readonly onOpenImportFromMissing?: (() => void) | undefined
@@ -946,10 +950,26 @@ function renderMissingStackState(options: ActiveViewOptions): RemixNode {
       icon="alert"
       tone="warning"
       title={`App "${options.missingStackId}" was not found`}
-      message="This browser does not have a local draft with that app ID. Open your default app, import a saved .stack.json file, or create a new app."
+      message={
+        options.remixError
+          ? `${options.remixError} Open your default app, import a saved .stack.json file, or create a new app.`
+          : 'This browser does not have a local draft with that app ID. Open your default app, import a saved .stack.json file, or create a new app.'
+      }
       actions={
         <div mix={missingStackActions}>
-          <Button variant="primary" onPress={() => options.onDismissMissingStack?.()}>
+          {options.onRemixFromJde ? (
+            <Button
+              variant="primary"
+              disabled={options.remixBusy}
+              onPress={() => options.onRemixFromJde?.()}
+            >
+              {options.remixBusy ? 'Loading from JD Edwards…' : 'Load published app from JDE'}
+            </Button>
+          ) : null}
+          <Button
+            variant={options.onRemixFromJde ? 'secondary' : 'primary'}
+            onPress={() => options.onDismissMissingStack?.()}
+          >
             Open default app
           </Button>
           <Button variant="secondary" onPress={() => options.onOpenImportFromMissing?.()}>
@@ -1578,6 +1598,8 @@ interface WorkbenchState {
   catalog: StackSpec[]
   selectedId: string
   missingStackId: string | undefined
+  remixBusy: boolean
+  remixError: string | undefined
   initialSimNetwork: SimulatedNetworkMode | undefined
   initialDesignCardId: string | undefined
   initialDesignViewport: CanvasViewportMode | undefined
@@ -1797,6 +1819,8 @@ function createWorkbenchState(options: {
     catalog: resolved.catalog,
     selectedId,
     missingStackId,
+    remixBusy: false,
+    remixError: undefined,
     initialSimNetwork: readInitialSimFromUrl(),
     initialDesignCardId: readUrlParam('card'),
     initialDesignViewport: readInitialViewportFromUrl(),
@@ -2528,15 +2552,23 @@ function buildHandheldReadoutOptions(
   }
 }
 
-function buildDesignDeepLinkOptions(st: WorkbenchState, onRender: () => void) {
+function buildDesignDeepLinkOptions(
+  st: WorkbenchState,
+  onRender: () => void,
+  onRemixFromJde?: () => void,
+) {
   return {
     initialDesignCardId: st.initialDesignCardId,
     initialDesignViewport: st.initialDesignViewport,
     initialDesignPanel: st.initialDesignPanel,
     initialDesignFocusMode: st.initialDesignFocusMode,
     missingStackId: st.missingStackId,
+    remixBusy: st.remixBusy,
+    remixError: st.remixError,
+    onRemixFromJde,
     onDismissMissingStack: () => {
       st.missingStackId = undefined
+      st.remixError = undefined
       onRender()
     },
     onStartCreateFromMissing: () => {
@@ -2637,6 +2669,44 @@ const downloadGoldenFixture: ActiveViewOptions['onCaptureGoldenFixture'] = (_fix
   }
 }
 
+function startRemixPublishedStack(
+  st: WorkbenchState,
+  e1: EnterpriseOne,
+  onRender: () => void,
+): void {
+  const targetId = st.missingStackId
+  if (!targetId || st.remixBusy) {
+    return
+  }
+  st.remixBusy = true
+  st.remixError = undefined
+  onRender()
+  void loadPublishedStackForRemix({ enterpriseOne: e1, stackId: targetId })
+    .then((res) => {
+      if (res.ok) {
+        st.missingStackId = undefined
+        st.remixError = undefined
+        const exists = st.catalog.some((item) => item.meta.id === res.spec.meta.id)
+        st.catalog = exists
+          ? st.catalog.map((item) => (item.meta.id === res.spec.meta.id ? res.spec : item))
+          : [...st.catalog, res.spec]
+        st.selectedId = res.spec.meta.id
+        resetRuntimeStateForStack(st, res.spec)
+        saveDraftCatalog(st.catalog, st.selectedId)
+      } else {
+        st.remixError = res.error
+      }
+    })
+    .catch((caught: unknown) => {
+      st.remixError =
+        caught instanceof Error ? caught.message : 'Could not load published app from JD Edwards.'
+    })
+    .finally(() => {
+      st.remixBusy = false
+      onRender()
+    })
+}
+
 function buildActiveViewOptions(
   st: WorkbenchState,
   activeStack: StackSpec | undefined,
@@ -2647,6 +2717,9 @@ function buildActiveViewOptions(
 ): ActiveViewOptions {
   const { isOfflineMock } = conn
   const studio = resolveStudioClients(st, isOfflineMock, onRender)
+  const onRemixFromJde = st.missingStackId
+    ? () => startRemixPublishedStack(st, e1, onRender)
+    : undefined
   return {
     creating: st.creating,
     mode: st.activeMode,
@@ -2664,7 +2737,7 @@ function buildActiveViewOptions(
     simulator: resolveWorkbenchSimulator(st, e1),
     ...buildRunDebugOptions(st, onRender),
     pendingDesignSelection: st.pendingDesignSelection,
-    ...buildDesignDeepLinkOptions(st, onRender),
+    ...buildDesignDeepLinkOptions(st, onRender, onRemixFromJde),
     inspectMode: st.inspectMode,
     previewMode: st.previewMode,
     ignitionTagBridge: st.ignitionTagBridge,

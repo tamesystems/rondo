@@ -69,7 +69,9 @@ import {
 } from './leaf-field-descriptors.tsx'
 import {
   renderAttachmentsBlockFields,
+  renderDerivedFieldsEditor,
   renderFormValidationsEditor,
+  renderTableColumnValidationsEditor,
   renderSplitBlockFields,
   renderTableRowButtonsEditor,
   type AddBlockTarget,
@@ -435,6 +437,7 @@ export function renderStackMetaInspector(env: InspectorEnv) {
           onChange={(emailBinding) => env.onPatch({ op: 'setMeta', emailBinding })}
         />
         {renderMetaEntitlementsAndDraftEditor(env.spec, env.onPatch)}
+        {renderDerivedFieldsEditor(env)}
         {renderPhase20PrimitivesEditor(env.spec, env.onPatch)}
         <p mix={[muted, metaLine]}>
           Stack ID: <code mix={monoInline}>{meta.id}</code> · {env.spec.cards.length} card(s)
@@ -1233,6 +1236,11 @@ function renderTableBlockFields(
           onChange={(value) => update({ rowsPath: value })}
         />
         {renderLeafScalarFields(block, TABLE_ROW_EDIT_DESCRIPTORS, update)}
+        {renderTableColumnValidationsEditor({
+          tableId: block.id,
+          columns: block.columns,
+          onChangeColumns: (columns) => update({ columns }),
+        })}
         {renderTableRowButtonsEditor({
           tableId: block.id,
           columns: block.columns,

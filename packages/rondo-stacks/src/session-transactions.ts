@@ -16,6 +16,8 @@ import {
   type MutationCheckpointToken,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
+import { extractRowsForCompare } from './compare.ts'
+import { evaluateText } from './eval.ts'
 import {
   buildOfflineExecutionEnvelope,
   buildTransactionExecutionEnvelope,
@@ -59,7 +61,14 @@ import type { EffectScope } from './scope-key.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
 import type { PreparedActionEnvelope } from './session-dispatch-gate.ts'
 import { resolveInputs, summarizeInputs } from './session-helpers.ts'
-import type { BindingExpr, MutationBinding, QueryBinding, StackAction, StackSpec } from './spec.ts'
+import type {
+  BindingExpr,
+  MutationBinding,
+  QueryBinding,
+  ReconcileBindingSpec,
+  StackAction,
+  StackSpec,
+} from './spec.ts'
 import { executeJournalRun, resolveBlobStore, stageTransactionBlobs } from './transaction-runner.ts'
 
 // Internal durable multi-step transactions (Sagas) & FIFO offline outbox controller.
@@ -1621,6 +1630,119 @@ export async function retrySessionOfflineEntry(
     }
   })
   return result === true
+}
+
+export interface JournalStepReconcileResult {
+  readonly ok: boolean
+  readonly summary: string
+  readonly rows: readonly Readonly<Record<string, unknown>>[]
+}
+
+function resolveStepReconcileBinding(
+  spec: StackSpec,
+  tx: NonNullable<StackSpec['transactions']>[string],
+  stepId: string,
+): { readonly reconcile: ReconcileBindingSpec; readonly queryBinding: QueryBinding } | undefined {
+  const stepSpec = tx.steps.find((candidate) => candidate.id === stepId)
+  if (stepSpec === undefined) {
+    return undefined
+  }
+  const bindingRec =
+    stepSpec.kind === 'orchestration'
+      ? spec.orchestrations[stepSpec.binding]?.reconcileBinding
+      : undefined
+  const reconcile =
+    stepSpec.kind === 'orchestration' ? (stepSpec.reconcile ?? bindingRec) : undefined
+  if (reconcile === undefined) {
+    return undefined
+  }
+  const queryBinding = spec.orchestrations[reconcile.bindingKey]
+  return queryBinding?.mode === 'query' ? { reconcile, queryBinding } : undefined
+}
+
+async function runStepReconcileQuery(
+  host: SessionControllerHost,
+  ticket: SessionWorkTicket,
+  activeStep: JournalStepRecord,
+  resolved: { readonly reconcile: ReconcileBindingSpec; readonly queryBinding: QueryBinding },
+): Promise<JournalStepReconcileResult> {
+  const ctx = host.context()
+  const resolvedInputs = resolveInputs(resolved.reconcile.inputs ?? {}, ctx)
+  const payload = buildOrchestrationPayload(resolved.queryBinding, resolvedInputs)
+  const invoked = await invokeQuery(ticket.e1, resolved.queryBinding, resolvedInputs, {
+    preparedPayload: payload,
+  })
+  if (invoked.kind === 'thrown' || invoked.outcome.status !== 'success') {
+    const detail = invoked.kind === 'thrown' ? invoked.thrown.message : invoked.outcome.message
+    const summary = `Reconciliation check failed (${detail}). Verify directly in JD Edwards before attesting.`
+    ticket.commit(() => {
+      host.setNotice({
+        status: 'failure',
+        headline: `Reconciliation query failed for ${activeStep.label}`,
+        guidance: summary,
+      })
+      host.notify()
+    })
+    return { ok: false, summary, rows: [] }
+  }
+  const rows = extractRowsForCompare(invoked.extracted)
+  const templateSummary = resolved.reconcile.summaryTemplate
+    ? evaluateText(resolved.reconcile.summaryTemplate, ctx).trim()
+    : ''
+  const summary =
+    templateSummary !== ''
+      ? `${templateSummary} Found ${rows.length} live JDE record(s).`
+      : `Reconciliation check returned ${rows.length} live JDE record(s).`
+  ticket.commit(() => {
+    if (resolved.reconcile.targetStateKey) {
+      host.setStateRecord({ ...host.getState(), [resolved.reconcile.targetStateKey]: rows })
+    }
+    host.setNotice({
+      status: rows.length > 0 ? 'unknown' : 'success',
+      headline: `Reconciliation check: ${activeStep.label}`,
+      guidance: summary,
+    })
+    host.notify()
+  })
+  return { ok: true, summary, rows }
+}
+
+/**
+ * Executes the read-only `reconcile` / `reconcileBinding` query for a paused unconfirmed
+ * transaction step against live JD Edwards so operators can inspect evidence (e.g. F0101
+ * duplicate accounts) before attesting. Strictly read-only — never auto-replays the write.
+ */
+export async function reconcileSessionJournalStep(
+  host: SessionControllerHost,
+  runId: string,
+): Promise<JournalStepReconcileResult | undefined> {
+  const target = findResumableRun(host, runId, 'paused_unconfirmed')
+  if (target === undefined) {
+    return undefined
+  }
+  return host.runWork('reconcile', async (ticket) => {
+    const run = host.getJournalRuns().find((entry) => entry.runId === runId)
+    const tx = run !== undefined ? ticket.spec.transactions?.[run.transactionId] : undefined
+    const activeStep = run?.steps[run.currentStepIndex]
+    if (run === undefined || tx === undefined || activeStep === undefined) {
+      return undefined
+    }
+    const resolved = resolveStepReconcileBinding(ticket.spec, tx, activeStep.stepId)
+    if (resolved === undefined) {
+      const summary =
+        'No automatic reconciliation query is configured for this step. Verify directly in JD Edwards before attesting.'
+      ticket.commit(() => {
+        host.setNotice({
+          status: 'unknown',
+          headline: `Check ${activeStep.label} in JD Edwards`,
+          guidance: summary,
+        })
+        host.notify()
+      })
+      return { ok: false, summary, rows: [] }
+    }
+    return runStepReconcileQuery(host, ticket, activeStep, resolved)
+  })
 }
 
 export async function discardSessionOfflineEntry(

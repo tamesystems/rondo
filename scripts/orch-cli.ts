@@ -8,14 +8,17 @@ import {
   compareEnvironmentChain,
   compareEnvironmentClosure,
   computeSourceFingerprint,
+  diffOrchestrationToPatches,
   extractJdeFootprint,
   formatCncCompareReportMarkdown,
   formatImpactManualChecklistMarkdown,
   isWriteAllowedEnvironment,
   matchComponentByUdo,
+  parseContractTestSuite,
   parseOrchestrationMetadata,
   readStudioDependencies,
   rehydrateUdoFromGitFiles,
+  runContractTestSuiteFile,
   serializeUdoToGitFiles,
   STUDIO_COMPONENTS,
   verifyOrchestratorWorkspace,
@@ -131,8 +134,35 @@ async function compareRecord(
     )
     const localFp = computeSourceFingerprint(rec.udo.metaData)
     const remoteFp = computeSourceFingerprint(remote.metaData)
-    const detail = `${remoteFp.slice(0, 8)} → ${localFp.slice(0, 8)}`
-    return localFp === remoteFp ? undefined : { ...found, status: 'M', detail }
+    if (localFp === remoteFp) {
+      return undefined
+    }
+    let semanticSummary = ''
+    if (rec.componentId === 'orchestration') {
+      const localDoc = parseOrchestrationMetadata(rec.udo.metaData, rec.udo)
+      const patches = diffOrchestrationToPatches({
+        ...localDoc,
+        rawSnapshot: remote.metaData,
+      })
+      const changedPaths = patches
+        .slice(0, 4)
+        .map((p) =>
+          p.path
+            .map((seg) =>
+              typeof seg === 'string' || typeof seg === 'number'
+                ? String(seg)
+                : JSON.stringify(seg),
+            )
+            .join('.'),
+        )
+        .join(', ')
+      semanticSummary =
+        patches.length > 0
+          ? `; ${patches.length} patch(es): ${changedPaths}${patches.length > 4 ? ', …' : ''}`
+          : ''
+    }
+    const detail = `${remoteFp.slice(0, 8)} → ${localFp.slice(0, 8)}${semanticSummary}`
+    return { ...found, status: 'M', detail }
   } catch (caught: unknown) {
     return { ...found, status: '?', detail: `could not read: ${redactor.message(caught)}` }
   }
@@ -165,6 +195,97 @@ async function diffWorkspace(
   }
   const code = unread > 0 || !complete ? 1 : 0
   return { code, lines, data: { coverage, changes, checkedUdos: records.length } }
+}
+
+function walkSuiteJsonFiles(dir: string): string[] {
+  if (!existsSync(dir)) {
+    return []
+  }
+  const out: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      out.push(...walkSuiteJsonFiles(full))
+    } else if (entry.isFile() && entry.name.endsWith('.contract.test.json')) {
+      out.push(full)
+    }
+  }
+  return out.sort()
+}
+
+interface ContractSuiteSummary {
+  readonly file: string
+  readonly omwObjectName: string
+  readonly passed: boolean
+  readonly executedCount: number
+  readonly skippedCount: number
+}
+
+function runSingleContractSuite(
+  file: string,
+  dir: string,
+  byOmw: ReadonlyMap<string, GitUdoRecord>,
+): { readonly summary: ContractSuiteSummary; readonly lines: readonly string[] } {
+  const suite = parseContractTestSuite(readFileSync(file, 'utf8'))
+  const record = byOmw.get(suite.omwObjectName)
+  if (!record) {
+    return {
+      summary: {
+        file,
+        omwObjectName: suite.omwObjectName,
+        passed: false,
+        executedCount: 0,
+        skippedCount: suite.cases.length,
+      },
+      lines: [`FAIL ${suite.omwObjectName}: UDO not found in workspace ${dir}`],
+    }
+  }
+  const doc = parseOrchestrationMetadata(record.udo.metaData, record.udo)
+  const runReport = runContractTestSuiteFile(doc, suite, (step) => step.id as StepKey)
+  const lines = [
+    `${runReport.passed ? 'PASS' : 'FAIL'} ${suite.orchestrationName} (${suite.omwObjectName}): ${runReport.executedCount} executed, ${runReport.skippedCount} skipped`,
+  ]
+  for (const c of runReport.results) {
+    if (!c.passed) {
+      const reasons = c.assertions
+        .filter((a) => !a.passed && !a.skipped)
+        .map((a) => a.message)
+        .join('; ')
+      lines.push(`  ✗ ${c.caseName}: ${reasons || c.skipReason || 'failed'}`)
+    }
+  }
+  return {
+    summary: {
+      file,
+      omwObjectName: suite.omwObjectName,
+      passed: runReport.passed,
+      executedCount: runReport.executedCount,
+      skippedCount: runReport.skippedCount,
+    },
+    lines,
+  }
+}
+
+function runContractTestsCommand(dir: string, explicitSuite: string): CommandOutcome {
+  const suiteFiles = explicitSuite ? [resolve(explicitSuite)] : walkSuiteJsonFiles(dir)
+  if (suiteFiles.length === 0) {
+    return failed(`No *.contract.test.json suites found under ${dir}.`)
+  }
+  const byOmw = new Map(loadWorkspaceRecords(dir).map((r) => [r.udo.omwObjectName, r]))
+  const lines: string[] = []
+  const suiteReports: ContractSuiteSummary[] = []
+  let allPassed = true
+
+  for (const file of suiteFiles) {
+    const single = runSingleContractSuite(file, dir, byOmw)
+    if (!single.summary.passed) {
+      allPassed = false
+    }
+    suiteReports.push(single.summary)
+    lines.push(...single.lines)
+  }
+  lines.push(`Contract Tests: ${allPassed ? 'PASS' : 'FAIL'} (${suiteReports.length} suite(s))`)
+  return { code: allPassed ? 0 : 1, lines, data: { suites: suiteReports, ok: allPassed } }
 }
 
 function runVerifyGate(dir: string): CommandOutcome {
@@ -504,7 +625,7 @@ const STUDIO_COMMANDS = new Set([
   'impact',
   'compare',
 ])
-const LOCAL_COMMANDS = new Set(['verify', 'push'])
+const LOCAL_COMMANDS = new Set(['verify', 'push', 'test'])
 
 /** Signs out even when the command fails, and keeps both failures. */
 async function runSignedIn(
@@ -587,8 +708,14 @@ function runLocalCommand(command: string, args: readonly string[]): number {
     if (args.includes('--live')) {
       throw new Error(`${command} only checks local files, so --live does not apply.`)
     }
-    const outcome =
-      command === 'verify' ? runVerifyGate(dir) : runPushDryPlan(dir, parseFlag(args, '--env=', ''))
+    let outcome: CommandOutcome
+    if (command === 'verify') {
+      outcome = runVerifyGate(dir)
+    } else if (command === 'test') {
+      outcome = runContractTestsCommand(dir, parseFlag(args, '--suite=', ''))
+    } else {
+      outcome = runPushDryPlan(dir, parseFlag(args, '--env=', ''))
+    }
     report(command, json, stamp, outcome)
     return outcome.code
   } catch (caught: unknown) {
@@ -609,7 +736,7 @@ export async function runOrchCli(
     return runLocalCommand(command, args)
   }
   process.stderr.write(
-    `Unknown subcommand "${command}". Expected pull | diff | verify | push | catalog | inventory | callers | footprint | impact | compare.\n`,
+    `Unknown subcommand "${command}". Expected pull | diff | verify | push | test | catalog | inventory | callers | footprint | impact | compare.\n`,
   )
   return 1
 }

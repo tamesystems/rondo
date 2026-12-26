@@ -580,7 +580,8 @@ export function compileRecordedSessionToFormRequest(
     controlId: rec.controlId,
     command: rec.command,
     value: compiledValueForAction(rec),
-    extra: rec.label ? { recordedLabel: rec.label } : {},
+    ...(rec.label ? { title: rec.label } : {}),
+    extra: {},
   }))
 
   const returnControlIDs =

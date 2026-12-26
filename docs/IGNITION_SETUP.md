@@ -71,9 +71,13 @@ Create `{IGNITION_DATA}/config/modules/com.e1pages.ignition.stacks/profiles.json
       "timeoutMs": 30000,
       "maxResponseBytes": 10485760,
       "allowInsecureHttp": false,
-      "allowedOrchPrefix": "ORCH_MES_",
-      "catalogOrchName": "ORCH_MES_STACK_CATALOG",
-      "readOnlyOrchestrations": ["ORCH_MES_WO_LOOKUP"]
+      "allowedOrchPrefix": "ORCH_",
+      "catalogOrchName": "E1STACKS_ORCH_STACKLIST",
+      "readOnlyOrchestrations": [
+        "ORCH_P48013_WO_Detail",
+        "ORCH_F41021_Lot_Availability",
+        "ORCH_F00165_List_Notes"
+      ]
     }
   ],
   "tags": {

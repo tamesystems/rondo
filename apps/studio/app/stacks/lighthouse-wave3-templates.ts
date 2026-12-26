@@ -113,6 +113,14 @@ function buildLotCustomDispositionCard(): StackCard {
               { value: ' ', label: 'Blank — Released for Shipment' },
             ],
           },
+          {
+            id: 'f-lot-audit-note',
+            kind: 'textarea',
+            label: 'QA Disposition Audit Note (GT4108)',
+            stateKey: 'qaDecisionNote',
+            placeholder: 'Document CoA assay verification or hold rationale.',
+            rows: 3,
+          },
         ],
         actions: [
           {
@@ -230,17 +238,30 @@ function buildLotQaQueueCard(): StackCard {
             title: 'Lot expiration dates',
             rowsPath: 'lots',
             selectStateKey: 'selectedLot',
+            filterField: 'F4108_LOTS',
+            filterStateKey: 'lotStatusFilter',
+            filterLabel: 'Lot Status',
+            groupBy: 'F4108_MCU',
+            groupHeader: {
+              aggregates: [{ label: 'Lots', op: 'count', format: 'number' }],
+            },
             searchable: true,
             sortable: true,
             emptyMessage: 'No lots match this branch/plant.',
             bulkAction: {
-              label: 'Quarantine selected',
+              label: 'Release selected lots',
               binding: 'updateLotStatus',
+              approvalPolicyId: 'lotReleasePolicy',
+              approvalAmountExpr: {
+                $cond: { op: 'nonEmpty', value: { $item: 'F4108_VAL' } },
+                whenTrue: { $item: 'F4108_VAL' },
+                whenFalse: 0,
+              },
               confirm: true,
               inputs: {
                 BranchPlant: { $item: 'F4108_MCU' },
                 LotNumber: { $item: 'F4108_LOTN' },
-                LotStatus: 'Q',
+                LotStatus: ' ',
               },
             },
             columns: [
@@ -367,7 +388,11 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
     approvals: {
       lotReleasePolicy: {
         label: 'QA Lot Release Authority',
-        amountExpr: { $state: 'selectedLot.F4108_VAL' },
+        amountExpr: {
+          $cond: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_VAL' } },
+          whenTrue: { $state: 'selectedLot.F4108_VAL' },
+          whenFalse: 0,
+        },
         tiers: [
           {
             id: 'qa-specialist',
@@ -404,6 +429,7 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
     },
     initialState: {
       branchPlant: '',
+      lotStatusFilter: '',
       targetLotStatus: 'Q',
       lots: [],
       selectedLot: undefined,
@@ -516,7 +542,7 @@ export function buildCheckweigherSpcMonitorStack(existingIds: ReadonlySet<string
           targetType: 'table',
           returnControlIDs:
             'F3711.DOCO|F3711.DCTO|F3711.MCU|F3711.ITM|F3711.QTST|F3711.QVAL|F3711.QPF',
-          queryConditions: [{ field: 'MCU', operator: 'EQUAL', valueInput: 'WorkCenter' }],
+          queryConditions: [{ field: 'MCU', operator: 'EQUAL', valueInput: 'BranchPlant' }],
           maxPageSize: 25,
         },
         resultPath: 'fs_DATABROWSE_F3711.data.gridData.rowset',
@@ -564,14 +590,18 @@ export function buildCheckweigherSpcMonitorStack(existingIds: ReadonlySet<string
         requireGoodQuality: true,
       },
     },
+    derived: {
+      openExceptionCount: { $count: 'openExceptions' },
+    },
     resources: {
       openExceptions: {
         binding: 'loadLineExceptions',
-        params: { WorkCenter: { $state: 'workCenter' } },
-        enabled: { op: 'nonEmpty', value: { $state: 'workCenter' } },
+        params: { BranchPlant: { $state: 'branchPlant' } },
+        enabled: { op: 'nonEmpty', value: { $state: 'branchPlant' } },
       },
     },
     initialState: {
+      branchPlant: '00030',
       workCenter: 'LINE-02',
       lineWeightStream: '',
       dockPortalEpc: '',
@@ -628,6 +658,48 @@ function buildSupplyChainCafeOneCard(): StackCard {
         showSla: true,
         visible: { op: 'nonEmpty', value: { $state: 'selectedOrder.F4211_DOCO' } },
       },
+      {
+        kind: 'attachments',
+        id: 'so-mo-notes',
+        title: 'Sales Order Notes (GT4201)',
+        binding: 'loadImpactedOrders',
+        inputs: { WorkOrder: { $state: 'parentWorkOrder' } },
+        mediaObject: {
+          structure: 'GT4201',
+          keyInputs: [
+            { $state: 'selectedOrder.F4211_DOCO' },
+            { $state: 'selectedOrder.F4211_DCTO' },
+          ],
+        },
+        preview: 'inline',
+        emptyMessage: 'Select an impacted Sales Order to inspect GT4201 notes.',
+        visible: { op: 'nonEmpty', value: { $state: 'selectedOrder.F4211_DOCO' } },
+      },
+      {
+        kind: 'actions',
+        id: 'so-csr-followup',
+        visible: { op: 'nonEmpty', value: { $state: 'selectedOrder.F4211_DOCO' } },
+        buttons: [
+          {
+            id: 'btn-email-csr',
+            label: 'Email CSR Team',
+            variant: 'secondary',
+            actions: [
+              {
+                type: 'sendE1Email',
+                formTitle: {
+                  $template:
+                    'Work Order {{state.parentWorkOrder}} impact on SO {{state.selectedOrder.F4211_DOCO}}',
+                },
+                parameterizedURL: {
+                  $template: 'P4210_W4210E?DOCO={{state.selectedOrder.F4211_DOCO}}',
+                },
+                showParameterizedURL: true,
+              },
+            ],
+          },
+        ],
+      },
     ],
   }
 }
@@ -655,8 +727,8 @@ export function buildSupplyChainCafeOneStack(existingIds: ReadonlySet<string>): 
           targetName: 'F4211',
           targetType: 'table',
           returnControlIDs:
-            'F4211.DOCO|F4211.DCTO|F4211.KCOO|F4211.LNID|F4211.LITM|F4211.MCU|F4211.PDDJ|F4211.AEXP|F4211.NXTR|F4211.LTTR',
-          queryConditions: [{ field: 'DOCO', operator: 'EQUAL', valueInput: 'WorkOrder' }],
+            'F4211.DOCO|F4211.DCTO|F4211.KCOO|F4211.LNID|F4211.LITM|F4211.MCU|F4211.PDDJ|F4211.AEXP|F4211.NXTR|F4211.LTTR|F4211.RORN',
+          queryConditions: [{ field: 'RORN', operator: 'EQUAL', valueInput: 'WorkOrder' }],
           maxPageSize: 25,
         },
         resultPath: 'fs_DATABROWSE_F4211.data.gridData.rowset',

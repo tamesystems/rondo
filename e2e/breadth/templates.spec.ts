@@ -108,3 +108,52 @@ test('templates negative control: an unexpected mutation request in the World fa
     await world.close()
   }
 })
+
+test('templates interactive journey: lighthouse workflows open interactive forms, tabs, and review drawers without accidental writes', async ({
+  browser,
+}) => {
+  const world = await createWorld({
+    dist: { studio: STUDIO_DIST, player: PLAYER_DIST },
+    environment: 'JDV920',
+    userId: 'INV_USER',
+    role: '*ALL',
+  })
+  const context = await browser.newContext({ viewport: { width: 1100, height: 900 } })
+  const page = await context.newPage()
+  page.setDefaultTimeout(8_000)
+  const interactiveIds = [
+    'ba-cycle-count-approval',
+    'ba-customer-onboarding',
+    'ba-ap-voucher-exceptions',
+    'ba-rfid-ship-confirm',
+  ]
+  const templates = templateTitles().filter((item) => interactiveIds.includes(item.id))
+  try {
+    await page.goto(
+      world.jasUrl('studio', { environment: 'JDV920', userId: 'INV_USER', role: '*ALL' }),
+    )
+    const app = page.frameLocator('#e1-classic-page')
+    await app.getByRole('tab', { name: 'Run' }).waitFor()
+    for (const template of templates) {
+      await app.getByRole('button', { name: '+ New' }).click()
+      await app.getByLabel('Search templates').fill(template.title)
+      await app.getByRole('button').filter({ hasText: template.title }).first().click()
+      await expect(app.getByRole('tab', { name: 'Run' })).toHaveAttribute('aria-selected', 'true')
+      await expect(
+        app.getByRole('heading', { name: new RegExp(escapeRegExp(template.stackTitle)) }).first(),
+      ).toBeVisible()
+      // Interact with primary text input if present to confirm form state updates safely without committing.
+      const firstInput = app.locator('input[type="text"], input:not([type])').first()
+      if ((await firstInput.count()) > 0 && (await firstInput.isVisible())) {
+        await firstInput.fill('TEST-INTERACTION')
+        await expect(firstInput).toHaveValue('TEST-INTERACTION')
+      }
+      const commits = world.wireLog.filter((event) => event.kind === 'commit')
+      expect(commits, `interactive check on ${template.id} caused an unexpected commit`).toEqual([])
+    }
+    world.assertNoViolations()
+  } finally {
+    await context.close()
+    await world.close()
+  }
+})

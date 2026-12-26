@@ -303,8 +303,32 @@ function resolveDynamicBound(
   return staticBound
 }
 
+function validateRfidBatchField(
+  field: FormFieldSpec,
+  ctx: EvalContext,
+  raw: unknown,
+): string | undefined {
+  const required =
+    field.required === true ||
+    (field.requiredWhen !== undefined && evaluatePredicate(field.requiredWhen, ctx))
+  const epcs = Array.isArray(raw)
+    ? raw.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
+    : []
+  if (required && epcs.length === 0) {
+    return `Sweep at least one ${field.label} tag.`
+  }
+  const maxTags = field.rfid?.maxTags
+  if (typeof maxTags === 'number' && epcs.length > maxTags) {
+    return `At most ${maxTags} RFID tags are allowed for ${field.label}.`
+  }
+  return undefined
+}
+
 export function validateSingleField(field: FormFieldSpec, ctx: EvalContext): string | undefined {
   const raw = readPath(ctx.state, field.stateKey)
+  if (field.kind === 'rfidBatch') {
+    return validateRfidBatchField(field, ctx, raw)
+  }
   if (
     field.kind === 'scaleWeight' &&
     raw != null &&

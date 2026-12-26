@@ -46,6 +46,8 @@ export type OrchestrationAssertion =
   | { readonly kind: 'traceExcludesStep'; readonly stepId: string }
   | { readonly kind: 'outcomeStatus'; readonly expected: JdeOutcomeStatus }
   | { readonly kind: 'outputFieldPresent'; readonly field: string }
+  | { readonly kind: 'outputFieldEquals'; readonly field: string; readonly expected: unknown }
+  | { readonly kind: 'outputSnapshot'; readonly expected: Readonly<Record<string, unknown>> }
 
 export interface OrchestrationTestCase {
   readonly id: string
@@ -54,6 +56,8 @@ export interface OrchestrationTestCase {
   readonly payload: Readonly<Record<string, unknown>>
   readonly ruleOverrides: Readonly<Record<string, boolean>>
   readonly assertions: readonly OrchestrationAssertion[]
+  /** Optional pinned output fixture evaluated in dry-run & CI contract suite runs. */
+  readonly pinnedOutput?: Readonly<Record<string, unknown>> | undefined
 }
 
 export interface AssertionOutcome {
@@ -415,10 +419,77 @@ export function generateDefaultTestSuite(
   return cases
 }
 
+function readOutputPath(
+  obj: Readonly<Record<string, unknown>>,
+  path: string,
+): { readonly present: boolean; readonly value: unknown } {
+  if (Object.hasOwn(obj, path)) {
+    return { present: true, value: obj[path] }
+  }
+  const segments = path.split('.').filter(Boolean)
+  let current: unknown = obj
+  for (const segment of segments) {
+    if (current === null || typeof current !== 'object' || Array.isArray(current)) {
+      return { present: false, value: undefined }
+    }
+    if (!Object.hasOwn(current, segment)) {
+      return { present: false, value: undefined }
+    }
+    current = (current as Record<string, unknown>)[segment]
+  }
+  return { present: segments.length > 0, value: current }
+}
+
+function evaluateOutputAssertion(
+  assertion: Extract<
+    OrchestrationAssertion,
+    { kind: 'outputFieldPresent' | 'outputFieldEquals' | 'outputSnapshot' }
+  >,
+  response: unknown,
+): AssertionOutcome {
+  const rec =
+    response !== null && typeof response === 'object' && !Array.isArray(response)
+      ? (response as Record<string, unknown>)
+      : {}
+  if (assertion.kind === 'outputFieldPresent') {
+    const found = readOutputPath(rec, assertion.field)
+    return {
+      assertion,
+      passed: found.present,
+      message: found.present
+        ? `Response contains field "${assertion.field}".`
+        : `Expected response field "${assertion.field}" was absent.`,
+    }
+  }
+  if (assertion.kind === 'outputFieldEquals') {
+    const found = readOutputPath(rec, assertion.field)
+    const passed =
+      found.present && canonicalPayloadKey(found.value) === canonicalPayloadKey(assertion.expected)
+    return {
+      assertion,
+      passed,
+      message: passed
+        ? `Output field "${assertion.field}" matched pinned value.`
+        : `Output field "${assertion.field}" mismatch: expected ${canonicalPayloadKey(assertion.expected)}, got ${found.present ? canonicalPayloadKey(found.value) : 'undefined'}.`,
+    }
+  }
+  const expectedKey = canonicalPayloadKey(assertion.expected)
+  const actualKey = canonicalPayloadKey(rec)
+  const passed = actualKey === expectedKey
+  return {
+    assertion,
+    passed,
+    message: passed
+      ? 'Output matched pinned snapshot exactly.'
+      : `Output snapshot drift detected (expected ${expectedKey}, got ${actualKey}).`,
+  }
+}
+
 function evaluateDryRunAssertion(
   assertion: OrchestrationAssertion,
   valid: boolean,
   tracedStepIds: ReadonlySet<string>,
+  pinnedOutput?: Readonly<Record<string, unknown>>,
 ): AssertionOutcome {
   switch (assertion.kind) {
     case 'contractValid': {
@@ -451,8 +522,19 @@ function evaluateDryRunAssertion(
           : `Step "${assertion.stepId}" unexpectedly executed in trace.`,
       }
     }
-    case 'outcomeStatus':
     case 'outputFieldPresent':
+    case 'outputFieldEquals':
+    case 'outputSnapshot':
+      if (pinnedOutput !== undefined) {
+        return evaluateOutputAssertion(assertion, pinnedOutput)
+      }
+      return {
+        assertion,
+        passed: false,
+        skipped: true,
+        message: 'Live/pinned output assertion skipped (no pinnedOutput supplied in dry-run).',
+      }
+    case 'outcomeStatus':
       return {
         assertion,
         passed: false,
@@ -489,7 +571,7 @@ export function runTestSuiteDryRun(
       step.stepKey === undefined ? [] : [step.stepKey],
     )
     const assertions = testCase.assertions.map((a) =>
-      evaluateDryRunAssertion(a, dry.valid, tracedIds),
+      evaluateDryRunAssertion(a, dry.valid, tracedIds, testCase.pinnedOutput),
     )
     return {
       caseId: testCase.id,
@@ -518,19 +600,12 @@ function evaluateLiveAssertion(
         : `Expected AIS outcome "${assertion.expected}", got "${status}".`,
     }
   }
-  if (assertion.kind === 'outputFieldPresent') {
-    const rec =
-      response !== null && typeof response === 'object' && !Array.isArray(response)
-        ? (response as Record<string, unknown>)
-        : {}
-    const passed = Object.hasOwn(rec, assertion.field)
-    return {
-      assertion,
-      passed,
-      message: passed
-        ? `Response contains field "${assertion.field}".`
-        : `Expected response field "${assertion.field}" was absent.`,
-    }
+  if (
+    assertion.kind === 'outputFieldPresent' ||
+    assertion.kind === 'outputFieldEquals' ||
+    assertion.kind === 'outputSnapshot'
+  ) {
+    return evaluateOutputAssertion(assertion, response)
   }
   return {
     assertion,
@@ -1355,6 +1430,79 @@ export interface SanitizedGoldenFixture {
   readonly expectedStatus: JdeOutcomeStatus
   readonly request: Readonly<Record<string, unknown>>
   readonly response: unknown
+}
+
+/** Authorable, Git-friendly contract test suite file with optional pinned outputs for headless CI. */
+export interface OrchestrationContractSuiteFile {
+  readonly schema: 'rondo-orch-contract-suite-v1'
+  readonly omwObjectName: string
+  readonly orchestrationName: string
+  readonly sourceFingerprint?: string | undefined
+  readonly cases: readonly OrchestrationTestCase[]
+}
+
+/** Serializes an orchestration contract test suite deterministically for Git / CI (`*.contract.test.json`). */
+export function serializeContractTestSuite(
+  doc: OrchestrationDocument,
+  cases: readonly OrchestrationTestCase[],
+): string {
+  const file: OrchestrationContractSuiteFile = {
+    schema: 'rondo-orch-contract-suite-v1',
+    omwObjectName: doc.omwObjectName,
+    orchestrationName: doc.name,
+    sourceFingerprint: doc.sourceFingerprint,
+    cases,
+  }
+  return `${JSON.stringify(file, null, 2)}\n`
+}
+
+/** Parses and validates a persisted `rondo-orch-contract-suite-v1` JSON file. */
+export function parseContractTestSuite(rawJson: string): OrchestrationContractSuiteFile {
+  const parsed: unknown = JSON.parse(rawJson)
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Contract test suite JSON must be an object.')
+  }
+  const obj = parsed as Record<string, unknown>
+  if (obj['schema'] !== 'rondo-orch-contract-suite-v1') {
+    throw new Error(`Unsupported contract test suite schema "${String(obj['schema'])}".`)
+  }
+  const omwObjectName = typeof obj['omwObjectName'] === 'string' ? obj['omwObjectName'].trim() : ''
+  const orchestrationName =
+    typeof obj['orchestrationName'] === 'string' ? obj['orchestrationName'].trim() : ''
+  if (!omwObjectName || !orchestrationName) {
+    throw new Error('Contract test suite requires non-empty omwObjectName and orchestrationName.')
+  }
+  if (!Array.isArray(obj['cases']) || obj['cases'].length === 0) {
+    throw new Error('Contract test suite must contain at least one test case.')
+  }
+  return {
+    schema: 'rondo-orch-contract-suite-v1',
+    omwObjectName,
+    orchestrationName,
+    ...(typeof obj['sourceFingerprint'] === 'string'
+      ? { sourceFingerprint: obj['sourceFingerprint'] }
+      : {}),
+    cases: obj['cases'] as readonly OrchestrationTestCase[],
+  }
+}
+
+/** Runs a parsed `OrchestrationContractSuiteFile` headlessly in dry-run + pinned-output mode. */
+export function runContractTestSuiteFile(
+  doc: OrchestrationDocument,
+  suite: OrchestrationContractSuiteFile,
+  stepKeyOf: (step: OrchestrationStepNode) => StepKey | undefined,
+): TestSuiteRunReport {
+  const results = runTestSuiteDryRun(doc, suite.cases, stepKeyOf)
+  const skippedCount = results.filter((result) => result.skipped).length
+  return {
+    mode: 'dry-run',
+    blocked: false,
+    haltedOnUncertainOutcome: false,
+    executedCount: results.length - skippedCount,
+    skippedCount,
+    passed: results.length > 0 && results.every((r) => r.passed),
+    results,
+  }
 }
 
 /** Builds a sanitized, drift-test-ready golden fixture stripping tokens, cookies, and hostnames. */

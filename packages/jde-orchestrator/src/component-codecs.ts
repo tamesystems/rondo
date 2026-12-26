@@ -1137,6 +1137,9 @@ function initialEdits(field: Spec, raw: Row, next: Row, inserting: boolean): Wir
   const edits: WirePatch[] = []
   if (inserting && record(next.extra)) {
     for (const [key, value] of Object.entries(next.extra)) {
+      if (field.id === 'actions' && key === 'recordedLabel') {
+        continue
+      }
       edits.push({ op: 'set', path: [key], value })
     }
   }

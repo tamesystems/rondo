@@ -15,6 +15,7 @@ import {
   validateStackBlock,
   type ActionButtonSpec,
   type ApprovalPolicySpec,
+  type BindingExpr,
   type FormFieldSpec,
   type OrchestrationBinding,
   type ResourceSpec,
@@ -249,6 +250,12 @@ export type StackPatch =
       readonly policy: ApprovalPolicySpec
     }
   | { readonly op: 'removeApprovalPolicy'; readonly key: string }
+  | {
+      readonly op: 'setDerived'
+      readonly key: string
+      readonly expr: BindingExpr
+    }
+  | { readonly op: 'removeDerived'; readonly key: string }
 
 export type ApplyPatchResult =
   | { readonly ok: true; readonly spec: StackSpec; readonly findings: readonly LintFinding[] }
@@ -947,6 +954,8 @@ type Phase20Patch = Extract<
       | 'removeTransaction'
       | 'setApprovalPolicy'
       | 'removeApprovalPolicy'
+      | 'setDerived'
+      | 'removeDerived'
   }
 >
 
@@ -959,6 +968,8 @@ const PHASE20_OPS = new Set([
   'removeTransaction',
   'setApprovalPolicy',
   'removeApprovalPolicy',
+  'setDerived',
+  'removeDerived',
 ])
 
 function applyPhase20Op(spec: StackSpec, patch: Phase20Patch): StackSpec {
@@ -979,6 +990,10 @@ function applyPhase20Op(spec: StackSpec, patch: Phase20Patch): StackSpec {
       return { ...spec, approvals: setMapEntry(spec.approvals, patch.key, patch.policy) }
     case 'removeApprovalPolicy':
       return { ...spec, approvals: removeMapEntry(spec.approvals, patch.key) }
+    case 'setDerived':
+      return { ...spec, derived: setMapEntry(spec.derived, patch.key, patch.expr) }
+    case 'removeDerived':
+      return { ...spec, derived: removeMapEntry(spec.derived, patch.key) }
     default:
       return assertNever(patch)
   }
@@ -1139,6 +1154,8 @@ function applyContentPatch(
         | 'removeTransaction'
         | 'setApprovalPolicy'
         | 'removeApprovalPolicy'
+        | 'setDerived'
+        | 'removeDerived'
     }
   >,
 ): StackSpec {
@@ -1320,6 +1337,8 @@ const PATCH_OP_RULES: Readonly<Record<StackPatch['op'], readonly PatchFieldRule[
     { key: 'policy', kind: 'record' },
   ],
   removeApprovalPolicy: [{ key: 'key', kind: 'string' }],
+  setDerived: [{ key: 'key', kind: 'string' }],
+  removeDerived: [{ key: 'key', kind: 'string' }],
 }
 
 function isPlainObj(value: unknown): value is Record<string, unknown> {

@@ -48,6 +48,8 @@ export interface EjectStackRequest {
   readonly ignitionProfile?: string | undefined
   readonly ignitionRoute?: string | undefined
   readonly gatewayUrl?: string | undefined
+  /** Emit a self-contained out-of-repo project with pinned semver versions (no workspace or catalog specifiers). */
+  readonly standalone?: boolean | undefined
 }
 
 export interface ParsedEjectArgs {
@@ -61,6 +63,7 @@ export interface ParsedEjectArgs {
   readonly ignitionProfile?: string | undefined
   readonly ignitionRoute?: string | undefined
   readonly gatewayUrl?: string | undefined
+  readonly standalone?: boolean | undefined
 }
 
 function readEjectFlag(args: readonly string[], prefix: string): string | undefined {
@@ -112,6 +115,7 @@ function parseOptionalAndroidFlags(flags: readonly string[]):
   return {
     ...(rawTarget !== undefined ? { target: rawTarget as BuildTarget } : {}),
     ...(scanner !== undefined ? { scannerPreset: scanner.value } : {}),
+    ...(flags.includes('--standalone') ? { standalone: true } : {}),
     ...readOptionalEjectStringFlags(flags),
   }
 }
@@ -445,7 +449,163 @@ describe(${JSON.stringify(title)}, () => {
   }
 }
 
-/** Ejects a validated StackSpec into a workspace-linked Classic Page, Expo Android/iOS app, or Ignition 8.3 project. */
+function resolveStandaloneVersions(repoRoot: string): {
+  readonly remix: string
+  readonly vitePlus: string
+  readonly host: string
+  readonly stacks: string
+  readonly ui: string
+  readonly packager: string
+} {
+  const workspaceFile = join(repoRoot, 'pnpm-workspace.yaml')
+  const catalog = existsSync(workspaceFile) ? readWorkspaceYaml(workspaceFile).catalog : {}
+  const readPkgVer = (dir: string): string => {
+    const p = join(repoRoot, 'packages', dir, 'package.json')
+    if (!existsSync(p)) {
+      return '^0.1.0'
+    }
+    const raw = JSON.parse(readFileSync(p, 'utf8')) as { version?: string }
+    return raw.version ? `^${raw.version}` : '^0.1.0'
+  }
+  return {
+    remix: typeof catalog['remix'] === 'string' ? catalog['remix'] : '3.5.0',
+    vitePlus: typeof catalog['vite-plus'] === 'string' ? catalog['vite-plus'] : '1.12.0',
+    host: readPkgVer('rondo-host'),
+    stacks: readPkgVer('rondo-stacks'),
+    ui: readPkgVer('rondo-ui'),
+    packager: readPkgVer('rondo-packager'),
+  }
+}
+
+function standaloneConfigFiles(
+  slug: string,
+  title: string,
+  versionDefine: string,
+  repoRoot: string,
+): Record<string, string> {
+  const vers = resolveStandaloneVersions(repoRoot)
+  return {
+    'README.md': `# ${title}\n\nStandalone ejected JD Edwards EnterpriseOne Classic Page app (\`${slug}\`).\n\nAll dependencies in \`package.json\` use pinned semver versions (no \`workspace:*\` or \`catalog:\` specifiers) so this project builds outside the Rondo monorepo.\n\n\`\`\`bash\npnpm install\npnpm run build\n\`\`\`\n`,
+    'package.json': `${JSON.stringify(
+      {
+        name: slug,
+        version: '0.1.0',
+        private: true,
+        type: 'module',
+        scripts: {
+          build: 'vp build',
+          dev: 'vp dev',
+          preview: 'vp preview',
+        },
+        dependencies: {
+          '@tamesystems/rondo-host': vers.host,
+          '@tamesystems/rondo-stacks': vers.stacks,
+          '@tamesystems/rondo-ui': vers.ui,
+          remix: vers.remix,
+        },
+        devDependencies: {
+          '@tamesystems/rondo-packager': vers.packager,
+          'vite-plus': vers.vitePlus,
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    'vite.config.ts': `import { defineConfig } from 'vite-plus'
+
+import { aisProxy, buildVersion, classicPageEntry, versionMeta } from '@tamesystems/rondo-packager/vite'
+
+import { parseConfig } from './app/${slug}/config.ts'
+
+export default defineConfig(({ mode, command }) => {
+  const version = buildVersion(command, import.meta.dirname, ${JSON.stringify(title)})
+  return {
+    base: './',
+    plugins: [versionMeta(${JSON.stringify(slug)}, version), classicPageEntry()],
+    define: { ${versionDefine}: JSON.stringify(version) },
+    oxc: {
+      jsx: { runtime: 'automatic', importSource: 'remix/component' },
+    },
+    server: {
+      proxy: aisProxy(mode, [import.meta.dirname], parseConfig),
+    },
+    preview: {
+      open: '/home.html',
+    },
+    build: {
+      target: 'es2024',
+    },
+  }
+})
+`,
+    'index.html': `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${title}</title>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/app/main.tsx"></script>
+  </body>
+</html>
+`,
+    'public/favicon.svg': FAVICON_SVG,
+    'tsconfig.json': `${JSON.stringify(
+      {
+        compilerOptions: {
+          target: 'ES2024',
+          module: 'ESNext',
+          moduleResolution: 'bundler',
+          strict: true,
+          jsx: 'react-jsx',
+          jsxImportSource: 'remix/component',
+          noEmit: true,
+        },
+        include: ['app', 'vite.config.ts'],
+      },
+      null,
+      2,
+    )}\n`,
+  }
+}
+
+function writeEjectedClassicPage(
+  root: string,
+  slug: string,
+  spec: StackSpec,
+  standalone: boolean,
+): string[] {
+  const findings = lintStackSpec(spec)
+  if (hasLintErrors(findings)) {
+    const errors = findings
+      .filter((finding) => finding.severity === 'error')
+      .map((finding) => `${finding.location}: ${finding.message}`)
+    throw new Error(`Stack preflight failed: ${errors.join('; ')}`)
+  }
+  const prefix = standalone ? slug : `apps/${slug}`
+  const appDir = join(root, prefix)
+  if (existsSync(appDir)) {
+    throw new Error(`${prefix} already exists.`)
+  }
+  const versionDefine = `__${slug.toUpperCase().replaceAll('-', '_')}_VERSION__`
+  const baseConfig = standalone
+    ? standaloneConfigFiles(slug, spec.meta.title, versionDefine, resolve('.'))
+    : configFiles(slug, spec.meta.title, versionDefine)
+  const files = { ...baseConfig, ...appFiles(slug, spec, versionDefine) }
+  const written: string[] = []
+  for (const [relativePath, content] of Object.entries(files)) {
+    const targetFile = join(appDir, relativePath)
+    mkdirSync(dirname(targetFile), { recursive: true })
+    writeFileSync(targetFile, content)
+    written.push(`${prefix}/${relativePath}`)
+  }
+  return written
+}
+
+/** Ejects a validated StackSpec into a workspace-linked (or `--standalone` out-of-repo) Classic Page, Expo Android/iOS app, or Ignition 8.3 project. */
 export function ejectStack({
   root,
   slug,
@@ -458,6 +618,7 @@ export function ejectStack({
   ignitionProfile,
   ignitionRoute,
   gatewayUrl,
+  standalone = false,
 }: EjectStackRequest): string[] {
   if (target === 'ignition') {
     return [
@@ -483,30 +644,7 @@ export function ejectStack({
       scannerPreset,
     })
   }
-  const findings = lintStackSpec(spec)
-  if (hasLintErrors(findings)) {
-    const errors = findings
-      .filter((finding) => finding.severity === 'error')
-      .map((finding) => `${finding.location}: ${finding.message}`)
-    throw new Error(`Stack preflight failed: ${errors.join('; ')}`)
-  }
-  const appDir = join(root, 'apps', slug)
-  if (existsSync(appDir)) {
-    throw new Error(`apps/${slug} already exists.`)
-  }
-  const versionDefine = `__${slug.toUpperCase().replaceAll('-', '_')}_VERSION__`
-  const files = {
-    ...configFiles(slug, spec.meta.title, versionDefine),
-    ...appFiles(slug, spec, versionDefine),
-  }
-  const written: string[] = []
-  for (const [relativePath, content] of Object.entries(files)) {
-    const targetFile = join(appDir, relativePath)
-    mkdirSync(dirname(targetFile), { recursive: true })
-    writeFileSync(targetFile, content)
-    written.push(`apps/${slug}/${relativePath}`)
-  }
-  return written
+  return writeEjectedClassicPage(root, slug, spec, standalone)
 }
 
 export interface WorkspaceDependencyValidationResult {
@@ -685,7 +823,14 @@ async function main(): Promise<void> {
     ignitionProfile: parsed.ignitionProfile,
     ignitionRoute: parsed.ignitionRoute,
     gatewayUrl: parsed.gatewayUrl,
+    standalone: parsed.standalone,
   })
+  if (parsed.standalone) {
+    process.stdout.write(
+      `Ejected standalone "${spec.meta.title}" (${target}) to ${parsed.slug}/ (${written.length} files, zero workspace:*/catalog: dependencies).\n`,
+    )
+    return
+  }
   if (target === 'ignition') {
     process.stdout.write(
       `Ejected Ignition 8.3 project "${spec.meta.title}" to projects/${parsed.slug} (${written.length} files).\n`,

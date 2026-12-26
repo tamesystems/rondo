@@ -3203,6 +3203,8 @@ const PATCH_LABELS: Record<StackPatch['op'], string> = {
   removeTransaction: 'Removed durable transaction',
   setApprovalPolicy: 'Updated approval policy',
   removeApprovalPolicy: 'Removed approval policy',
+  setDerived: 'Updated derived calculation',
+  removeDerived: 'Removed derived calculation',
 }
 
 function describeTitleRenamePatch(patch: StackPatch, baseSpec: StackSpec): string | undefined {

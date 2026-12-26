@@ -1154,7 +1154,7 @@ async function loadSelectedUdo(
   st.schemaPeek = undefined
   st.stepLiveSync = undefined
   st.stepLiveSyncLoad.cancel()
-  if (item === NEW_SERVICE) {
+  if (isBlankNewUdo(item)) {
     st.navTrail = []
     st.loadingItem = false
     st.dependencyCoverage = undefined
@@ -1163,7 +1163,7 @@ async function loadSelectedUdo(
     writePersistedNewServiceDraftId(client, client.environment, st.newServiceDraftId)
     st.catalogCollapsed ||= isNarrow(st)
     dispatchChrome(st, { type: 'RESET_FOR_UDO' })
-    applyLoadedSingleUdo(st, item, NEW_SERVICE, [], undefined)
+    applyLoadedSingleUdo(st, item, item as UdoCatalogItem & StudioSingleUdoResponse, [], undefined)
     const ticket = captureDocumentTicket(st)
     void syncUnresolvedNewServiceClaim(st, client, client.environment, ticket, onRender)
     onRender()
@@ -2071,18 +2071,71 @@ const NEW_SERVICE: UdoCatalogItem & StudioSingleUdoResponse = {
   group: '',
 }
 
+const NON_CREATABLE_FAMILIES: ReadonlySet<StudioComponentId> = new Set([
+  'jet_development',
+  'workflow',
+])
+
+function isBlankNewUdo(item: UdoCatalogItem | undefined): boolean {
+  return (
+    item === NEW_SERVICE ||
+    (item !== undefined && item.omwObjectName === '' && item.lifecycle === 'personal')
+  )
+}
+
+function starterMetaForFamily(componentId: StudioComponentId): Record<string, unknown> {
+  if (componentId === 'data_request') {
+    return { name: '', targetName: '', targetType: 'table', actionType: 'select' }
+  }
+  if (componentId === 'form_request') {
+    return { name: '', application: '', formName: '', version: 'ZJDE0001', formActions: [] }
+  }
+  if (componentId === 'rule') {
+    return { name: '', conditions: [] }
+  }
+  return { name: '' }
+}
+
+function createBlankNewUdo(
+  componentId: StudioComponentId,
+): UdoCatalogItem & StudioSingleUdoResponse {
+  if (componentId === 'orchestration') {
+    return NEW_SERVICE
+  }
+  const descriptor = STUDIO_COMPONENTS.find((c) => c.id === componentId)
+  const udoType = descriptor?.udoType ?? 'SREQ'
+  const udoSubtype = descriptor?.udoSubtype
+  return {
+    metaData: starterMetaForFamily(componentId),
+    rawEnvelope: {},
+    componentId,
+    udoType,
+    ...(udoSubtype !== undefined ? { udoSubtype } : {}),
+    omwObjectName: '',
+    lifecycle: 'personal',
+    name: '',
+    description: '',
+    productCode: '55',
+    group: '',
+  }
+}
+
 function canCreateService(
   st: StudioWorkbenchState,
   client: StudioReadClient,
   writer: StudioWriteClient,
 ) {
+  if (NON_CREATABLE_FAMILIES.has(st.componentId)) {
+    return false
+  }
+  const expectedType = STUDIO_COMPONENTS.find((c) => c.id === st.componentId)?.udoType ?? 'ORCH'
   return (
     client.mode === 'live' &&
     writer.canWriteInEnvironment &&
     isWriteAllowedEnvironment(client.environment) &&
     client.environment.trim().toUpperCase() === writer.environment.trim().toUpperCase() &&
     st.securityState === 'ready' &&
-    st.security?.udoType === 'ORCH' &&
+    st.security?.udoType === expectedType &&
     st.security.objectTypeEnabled &&
     st.security.createAuthority
   )
@@ -2091,7 +2144,7 @@ function canCreateService(
 function canSaveNew({ st, client, writeClient, doc }: DocumentActionOptions) {
   return (
     !st.creating &&
-    st.currentCatalogItem === NEW_SERVICE &&
+    isBlankNewUdo(st.currentCatalogItem) &&
     st.doc === doc &&
     doc.server.omwObjectName === '' &&
     workbenchDocumentIdentity(doc).name.trim() !== '' &&
@@ -2223,15 +2276,40 @@ function newServiceClaimTargetId(
   return `new:${st.newServiceDraftId}`
 }
 
+function buildNewServiceSaveArgs(
+  doc: WorkbenchDoc,
+  name: string,
+  snapshot: Readonly<Record<string, unknown>>,
+): readonly unknown[] {
+  const udoType = doc.server.udoType
+  if (doc.family === 'orchestration') {
+    return [udoType, { ...viewOrchestrationDraft(doc), name, rawSnapshot: snapshot }]
+  }
+  const draft = {
+    omwObjectName: '',
+    name,
+    description: workbenchDocumentIdentity(doc).description,
+    productCode: doc.server.productCode || '55',
+    lifecycle: 'personal' as const,
+    inputs: [],
+    outputs: [],
+    steps: [],
+    sourceFingerprint: doc.baseFingerprint,
+    rawSnapshot: snapshot,
+  }
+  return [udoType, draft, { metaData: snapshot }]
+}
+
 async function saveNewService(options: DocumentActionOptions) {
   const { st, client, writeClient: writer, onRender, doc } = options
-  if (doc.family !== 'orchestration' || !canSaveNew(options)) {
+  if (!canSaveNew(options)) {
     return
   }
   const name = workbenchDocumentIdentity(doc).name.trim()
   const ticket = captureDocumentTicket(st)
   const snapshot = { ...currentWireSnapshot(doc), name }
-  const draft = { ...viewOrchestrationDraft(doc), name, rawSnapshot: snapshot }
+  const udoType = doc.server.udoType
+  const saveArgs = buildNewServiceSaveArgs(doc, name, snapshot)
   const kind = 'studioLifecycleWrite'
   const environment = writer.environment
   const { endpoint, username } = client
@@ -2248,26 +2326,26 @@ async function saveNewService(options: DocumentActionOptions) {
     const targetId = newServiceClaimTargetId(st, client, environment)
     // One stable blank-creation scope per connection/family; draft identity stays in the intent payload.
     const out = await runStudioDurableIntent({
-      scopeKey: studioBlankCreationScopeKey({ endpoint, environment, username, udoType: 'ORCH' }),
+      scopeKey: studioBlankCreationScopeKey({ endpoint, environment, username, udoType }),
       releaseOnTerminal: true,
       admit: () => isDocumentTicketCurrent(st, ticket) && canCreateService(st, client, writer),
       intent: {
         kind,
         action: 'save',
         environment,
-        udoType: 'ORCH',
+        udoType,
         omwObjectName: targetId,
         draftFingerprint: lifecycleDraftFingerprint(doc),
       },
       transports: {
         studioLifecycle: {
           client: writer,
-          args: ['ORCH', draft],
+          args: saveArgs,
           isNotSent: (e) => e instanceof StudioConflictError,
         },
       },
     })
-    if (!isDocumentTicketCurrent(st, ticket) || st.doc?.family !== 'orchestration') {
+    if (!isDocumentTicketCurrent(st, ticket) || st.doc?.family !== doc.family) {
       return
     }
     assert(out.kind === kind, 'Expected a lifecycle save result')
@@ -2284,7 +2362,8 @@ async function saveNewService(options: DocumentActionOptions) {
         submittedPatches: activeWorkbenchPatches(doc),
       },
     )
-    st.currentCatalogItem = { ...NEW_SERVICE, name, lifecycle, omwObjectName }
+    const baseItem = st.currentCatalogItem ?? createBlankNewUdo(doc.family)
+    st.currentCatalogItem = { ...baseItem, name, lifecycle, omwObjectName }
     st.newServiceDraftId = undefined
     writePersistedNewServiceDraftId(client, environment, undefined)
     st.selectedOmwId = omwObjectName
@@ -2326,12 +2405,13 @@ function renderCatalogSidebar(options: {
       <div mix={sidebarTopControls}>
         <div mix={sidebarHeader}>
           {isNarrow(st) ? null : <span mix={railSectionTitle}>Catalog</span>}
-          {st.componentId === 'orchestration' &&
-          canCreateService(st, client, options.writeClient) ? (
+          {canCreateService(st, client, options.writeClient) ? (
             <Button
               size="sm"
-              disabled={st.loadingCatalog || st.creating || st.currentCatalogItem === NEW_SERVICE}
-              onPress={() => void loadSelectedUdo(st, client, NEW_SERVICE, onRender)}
+              disabled={st.loadingCatalog || st.creating || isBlankNewUdo(st.currentCatalogItem)}
+              onPress={() =>
+                void loadSelectedUdo(st, client, createBlankNewUdo(st.componentId), onRender)
+              }
             >
               + New
             </Button>
@@ -4214,7 +4294,7 @@ function renderStudioTitleMeta(st: StudioWorkbenchState, doc: WorkbenchDoc | und
   return (
     <div mix={docTitleGroup}>
       <h2 mix={docTitle} title={id.description || id.name}>
-        {st.currentCatalogItem === NEW_SERVICE && !id.name ? 'New service' : id.name}
+        {isBlankNewUdo(st.currentCatalogItem) && !id.name ? 'New service' : id.name}
       </h2>
       <code mix={monoHeaderId}>{id.omwObjectName}</code>
       <span mix={badgeNoShrink}>
@@ -4362,10 +4442,9 @@ function renderUnifiedStudioChrome(options: {
   const { securityState, security } = st
   const access = doc && documentPermissions({ doc, writeClient, securityState, security })
   const hostEnv = props.enterpriseOne?.user.environment
-  const canMutate =
-    st.currentCatalogItem === NEW_SERVICE
-      ? canCreateService(st, client, writeClient)
-      : !!access && Object.values(access.actions).some((action) => action.allowed)
+  const canMutate = isBlankNewUdo(st.currentCatalogItem)
+    ? canCreateService(st, client, writeClient)
+    : !!access && Object.values(access.actions).some((action) => action.allowed)
   const { tools, more } = renderFlowContextTools(options)
   const tabs = doc ? buildTabLabels(st, doc, stacks) : []
   return (

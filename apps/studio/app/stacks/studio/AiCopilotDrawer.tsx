@@ -9,6 +9,7 @@ import {
   type AiCopilotMessage,
   type AiCopilotProvider,
   type AiCopilotReply,
+  type DiscoveredOrchestration,
   type ResolvedAiCopilotDefaults,
 } from '@tamesystems/rondo-host'
 import {
@@ -41,6 +42,9 @@ import { buildSelectiveProposalSpec } from './copilot-diff.ts'
 export interface AiCopilotDrawerProps {
   readonly spec: StackSpec
   readonly selection?: StackSelection | undefined
+  readonly discoveredOrchestrations?: readonly DiscoveredOrchestration[] | undefined
+  /** Corporate AI policy: when set, restricts usable AI providers fail-closed to this allowlist. */
+  readonly allowedProviders?: readonly AiCopilotProvider[] | undefined
   readonly lastFailedTrace?: SimulatorCallTrace | undefined
   readonly ghostPreviewActive?: boolean | undefined
   readonly onPreviewGhostDiff?:
@@ -138,7 +142,19 @@ function saveProviderPrefs(prefs: Omit<AiCopilotConfig, 'apiKey'>): void {
 
 export interface CopilotContextOptions {
   readonly selection?: StackSelection | undefined
+  readonly discoveredOrchestrations?: readonly DiscoveredOrchestration[] | undefined
   readonly lastFailedTrace?: SimulatorCallTrace | undefined
+}
+
+/** Validates whether an AI provider is permitted under the corporate `allowedProviders` policy. */
+export function isCopilotProviderAllowed(
+  provider: AiCopilotProvider,
+  allowedProviders?: readonly AiCopilotProvider[],
+): boolean {
+  if (allowedProviders === undefined || allowedProviders.length === 0) {
+    return true
+  }
+  return allowedProviders.includes(provider)
 }
 
 function cardDisplayName(spec: StackSpec, cardId: string): string {
@@ -221,7 +237,21 @@ function summarizeRedactedTraceForCopilot(trace: SimulatorCallTrace | undefined)
   return `Last failed JDE call (business values redacted):\n${JSON.stringify(redacted, null, 2)}`
 }
 
-/** Builds the system + chat message payload grounded in the current StackSpec, active selection, contracts, and redacted failure trace. */
+function summarizeDiscoveredForCopilot(
+  discovered: readonly DiscoveredOrchestration[] | undefined,
+): string {
+  if (!discovered || discovered.length === 0) {
+    return ''
+  }
+  const lines = discovered.slice(0, 40).map((orch) => {
+    const ins = orch.inputs.map((i) => i.name).join(', ')
+    const desc = orch.description ? ` — ${orch.description}` : ''
+    return `- ${orch.name} (inputs=[${ins}])${desc}`
+  })
+  return `Discovered EnterpriseOne orchestrations available on this server:\n${lines.join('\n')}`
+}
+
+/** Builds the system + chat message payload grounded in the current StackSpec, active selection, discovered JDE orchestrations, contracts, and redacted failure trace. */
 export function buildCopilotMessages(
   spec: StackSpec,
   turns: readonly CopilotTurn[],
@@ -231,6 +261,7 @@ export function buildCopilotMessages(
   const extraParts = [
     summarizeSelectionForCopilot(context?.selection),
     summarizeContractsForCopilot(spec),
+    summarizeDiscoveredForCopilot(context?.discoveredOrchestrations),
     summarizeRedactedTraceForCopilot(context?.lastFailedTrace),
   ].filter((part): part is string => Boolean(part))
   const contextSuffix = extraParts.length > 0 ? `\n\n${extraParts.join('\n\n')}` : ''
@@ -886,8 +917,14 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
     if (clean === '' || st.busy) {
       return
     }
+    if (!isCopilotProviderAllowed(st.config.provider, handle.props.allowedProviders)) {
+      st.error = `AI provider "${st.config.provider}" is blocked by corporate AI policy. Select an approved provider in Settings.`
+      rerender()
+      return
+    }
     const messages = buildCopilotMessages(handle.props.spec, st.turns, clean, {
       selection: handle.props.selection,
+      discoveredOrchestrations: handle.props.discoveredOrchestrations,
       lastFailedTrace: handle.props.lastFailedTrace,
     })
     st.turns = [...st.turns, { id: st.nextSeq++, role: 'user', text: clean }]

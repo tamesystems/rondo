@@ -110,6 +110,11 @@ export const STUDIO_CANONICAL_ROUTES: readonly StudioRouteDescriptor[] = Object.
   defineRoute('/jderest/v2/scheduler/view', GET_OR_POST, 'read'),
   defineRoute('/jderest/discover', GET_OR_POST, 'read'),
   defineRoute('/jderest/v3/open-api-catalog3', GET_ONLY, 'read'),
+  defineRoute('/jderest/studio/importexport/export/', POST_ONLY, 'read', {
+    body: 'binary',
+    idempotent: true,
+    writeClientAllowed: true,
+  }),
   // Guarded Studio write routes (Gate 3)
   defineRoute('/jderest/studio/udo/reserve/', POST_ONLY, 'write'),
   defineRoute('/jderest/studio/udo/unreserve/', POST_ONLY, 'write'),
@@ -119,10 +124,6 @@ export const STUDIO_CANONICAL_ROUTES: readonly StudioRouteDescriptor[] = Object.
   defineRoute('/jderest/studio/udo/updatenote/', POST_ONLY, 'write'),
   defineRoute('/jderest/studio/udo/deletenote/', POST_ONLY, 'write'),
   defineRoute('/jderest/studio/clearAllUserCaches', POST_ONLY, 'write'),
-  defineRoute('/jderest/studio/importexport/export/', POST_ONLY, 'write', {
-    body: 'binary',
-    idempotent: true,
-  }),
   defineRoute('/jderest/studio/importexport/uploadFile/', POST_ONLY, 'write'),
   defineRoute('/jderest/studio/importexport/saveUploadedFile/', POST_ONLY, 'write'),
   defineRoute('/jderest/studio/workflow/create', POST_ONLY, 'write'),

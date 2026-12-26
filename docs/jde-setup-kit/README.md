@@ -15,6 +15,9 @@ This kit provides CNC administrators and Orchestrator Studio developers with eve
 3. **Starter Warehouse Handheld Orchestrations**
    - Contracts for the 4 built-in rugged Android templates (Inventory Transfer, PO Receiving, Cycle Count, Item/Location Inquiry).
    - See [WAREHOUSE_ORCHESTRATIONS.md](./WAREHOUSE_ORCHESTRATIONS.md).
+4. **Lighthouse BA Workflows (WF 1–8) & Ignition 8.3 HMI Orchestrations**
+   - Full input/output/form/table/security contracts and validated Orchestrator Studio importable UDO JSON definitions for all 8 Lighthouse BA workbenches and Ignition shop-floor HMI templates.
+   - See [LIGHTHOUSE_AND_IGNITION_ORCHESTRATIONS.md](./LIGHTHOUSE_AND_IGNITION_ORCHESTRATIONS.md).
 
 ---
 

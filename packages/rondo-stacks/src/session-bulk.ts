@@ -6,6 +6,7 @@ import {
 } from '@tamesystems/durable-effects'
 import { assertNever, isAisSessionExpiredError } from '@tamesystems/rondo-host'
 
+import { decideApproval } from './approval-decision.ts'
 import {
   holdStackBulkLock,
   readBulkLedgerAsync,
@@ -14,6 +15,7 @@ import {
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
 import { isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
+import { evaluateExpr } from './eval.ts'
 import {
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
   type SessionExecutionEnvelope,
@@ -995,6 +997,102 @@ function prepBulk(
   return host.prepareAction?.(bulk.binding, evaluated, token)
 }
 
+function evaluateBulkRowApproval(
+  host: SessionControllerHost,
+  policy: NonNullable<
+    NonNullable<ReturnType<SessionControllerHost['getSpec']>>['approvals']
+  >[string],
+  amountExpr: TableBulkActionSpec['approvalAmountExpr'],
+  row: Readonly<Record<string, unknown>>,
+  rowIndex: number,
+  nowMs: number,
+): string | undefined {
+  const ctx = host.context(row)
+  const decision = decideApproval({
+    tiers: policy.tiers,
+    amountValue: evaluateExpr(amountExpr ?? policy.amountExpr, ctx),
+    operatorRoles: ctx.roles ?? [],
+    submittedAtMs: undefined,
+    nowMs,
+  })
+  if (decision.authorized) {
+    return undefined
+  }
+  const tierLabel = decision.requiredTier?.label ?? 'higher'
+  const reason =
+    decision.blockedReason ?? `Row ${rowIndex + 1} requires ${tierLabel} approval authority.`
+  return `Row ${rowIndex + 1} blocked by ${policy.label}: ${reason}`
+}
+
+function checkBulkApprovalPolicy(
+  host: SessionControllerHost,
+  bulk: TableBulkActionSpec,
+  rows: readonly Readonly<Record<string, unknown>>[],
+): string | undefined {
+  const policyId = bulk.approvalPolicyId?.trim()
+  if (!policyId) {
+    return undefined
+  }
+  const policy = host.getSpec()?.approvals?.[policyId]
+  if (policy === undefined) {
+    return `Approval policy "${policyId}" is not declared on this Stack; bulk action blocked.`
+  }
+  const nowMs = host.env.now()
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]
+    const denial =
+      row === undefined
+        ? undefined
+        : evaluateBulkRowApproval(host, policy, bulk.approvalAmountExpr, row, i, nowMs)
+    if (denial !== undefined) {
+      return denial
+    }
+  }
+  return undefined
+}
+
+function blockOnBulkApprovalPolicy(
+  host: SessionControllerHost,
+  bulk: TableBulkActionSpec,
+  rows: readonly Readonly<Record<string, unknown>>[],
+): boolean {
+  const approvalDenial = checkBulkApprovalPolicy(host, bulk, rows)
+  if (approvalDenial === undefined) {
+    return false
+  }
+  host.setNotice({
+    status: 'failure',
+    headline: `${bulk.label} blocked by approval policy`,
+    guidance: `${approvalDenial} Nothing was sent to JD Edwards.`,
+  })
+  host.notify()
+  return true
+}
+
+function resolveBulkStartContext(
+  host: SessionControllerHost,
+  bulk: TableBulkActionSpec,
+  binding: OrchestrationBinding,
+  rows: readonly Readonly<Record<string, unknown>>[],
+  preparedArg?: PreparedActionEnvelope<readonly PreparedBulkRow[]>,
+) {
+  const spec = host.getSpec()
+  if (
+    host.isDisposed() ||
+    host.getEnterpriseOne() === undefined ||
+    spec === undefined ||
+    blockOnBulkApprovalPolicy(host, bulk, rows)
+  ) {
+    return undefined
+  }
+  const effectScope = resolveBulkEffectScope(host, spec.meta.id)
+  const prepared = preparedArg ?? prepBulk(host, bulk, binding, rows)
+  if (effectScope === undefined || prepared === undefined) {
+    return undefined
+  }
+  return { spec, effectScope, prepared }
+}
+
 export async function executeSessionBulk(
   host: SessionControllerHost,
   bulk: TableBulkActionSpec,
@@ -1003,15 +1101,11 @@ export async function executeSessionBulk(
   onSuccessClear?: () => void,
   preparedArg?: PreparedActionEnvelope<readonly PreparedBulkRow[]>,
 ): Promise<void> {
-  const spec = host.getSpec()
-  if (host.isDisposed() || host.getEnterpriseOne() === undefined || spec === undefined) {
+  const start = resolveBulkStartContext(host, bulk, binding, rows, preparedArg)
+  if (start === undefined) {
     return
   }
-  const effectScope = resolveBulkEffectScope(host, spec.meta.id)
-  const prepared = preparedArg ?? prepBulk(host, bulk, binding, rows)
-  if (effectScope === undefined || prepared === undefined) {
-    return
-  }
+  const { spec, effectScope, prepared } = start
   const isFresh = (): boolean => host.isPreparedEnvelopeFresh?.(prepared) === true
   if (binding.mode === 'mutation') {
     await host.awaitHydration()
@@ -1117,6 +1211,16 @@ export function runSessionBulkAction(
   }
   const binding = spec.orchestrations[bulk.binding]
   if (binding === undefined || host.blockIfBulkGridInvalid(spec, bulk, rows)) {
+    return
+  }
+  const approvalDenial = checkBulkApprovalPolicy(host, bulk, rows)
+  if (approvalDenial !== undefined) {
+    host.setNotice({
+      status: 'failure',
+      headline: `${bulk.label} blocked by approval policy`,
+      guidance: `${approvalDenial} Nothing was sent to JD Edwards.`,
+    })
+    host.notify()
     return
   }
   const confirms =

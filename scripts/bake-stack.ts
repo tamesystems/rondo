@@ -14,6 +14,12 @@ import {
   buildLotQaDispositionStack,
   buildSupplyChainCafeOneStack,
 } from '../apps/studio/app/stacks/lighthouse-wave3-templates.ts'
+import {
+  parseStackTrustManifest,
+  renderStackTrustManifestScript,
+  TRUST_MANIFEST_FILE,
+  type StackTrustManifest,
+} from '../packages/rondo-host/src/trust-manifest.ts'
 import { readBuildVersion, versionIn } from '../packages/rondo-packager/src/build-version.ts'
 import {
   bakeStackClassicPageZip,
@@ -71,6 +77,9 @@ export interface ParsedBakeArgs {
   readonly ignitionMode?: 'baked' | 'catalog' | undefined
   readonly ignitionGatewayUrl?: string | undefined
   readonly nativePerspectiveOnly?: boolean | undefined
+  readonly trustManifestPath?: string | undefined
+  readonly trustKeys?: readonly string[] | undefined
+  readonly trustEnvs?: readonly string[] | undefined
 }
 
 function readFlagValue(args: readonly string[], prefix: string): string | undefined {
@@ -115,10 +124,62 @@ function readOptionalBakeFlags(
   return out
 }
 
+function readAllFlagValues(args: readonly string[], prefix: string): readonly string[] {
+  return args.filter((arg) => arg.startsWith(prefix)).map((arg) => arg.slice(prefix.length))
+}
+
+function parseInlineTrustPins(
+  trustKeys: readonly string[],
+  trustEnvs: readonly string[],
+): StackTrustManifest {
+  const publicKeys: Record<string, string> = {}
+  for (const entry of trustKeys) {
+    const eq = entry.indexOf('=')
+    if (eq <= 0 || eq === entry.length - 1) {
+      throw new Error('Trust key flags must use --trust-key=<keyId>=<publicKeyHex>.')
+    }
+    publicKeys[entry.slice(0, eq).trim()] = entry.slice(eq + 1).trim()
+  }
+  const allowedEnvironments = trustEnvs.map((e) => e.trim()).filter(Boolean)
+  const checked = parseStackTrustManifest({ version: 1, publicKeys, allowedEnvironments })
+  if (!checked.ok) {
+    throw new Error(`Invalid inline trust pin flags: ${checked.error}`)
+  }
+  return checked.manifest
+}
+
+/** Resolves `--trust-manifest=<path>` or `--trust-key=<id>=<hex>` + `--trust-env=<ENV>` CLI flags into a validated `StackTrustManifest`. */
+export function resolveBakeTrustManifest(
+  parsed: Pick<ParsedBakeArgs, 'trustManifestPath' | 'trustKeys' | 'trustEnvs'>,
+): StackTrustManifest | undefined {
+  const manifestPath = parsed.trustManifestPath?.trim() ?? ''
+  const trustKeys = parsed.trustKeys ?? []
+  const trustEnvs = parsed.trustEnvs ?? []
+  const hasPath = manifestPath !== ''
+  const hasInline = trustKeys.length > 0 || trustEnvs.length > 0
+  if (!hasPath && !hasInline) {
+    return undefined
+  }
+  if (hasPath && hasInline) {
+    throw new Error(
+      'Use either --trust-manifest=<path> or --trust-key/--trust-env flags, not both.',
+    )
+  }
+  if (hasPath) {
+    const raw: unknown = JSON.parse(readFileSync(resolve(manifestPath), 'utf8'))
+    const checked = parseStackTrustManifest(raw)
+    if (!checked.ok) {
+      throw new Error(`Invalid trust manifest: ${checked.error}`)
+    }
+    return checked.manifest
+  }
+  return parseInlineTrustPins(trustKeys, trustEnvs)
+}
+
 export function parseBakeArgs(args: readonly string[]): ParsedBakeArgs | string {
   const source = args.find((arg) => !arg.startsWith('--'))
   if (source === undefined) {
-    return 'Usage: pnpm stack:bake <held-orders|address-book|handheld-transfer|path/to/stack.json> [--target=e1|android|ios|ignition] [--out=path] [--package=org.example.app] [--ais-url=https://...] [--scanner=keyboard-wedge] [--project=Name] [--profile=default]'
+    return 'Usage: pnpm stack:bake <held-orders|address-book|handheld-transfer|path/to/stack.json> [--target=e1|android|ios|ignition] [--out=path] [--package=org.example.app] [--ais-url=https://...] [--scanner=keyboard-wedge] [--project=Name] [--profile=default] [--trust-manifest=path | --trust-key=id=hex --trust-env=JPD920]'
   }
   const rawTarget = (readFlagValue(args, '--target=') ?? 'e1') as BuildTarget
   if (!VALID_TARGETS.has(rawTarget)) {
@@ -128,10 +189,16 @@ export function parseBakeArgs(args: readonly string[]): ParsedBakeArgs | string 
   if (!scanner.ok) {
     return scanner.error
   }
+  const trustManifestPath = readFlagValue(args, '--trust-manifest=')
+  const trustKeys = readAllFlagValues(args, '--trust-key=')
+  const trustEnvs = readAllFlagValues(args, '--trust-env=')
   return {
     source,
     target: rawTarget,
     scannerPreset: scanner.value,
+    ...(trustManifestPath !== undefined ? { trustManifestPath } : {}),
+    ...(trustKeys.length > 0 ? { trustKeys } : {}),
+    ...(trustEnvs.length > 0 ? { trustEnvs } : {}),
     ...readOptionalBakeFlags(args),
   }
 }
@@ -205,7 +272,13 @@ function ensureFreshStudioDist(distDir: string, root: string, version: string): 
   }
 }
 
-async function bakeClassicPage(spec: StackSpec, root: string, version: string, out?: string) {
+async function bakeClassicPage(
+  spec: StackSpec,
+  root: string,
+  version: string,
+  out?: string,
+  trustManifest?: StackTrustManifest,
+) {
   const distDir = join(root, 'apps/studio/dist')
   ensureFreshStudioDist(distDir, root, version)
   const hasScripts = Object.keys(spec.scripts ?? {}).length > 0
@@ -216,6 +289,7 @@ async function bakeClassicPage(spec: StackSpec, root: string, version: string, o
     version,
     entryScriptPath,
     extraAssets,
+    ...(trustManifest !== undefined ? { trustManifest } : {}),
   })
   const outputPath = resolve(out ?? join('release', `${spec.meta.id}-classic-page-${version}.zip`))
   mkdirSync(dirname(outputPath), { recursive: true })
@@ -244,6 +318,7 @@ async function main(): Promise<void> {
   }
   const root = resolve('.')
   const version = readBuildVersion(root)
+  const trustManifest = resolveBakeTrustManifest(parsed)
   if (parsed.target === 'android' || parsed.target === 'ios') {
     const outputDir = resolve(
       parsed.out ?? join('release', `${spec.meta.id}-${parsed.target}-${version}`),
@@ -256,6 +331,13 @@ async function main(): Promise<void> {
       defaultAisUrl: parsed.aisUrl,
       scannerPreset: parsed.scannerPreset,
     })
+    if (trustManifest !== undefined) {
+      writeFileSync(
+        join(result.outputDir, TRUST_MANIFEST_FILE),
+        renderStackTrustManifestScript(trustManifest),
+        'utf8',
+      )
+    }
     const label = parsed.target === 'ios' ? 'iOS / Expo' : 'Android'
     process.stdout.write(
       `Baked ${label} project "${spec.meta.title}" (${result.androidPackage}, ${result.files.length} files) -> ${result.outputDir}\n`,
@@ -283,7 +365,7 @@ async function main(): Promise<void> {
     )
     return
   }
-  await bakeClassicPage(spec, root, version, parsed.out)
+  await bakeClassicPage(spec, root, version, parsed.out, trustManifest)
 }
 
 if (import.meta.main) {

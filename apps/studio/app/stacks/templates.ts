@@ -851,6 +851,14 @@ function triageSplitBlock(): StackSpec['cards'][number]['blocks'][number] {
                       Release_Reason: { $state: 'reason' },
                     },
                     confirm: true,
+                    onSuccess: [
+                      {
+                        type: 'callOrchestration',
+                        binding: 'loadQueue',
+                        inputs: {},
+                        targetStateKey: 'orders',
+                      },
+                    ],
                   },
                 ],
               },

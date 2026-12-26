@@ -1006,6 +1006,7 @@ function renderAttachmentRow(options: {
   readonly nativeMo: Extract<StackBlock, { kind: 'attachments' }>['mediaObject']
   readonly canPreviewBinary: boolean
   readonly activePreview: InlinePreviewState | undefined
+  readonly splitPreview: boolean
   readonly stateKey: string
   readonly ctx: EvalContext
   readonly disabled: boolean
@@ -1017,6 +1018,7 @@ function renderAttachmentRow(options: {
     nativeMo,
     canPreviewBinary,
     activePreview,
+    splitPreview,
     stateKey,
     ctx,
     disabled,
@@ -1064,7 +1066,7 @@ function renderAttachmentRow(options: {
           </Button>
         ) : null}
       </div>
-      {isViewing && activePreview !== undefined
+      {!splitPreview && isViewing && activePreview !== undefined
         ? renderInlineDocumentViewer({
             preview: activePreview,
             stateKey,
@@ -1082,13 +1084,23 @@ function renderAttachmentItemsList(options: {
   readonly nativeMo: Extract<StackBlock, { kind: 'attachments' }>['mediaObject']
   readonly allowInlinePreview: boolean
   readonly activePreview: InlinePreviewState | undefined
+  readonly splitPreview: boolean
   readonly stateKey: string
   readonly ctx: EvalContext
   readonly disabled: boolean
   readonly callbacks: BlockCallbacks
 }): RemixNode {
-  const { items, nativeMo, allowInlinePreview, activePreview, stateKey, ctx, disabled, callbacks } =
-    options
+  const {
+    items,
+    nativeMo,
+    allowInlinePreview,
+    activePreview,
+    splitPreview,
+    stateKey,
+    ctx,
+    disabled,
+    callbacks,
+  } = options
   if (items.length === 0) {
     return null
   }
@@ -1105,6 +1117,7 @@ function renderAttachmentItemsList(options: {
           nativeMo,
           canPreviewBinary,
           activePreview,
+          splitPreview,
           stateKey,
           ctx,
           disabled,
@@ -1148,6 +1161,27 @@ function attachmentSummaryLabel(noteCount: number, fileCount: number): string | 
   return parts.length > 0 ? parts.join(' · ') : undefined
 }
 
+function resolveAttachmentPreviewLayout(
+  block: Extract<StackBlock, { kind: 'attachments' }>,
+  items: readonly AttachmentLinkItem[],
+  stateKey: string,
+  ctx: EvalContext,
+) {
+  const allowInlinePreview = block.preview === 'inline' || block.preview === 'split'
+  const activePreview = allowInlinePreview ? readInlinePreview(ctx.state, stateKey) : undefined
+  const isSplitActive = block.preview === 'split' && activePreview !== undefined
+  const previewMatchedItem =
+    !isSplitActive && items.some((it) => isPreviewForItem(activePreview, it))
+  const showSideViewer = activePreview !== undefined && (!previewMatchedItem || isSplitActive)
+  return {
+    allowInlinePreview,
+    activePreview,
+    isSplitActive,
+    showSideViewer,
+    previewAttr: isSplitActive ? 'split' : (block.preview ?? 'inline'),
+  }
+}
+
 export function renderAttachmentsBlock(
   block: Extract<StackBlock, { kind: 'attachments' }>,
   ctx: EvalContext,
@@ -1168,10 +1202,7 @@ export function renderAttachmentsBlock(
   const noteEntries = parseAttachmentNoteEntries(noteText)
   const noteAddedAt = readPath(ctx.state, `__mo_note_added_${stateKey}`)
   const justAddedNote = typeof noteAddedAt === 'number' && Date.now() - noteAddedAt < 60_000
-  const hasData = statusVm.status === 'ready'
-  const allowInlinePreview = block.preview === 'inline' || block.preview === 'split'
-  const activePreview = allowInlinePreview ? readInlinePreview(ctx.state, stateKey) : undefined
-  const previewMatchedItem = items.some((it) => isPreviewForItem(activePreview, it))
+  const layout = resolveAttachmentPreviewLayout(block, items, stateKey, ctx)
   const summaryLabel = attachmentSummaryLabel(noteEntries.length, items.length)
 
   return (
@@ -1179,6 +1210,7 @@ export function renderAttachmentsBlock(
       key={block.id}
       aria-label={block.title}
       aria-busy={statusVm.refreshing ? 'true' : undefined}
+      data-attachment-preview={layout.previewAttr}
       mix={[card, attachCard]}
     >
       <div mix={attachHeader}>
@@ -1196,36 +1228,49 @@ export function renderAttachmentsBlock(
           {statusVm.actionLabel}
         </Button>
       </div>
-      <div mix={docViewerCol}>
-        {renderAttachmentNotes(noteEntries, justAddedNote)}
-        {renderAttachmentItemsList({
-          items,
-          nativeMo: block.mediaObject,
-          allowInlinePreview,
-          activePreview,
-          stateKey,
-          ctx,
-          disabled,
-          callbacks,
-        })}
-        {activePreview !== undefined && !previewMatchedItem
-          ? renderInlineDocumentViewer({ preview: activePreview, stateKey, ctx, callbacks })
+      <div mix={layout.isSplitActive ? docSplitWrap : docViewerCol}>
+        <div mix={docViewerCol}>
+          {renderAttachmentNotes(noteEntries, justAddedNote)}
+          {renderAttachmentItemsList({
+            items,
+            nativeMo: block.mediaObject,
+            allowInlinePreview: layout.allowInlinePreview,
+            activePreview: layout.activePreview,
+            splitPreview: layout.isSplitActive,
+            stateKey,
+            ctx,
+            disabled,
+            callbacks,
+          })}
+          {statusVm.status !== 'ready' ? (
+            <p mix={[muted, emptyState]}>{statusVm.emptyMessage}</p>
+          ) : null}
+          {renderAttachmentNoteComposer({
+            block,
+            ctx,
+            stateKey,
+            draftKey,
+            draftText,
+            disabled,
+            callbacks,
+          })}
+          {renderAttachmentBinaryUploader({ block, stateKey, disabled, callbacks })}
+        </div>
+        {layout.showSideViewer && layout.activePreview !== undefined
+          ? renderInlineDocumentViewer({ preview: layout.activePreview, stateKey, ctx, callbacks })
           : null}
-        {!hasData ? <p mix={[muted, emptyState]}>{statusVm.emptyMessage}</p> : null}
-        {renderAttachmentNoteComposer({
-          block,
-          ctx,
-          stateKey,
-          draftKey,
-          draftText,
-          disabled,
-          callbacks,
-        })}
-        {renderAttachmentBinaryUploader({ block, stateKey, disabled, callbacks })}
       </div>
     </section>
   )
 }
+
+const docSplitWrap = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(220px, 0.9fr) minmax(280px, 1.3fr)',
+  gap: '12px',
+  alignItems: 'start',
+  minWidth: 0,
+})
 
 const attachHeaderTitleGroup = css({
   display: 'flex',

@@ -11,6 +11,8 @@ export interface JdeSetupKitOptions {
   readonly productCode?: string | undefined
   readonly environment?: string | undefined
   readonly includeWarehouse?: boolean | undefined
+  readonly includeLighthouse?: boolean | undefined
+  readonly includeIgnition?: boolean | undefined
 }
 
 export interface JdeSetupKitResult {
@@ -21,6 +23,11 @@ export interface JdeSetupKitResult {
   readonly files: readonly string[]
 }
 
+interface UdoStepTemplate {
+  readonly subType: 'DATA_REQUEST' | 'FORM_REQUEST' | 'ATTACHMENTS' | 'REPORT'
+  readonly summary: string
+}
+
 interface UdoOrchestrationTemplate {
   readonly omwObjectName: string
   readonly description: string
@@ -28,10 +35,13 @@ interface UdoOrchestrationTemplate {
   readonly securityRoles: readonly string[]
   readonly inputs: readonly {
     readonly name: string
-    readonly type: string
+    readonly type: 'String' | 'Numeric' | 'Boolean' | 'Date' | 'Array' | 'Object' | 'File'
     readonly required: boolean
   }[]
-  readonly stepSummary: readonly string[]
+  readonly outputs?:
+    | readonly { readonly name: string; readonly type: 'String' | 'Numeric' | 'Array' | 'Object' }[]
+    | undefined
+  readonly stepSummary: readonly (string | UdoStepTemplate)[]
 }
 
 const F55STACKS_COLUMNS = [
@@ -176,11 +186,20 @@ const CATALOG_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
       { name: 'MODE', type: 'String', required: true },
       { name: 'STATUS', type: 'String', required: true },
       { name: 'NOTES', type: 'String', required: false },
+      { name: 'EXPECTED_LIVE_SHA256', type: 'String', required: true },
       { name: 'SPEC_JSON', type: 'String', required: true },
     ],
     stepSummary: [
-      'AttachmentRequest GT55STACKS PutText under key ${STACK_ID}_v${VERSION}',
-      'TableUpdate F55STACKS upsert KY=STACK_ID, ROLE=ROLE, VER=VERSION, STAT=STATUS, OBNM=${STACK_ID}_v${VERSION}',
+      {
+        subType: 'ATTACHMENTS',
+        summary:
+          'AttachmentRequest GT55STACKS verify EXPECTED_LIVE_SHA256 and PutText under key ${STACK_ID}_v${VERSION}',
+      },
+      {
+        subType: 'FORM_REQUEST',
+        summary:
+          'TableUpdate F55STACKS upsert KY=STACK_ID, ROLE=ROLE, VER=VERSION, STAT=STATUS, OBNM=${STACK_ID}_v${VERSION}',
+      },
     ],
   },
   {
@@ -193,17 +212,26 @@ const CATALOG_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
       { name: 'STACK_ID', type: 'String', required: true },
       { name: 'TARGET_VERSION', type: 'String', required: true },
       { name: 'REASON', type: 'String', required: true },
+      { name: 'EXPECTED_LIVE_SHA256', type: 'String', required: true },
     ],
     stepSummary: [
-      'AttachmentRequest GT55STACKS verify key ${STACK_ID}_v${TARGET_VERSION}',
-      'TableUpdate F55STACKS set VER=TARGET_VERSION, OBNM=${STACK_ID}_v${TARGET_VERSION} where KY=STACK_ID',
+      {
+        subType: 'ATTACHMENTS',
+        summary:
+          'AttachmentRequest GT55STACKS verify EXPECTED_LIVE_SHA256 and archive key ${STACK_ID}_v${TARGET_VERSION}',
+      },
+      {
+        subType: 'FORM_REQUEST',
+        summary:
+          'TableUpdate F55STACKS set VER=TARGET_VERSION, OBNM=${STACK_ID}_v${TARGET_VERSION} where KY=STACK_ID',
+      },
     ],
   },
 ]
 
 const WAREHOUSE_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
   {
-    omwObjectName: 'ORCH_STOCK_LOOKUP',
+    omwObjectName: 'ORCH_GET_ITEM_AVAILABILITY',
     description:
       'Query F41021 on-hand item availability by BranchPlant, ItemNumber, and optional Location.',
     mode: 'query',
@@ -213,7 +241,10 @@ const WAREHOUSE_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
       { name: 'ItemNumber', type: 'String', required: true },
       { name: 'Location', type: 'String', required: false },
     ],
-    stepSummary: ['DataRequest F41021 returning LOCN, LOTN, PQOH, UOM1'],
+    outputs: [{ name: 'rows', type: 'Array' }],
+    stepSummary: [
+      { subType: 'DATA_REQUEST', summary: 'DataRequest F41021 returning LOCN, LOTN, PQOH, UOM1' },
+    ],
   },
   {
     omwObjectName: 'ORCH_INVENTORY_TRANSFER',
@@ -229,10 +260,13 @@ const WAREHOUSE_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
       { name: 'Quantity', type: 'Numeric', required: true },
       { name: 'UnitOfMeasure', type: 'String', required: false },
     ],
-    stepSummary: ['FormRequest P4113_W4113A Inventory Transfer'],
+    outputs: [{ name: 'DocumentNumber', type: 'String' }],
+    stepSummary: [
+      { subType: 'FORM_REQUEST', summary: 'FormRequest P4113_W4113A Inventory Transfer' },
+    ],
   },
   {
-    omwObjectName: 'ORCH_PO_OPEN_LINES',
+    omwObjectName: 'ORCH_GET_OPEN_PO_LINES',
     description: 'Query open Purchase Order lines from F4311.',
     mode: 'query',
     securityRoles: ['WH_OP'],
@@ -241,10 +275,16 @@ const WAREHOUSE_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
       { name: 'OrderNumber', type: 'String', required: true },
       { name: 'OrderType', type: 'String', required: false },
     ],
-    stepSummary: ['DataRequest F4311 returning LNID, LITM, DSC1, UOPN, UOM, LOCN'],
+    outputs: [{ name: 'rows', type: 'Array' }],
+    stepSummary: [
+      {
+        subType: 'DATA_REQUEST',
+        summary: 'DataRequest F4311 returning LNID, LITM, DSC1, UOPN, UOM, LOCN',
+      },
+    ],
   },
   {
-    omwObjectName: 'ORCH_PO_RECEIPT',
+    omwObjectName: 'ORCH_POST_PO_RECEIPT',
     description: 'Post Purchase Order Receipt via P4312 / W4312F.',
     mode: 'mutation',
     securityRoles: ['WH_OP'],
@@ -257,10 +297,11 @@ const WAREHOUSE_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
       { name: 'Location', type: 'String', required: true },
       { name: 'LotNumber', type: 'String', required: false },
     ],
-    stepSummary: ['FormRequest P4312_W4312F PO Receipts'],
+    outputs: [{ name: 'ReceiptDocument', type: 'String' }],
+    stepSummary: [{ subType: 'FORM_REQUEST', summary: 'FormRequest P4312_W4312F PO Receipts' }],
   },
   {
-    omwObjectName: 'ORCH_CYCLE_COUNT_LINES',
+    omwObjectName: 'ORCH_GET_CYCLE_COUNT_LINES',
     description: 'Query Cycle Count sheet lines from F4141.',
     mode: 'query',
     securityRoles: ['WH_OP'],
@@ -269,10 +310,16 @@ const WAREHOUSE_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
       { name: 'CycleNumber', type: 'String', required: true },
       { name: 'Location', type: 'String', required: false },
     ],
-    stepSummary: ['DataRequest F4141 returning LITM, LOCN, LOTN, TQOH, UOM1'],
+    outputs: [{ name: 'rows', type: 'Array' }],
+    stepSummary: [
+      {
+        subType: 'DATA_REQUEST',
+        summary: 'DataRequest F4141 returning LITM, LOCN, LOTN, TQOH, UOM1',
+      },
+    ],
   },
   {
-    omwObjectName: 'ORCH_CYCLE_COUNT_POST',
+    omwObjectName: 'ORCH_SUBMIT_CYCLE_COUNT',
     description: 'Post physical Cycle Count quantity (0 allowed) via P41240 / W41240A.',
     mode: 'mutation',
     securityRoles: ['WH_OP'],
@@ -284,12 +331,477 @@ const WAREHOUSE_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
       { name: 'LotNumber', type: 'String', required: false },
       { name: 'CountedQuantity', type: 'Numeric', required: true },
     ],
-    stepSummary: ['FormRequest P41240_W41240A Cycle Count Entry'],
+    outputs: [{ name: 'Status', type: 'String' }],
+    stepSummary: [
+      { subType: 'FORM_REQUEST', summary: 'FormRequest P41240_W41240A Cycle Count Entry' },
+    ],
   },
+]
+
+function udoContract(
+  omwObjectName: string,
+  description: string,
+  mode: 'query' | 'mutation',
+  securityRoles: readonly string[],
+  subType: UdoStepTemplate['subType'],
+  summary: string,
+  inputs: UdoOrchestrationTemplate['inputs'],
+): UdoOrchestrationTemplate {
+  return {
+    omwObjectName,
+    description,
+    mode,
+    securityRoles,
+    inputs,
+    stepSummary: [{ subType, summary }],
+  }
+}
+
+const LIGHTHOUSE_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
+  // WF 1: Cycle Count Approval
+  udoContract(
+    'ORCH_GET_CYCLE_COUNT_VARIANCES',
+    'Query F4141 cycle count variances by BranchPlant and CycleNumber.',
+    'query',
+    ['INV_SUPERVISOR'],
+    'DATA_REQUEST',
+    'DataRequest F4141 returning CYNO, LITM, LOCN, LOTN, TQOH, CNTQ, VARIANCE_AMT, SUBMITTED_AT',
+    [
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'CycleNumber', type: 'String', required: false },
+    ],
+  ),
+  udoContract(
+    'ORCH_LAUNCH_CYCLE_COUNT',
+    'Launch R41411 Cycle Count Print/Select batch job.',
+    'mutation',
+    ['INV_SUPERVISOR'],
+    'REPORT',
+    'ReportRequest R41411 ZJDE0001 Cycle Count Select',
+    [{ name: 'BranchPlant', type: 'String', required: true }],
+  ),
+  udoContract(
+    'ORCH_APPROVE_COUNT_VARIANCE',
+    'Approve Cycle Count variance via P41240 / W41240A.',
+    'mutation',
+    ['INV_SUPERVISOR', 'INV_MANAGER'],
+    'FORM_REQUEST',
+    'FormRequest P41240_W41240A Approve Cycle Count Variance',
+    [
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'CycleNumber', type: 'String', required: true },
+      { name: 'ItemNumber', type: 'String', required: true },
+      { name: 'Location', type: 'String', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_REQUEST_RECOUNT',
+    'Flag Cycle Count line for floor recount via P41240 / W41240A.',
+    'mutation',
+    ['INV_SUPERVISOR'],
+    'FORM_REQUEST',
+    'FormRequest P41240_W41240A Request Recount',
+    [
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'CycleNumber', type: 'String', required: true },
+      { name: 'ItemNumber', type: 'String', required: true },
+      { name: 'Reason', type: 'String', required: true },
+    ],
+  ),
+  // WF 2: Customer Onboarding
+  udoContract(
+    'ORCH_CHECK_CUSTOMER_DUPLICATE',
+    'Check duplicate F0101 Address Book accounts by AlphaName and TaxId.',
+    'query',
+    ['AR_CLERK'],
+    'DATA_REQUEST',
+    'DataRequest F0101 returning AN8, ALPH, TAX, AT1',
+    [
+      { name: 'AlphaName', type: 'String', required: true },
+      { name: 'TaxId', type: 'String', required: false },
+    ],
+  ),
+  udoContract(
+    'ORCH_CREATE_CUSTOMER',
+    'Create Address Book record via P01012 / W01012A.',
+    'mutation',
+    ['AR_CLERK'],
+    'FORM_REQUEST',
+    'FormRequest P01012_W01012A Create Address Book',
+    [
+      { name: 'AlphaName', type: 'String', required: true },
+      { name: 'TaxId', type: 'String', required: true },
+      { name: 'SearchType', type: 'String', required: true },
+      { name: 'BranchPlant', type: 'String', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_SETUP_CUSTOMER_CREDIT',
+    'Configure Customer Master credit & billing defaults via P03013 / W03013B.',
+    'mutation',
+    ['AR_CLERK'],
+    'FORM_REQUEST',
+    'FormRequest P03013_W03013B Setup Customer Credit',
+    [
+      { name: 'AddressNumber', type: 'String', required: true },
+      { name: 'CreditLimit', type: 'Numeric', required: true },
+      { name: 'PaymentTerms', type: 'String', required: true },
+      { name: 'CurrencyCode', type: 'String', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_UPLOAD_CUSTOMER_W9',
+    'Upload customer W-9 / credit packet to GT0101 Media Object.',
+    'mutation',
+    ['AR_CLERK'],
+    'ATTACHMENTS',
+    'AttachmentRequest GT0101 UploadFile W-9 packet',
+    [
+      { name: 'AddressNumber', type: 'String', required: true },
+      { name: 'FileName', type: 'String', required: true },
+    ],
+  ),
+  // WF 3: Equipment Inspection & Maintenance WO
+  udoContract(
+    'ORCH_GET_ASSET_DETAIL',
+    'Query Equipment Master F1201 detail by AssetNumber.',
+    'query',
+    ['MAINT_TECH'],
+    'DATA_REQUEST',
+    'DataRequest F1201 returning NUMB, ASID, DL01, EQST',
+    [{ name: 'AssetNumber', type: 'String', required: true }],
+  ),
+  udoContract(
+    'ORCH_GET_ASSET_WORK_ORDERS',
+    'Query recent Equipment Work Orders from F4801.',
+    'query',
+    ['MAINT_TECH'],
+    'DATA_REQUEST',
+    'DataRequest F4801 returning DOCO, DL01, SRST, PRTS',
+    [{ name: 'AssetNumber', type: 'String', required: true }],
+  ),
+  udoContract(
+    'ORCH_CREATE_CAM_WO',
+    'Create Equipment Maintenance Work Order via P13714 / W13714A.',
+    'mutation',
+    ['MAINT_TECH'],
+    'FORM_REQUEST',
+    'FormRequest P13714_W13714A Create Maintenance WO',
+    [
+      { name: 'AssetNumber', type: 'String', required: true },
+      { name: 'MeterHours', type: 'Numeric', required: true },
+      { name: 'Priority', type: 'String', required: true },
+      { name: 'FaultDescription', type: 'String', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_GET_ASSET_NOTES',
+    'List GT1201 Equipment Media Object notes and attachments.',
+    'query',
+    ['MAINT_TECH'],
+    'ATTACHMENTS',
+    'AttachmentRequest GT1201 List',
+    [{ name: 'AssetNumber', type: 'String', required: true }],
+  ),
+  udoContract(
+    'ORCH_ADD_ASSET_NOTE',
+    'Add GT1201 Equipment inspection note.',
+    'mutation',
+    ['MAINT_TECH'],
+    'ATTACHMENTS',
+    'AttachmentRequest GT1201 AddText',
+    [
+      { name: 'AssetNumber', type: 'String', required: true },
+      { name: 'NoteText', type: 'String', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_UPLOAD_DEFECT_PHOTO',
+    'Upload defect photo to GT4801 Work Order Media Object.',
+    'mutation',
+    ['MAINT_TECH'],
+    'ATTACHMENTS',
+    'AttachmentRequest GT4801 UploadFile',
+    [
+      { name: 'WorkOrderNumber', type: 'String', required: true },
+      { name: 'FileName', type: 'String', required: true },
+    ],
+  ),
+  // WF 4: AP 3-Way Match Voucher Exceptions
+  udoContract(
+    'ORCH_GET_AP_EXCEPTIONS',
+    'Query F0411 AP voucher exceptions with variance amounts and SLA timestamps.',
+    'query',
+    ['AP_ANALYST'],
+    'DATA_REQUEST',
+    'DataRequest F0411 returning DOC, VINV, AN8, AG, VARIANCE_AMOUNT, PSTC, SUBMITTED_AT',
+    [{ name: 'Company', type: 'String', required: false }],
+  ),
+  udoContract(
+    'ORCH_AP_VOUCHER_DECISION',
+    'Approve, hold, or reject AP voucher exception via P0411 / W0411A.',
+    'mutation',
+    ['AP_ANALYST', 'AP_MANAGER', 'AP_CONTROLLER'],
+    'FORM_REQUEST',
+    'FormRequest P0411_W0411A Voucher Decision',
+    [
+      { name: 'VoucherNumber', type: 'String', required: true },
+      { name: 'Decision', type: 'String', required: true },
+      { name: 'Reason', type: 'String', required: false },
+    ],
+  ),
+  udoContract(
+    'ORCH_GET_VOUCHER_NOTES',
+    'List GT0411 voucher invoice PDFs and notes.',
+    'query',
+    ['AP_ANALYST'],
+    'ATTACHMENTS',
+    'AttachmentRequest GT0411 List',
+    [{ name: 'VoucherNumber', type: 'String', required: true }],
+  ),
+  udoContract(
+    'ORCH_ADD_VOUCHER_NOTE',
+    'Append audit note to GT0411 voucher Media Object.',
+    'mutation',
+    ['AP_ANALYST'],
+    'ATTACHMENTS',
+    'AttachmentRequest GT0411 AddText',
+    [
+      { name: 'VoucherNumber', type: 'String', required: true },
+      { name: 'NoteText', type: 'String', required: true },
+    ],
+  ),
+  // WF 5: RFID Ship Confirm
+  udoContract(
+    'ORCH_GET_SHIPMENT_LINES',
+    'Query open shipment lines from F4211 / F4215 by ShipmentNumber.',
+    'query',
+    ['WH_SHIP'],
+    'DATA_REQUEST',
+    'DataRequest F4211 returning SHPN, DOCO, LITM, SOQS, LOCN',
+    [{ name: 'ShipmentNumber', type: 'String', required: true }],
+  ),
+  udoContract(
+    'ORCH_RFID_SHIP_CONFIRM',
+    'Confirm dock shipment with EPC array and GS1-128 fields via P4205 / W4205A.',
+    'mutation',
+    ['WH_SHIP'],
+    'FORM_REQUEST',
+    'FormRequest P4205_W4205A RFID Shipment Confirmation',
+    [
+      { name: 'ShipmentNumber', type: 'String', required: true },
+      { name: 'CarrierRoute', type: 'String', required: true },
+      { name: 'CapturedEpcs', type: 'Array', required: true },
+    ],
+  ),
+  // WF 6: Checkweigher SPC Monitor
+  udoContract(
+    'ORCH_GET_QA_EXCEPTIONS',
+    'Query F3711 quality test results and SPC exceptions by BranchPlant.',
+    'query',
+    ['QA_ENG'],
+    'DATA_REQUEST',
+    'DataRequest F3711 filtered by MCU returning DOCO, QTST, QVAL, QPF',
+    [{ name: 'BranchPlant', type: 'String', required: true }],
+  ),
+  udoContract(
+    'ORCH_LOG_QA_EXCEPTION',
+    'Record SPC out-of-control QA exception via P3711 / W3711A.',
+    'mutation',
+    ['QA_ENG'],
+    'FORM_REQUEST',
+    'FormRequest P3711_W3711A Log QA Exception',
+    [
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'WorkCenter', type: 'String', required: true },
+      { name: 'MeasuredWeight', type: 'Numeric', required: true },
+    ],
+  ),
+  // WF 7: Supply Chain CafeOne Triage
+  udoContract(
+    'ORCH_GET_WO_IMPACTED_SO',
+    'Query F4211 Sales Order lines joined by related work order RORN.',
+    'query',
+    ['CSR_LEAD'],
+    'DATA_REQUEST',
+    'DataRequest F4211 where RORN = WorkOrder returning DOCO, DCTO, LNID, LITM, PDDJ, HOLD',
+    [{ name: 'WorkOrder', type: 'String', required: true }],
+  ),
+  udoContract(
+    'ORCH_SYNC_SO_PROMISE_DATE',
+    'Update Sales Order promised delivery date via P4210 / W4210A.',
+    'mutation',
+    ['CSR_LEAD'],
+    'FORM_REQUEST',
+    'FormRequest P4210_W4210A Sync Promise Date',
+    [
+      { name: 'OrderNumber', type: 'String', required: true },
+      { name: 'OrderType', type: 'String', required: true },
+      { name: 'LineNumber', type: 'String', required: true },
+      { name: 'NewPromiseDate', type: 'Date', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_HOLD_SO_CSR_REVIEW',
+    'Place or release Sales Order CSR review hold via P4210 / W4210A.',
+    'mutation',
+    ['CSR_LEAD'],
+    'FORM_REQUEST',
+    'FormRequest P4210_W4210A CSR Hold Toggle',
+    [
+      { name: 'OrderNumber', type: 'String', required: true },
+      { name: 'OrderType', type: 'String', required: true },
+      { name: 'HoldCode', type: 'String', required: true },
+    ],
+  ),
+  // WF 8: Expiring Lot QA Disposition
+  udoContract(
+    'ORCH_GET_EXPIRING_LOTS',
+    'Query expiring F4108 lots by BranchPlant and LotStatus.',
+    'query',
+    ['QA_APPROVER'],
+    'DATA_REQUEST',
+    'DataRequest F4108 returning MCU, LITM, LOTN, LOTS, MMEJ',
+    [
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'LotStatus', type: 'String', required: false },
+    ],
+  ),
+  udoContract(
+    'ORCH_GET_LOT_COA_MO',
+    'List GT4108 Certificate of Analysis PDFs and QA notes.',
+    'query',
+    ['QA_APPROVER'],
+    'ATTACHMENTS',
+    'AttachmentRequest GT4108 List',
+    [
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'LotNumber', type: 'String', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_UPDATE_LOT_STATUS',
+    'Update Lot Status (release/quarantine/scrap) via P4108 / W4108A.',
+    'mutation',
+    ['QA_APPROVER'],
+    'FORM_REQUEST',
+    'FormRequest P4108_W4108A Update Lot Status',
+    [
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'ItemNumber', type: 'String', required: true },
+      { name: 'LotNumber', type: 'String', required: true },
+      { name: 'NewLotStatus', type: 'String', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_ADD_LOT_QA_NOTE',
+    'Add QA disposition audit note to GT4108 Media Object.',
+    'mutation',
+    ['QA_APPROVER'],
+    'ATTACHMENTS',
+    'AttachmentRequest GT4108 AddText',
+    [
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'LotNumber', type: 'String', required: true },
+      { name: 'NoteText', type: 'String', required: true },
+    ],
+  ),
+]
+
+const IGNITION_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
+  udoContract(
+    'ORCH_P48013_WO_Detail',
+    'Query F4801 work order header for Ignition HMI completion station.',
+    'query',
+    ['MES_OP'],
+    'DATA_REQUEST',
+    'DataRequest F4801 returning DOCO, MCU, LITM, UORG, SOQS, SRST',
+    [
+      { name: 'WorkOrderNumber', type: 'String', required: true },
+      { name: 'BranchPlant', type: 'String', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_P31114_WO_Complete',
+    'Post shop-floor work order completion via P31114 / W31114A.',
+    'mutation',
+    ['MES_OP'],
+    'FORM_REQUEST',
+    'FormRequest P31114_W31114A Work Order Completion',
+    [
+      { name: 'WorkOrderNumber', type: 'String', required: true },
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'QuantityCompleted', type: 'Numeric', required: true },
+      { name: 'LotNumber', type: 'String', required: false },
+    ],
+  ),
+  udoContract(
+    'ORCH_P31114_Report_Scrap',
+    'Post shop-floor work order scrap quantity and reason via P31114 / W31114A.',
+    'mutation',
+    ['MES_OP'],
+    'FORM_REQUEST',
+    'FormRequest P31114_W31114A Report Scrap',
+    [
+      { name: 'WorkOrderNumber', type: 'String', required: true },
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'ScrapQuantity', type: 'Numeric', required: true },
+      { name: 'ReasonCode', type: 'String', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_F41021_Lot_Availability',
+    'Query F41021 component lot availability for Ignition material issue station.',
+    'query',
+    ['MES_OP'],
+    'DATA_REQUEST',
+    'DataRequest F41021 returning LOCN, LOTN, PQOH, LOTS',
+    [
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'ItemNumber', type: 'String', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_P31113_Material_Issue',
+    'Issue component lot inventory to work order via P31113 / W31113A.',
+    'mutation',
+    ['MES_OP'],
+    'FORM_REQUEST',
+    'FormRequest P31113_W31113A Material Issue',
+    [
+      { name: 'WorkOrderNumber', type: 'String', required: true },
+      { name: 'BranchPlant', type: 'String', required: true },
+      { name: 'ItemNumber', type: 'String', required: true },
+      { name: 'LotNumber', type: 'String', required: true },
+      { name: 'Quantity', type: 'Numeric', required: true },
+    ],
+  ),
+  udoContract(
+    'ORCH_F00165_List_Notes',
+    'List GT4801 shop-floor work order instructions and attachments.',
+    'query',
+    ['MES_OP'],
+    'ATTACHMENTS',
+    'AttachmentRequest GT4801 List',
+    [{ name: 'WorkOrderNumber', type: 'String', required: true }],
+  ),
 ]
 
 function sha256Hex(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex')
+}
+
+function inferStepSubType(summary: string): UdoStepTemplate['subType'] {
+  if (/^AttachmentRequest/i.test(summary)) {
+    return 'ATTACHMENTS'
+  }
+  if (/^ReportRequest/i.test(summary)) {
+    return 'REPORT'
+  }
+  if (/^FormRequest|^TableUpdate/i.test(summary)) {
+    return 'FORM_REQUEST'
+  }
+  return 'DATA_REQUEST'
 }
 
 function buildUdoJson(
@@ -297,30 +809,48 @@ function buildUdoJson(
   productCode: string,
   version: string,
 ): string {
+  const orchestrationSteps = template.stepSummary.map((entry, idx) => {
+    const summary = typeof entry === 'string' ? entry : entry.summary
+    const subType = typeof entry === 'string' ? inferStepSubType(summary) : entry.subType
+    return {
+      sequence: idx + 1,
+      type: 'ServiceRequest',
+      subType,
+      udoName: `SREQ_${template.omwObjectName}_${idx + 1}`,
+      name: `${template.omwObjectName}_STEP_${idx + 1}`,
+      description: summary,
+    }
+  })
+  const orchestrationInputs = template.inputs.map((inp) => ({
+    name: inp.name,
+    type: inp.type,
+    required: inp.required,
+  }))
+  const orchestrationOutputs = (template.outputs ?? []).map((out) => ({
+    name: out.name,
+    type: out.type,
+  }))
   const payload = {
-    schema: 'rondo-jde-udo-v1',
+    schema: 'rondo-jde-udo-v2',
     udoType: 'ORCH',
     omwObjectName: template.omwObjectName,
+    name: template.omwObjectName,
+    shortDesc: template.description,
+    description: template.description,
     productCode,
     version,
-    description: template.description,
     mode: template.mode,
     recommendedSecurityRoles: template.securityRoles,
+    orchestrationInputs,
+    orchestrationOutputs,
+    orchestrationSteps,
     orchestration: {
       name: template.omwObjectName,
       description: template.description,
       inputFormat: 'inputs',
-      inputs: template.inputs.map((inp) => ({
-        name: inp.name,
-        type: inp.type,
-        required: inp.required,
-      })),
-      orchestrationSteps: template.stepSummary.map((summary, idx) => ({
-        sequence: idx + 1,
-        type: 'ServiceRequest',
-        name: `${template.omwObjectName}_STEP_${idx + 1}`,
-        description: summary,
-      })),
+      inputs: orchestrationInputs,
+      outputs: orchestrationOutputs,
+      orchestrationSteps,
     },
   }
   return `${JSON.stringify(payload, null, 2)}\n`
@@ -421,15 +951,24 @@ ${udoNames.map((n) => `- \`${n}\``).join('\n')}
 `
 }
 
+function collectSelectedUdos(options: JdeSetupKitOptions): readonly UdoOrchestrationTemplate[] {
+  const includeWarehouse = options.includeWarehouse ?? true
+  const includeLighthouse = options.includeLighthouse ?? includeWarehouse
+  const includeIgnition = options.includeIgnition ?? includeWarehouse
+  return [
+    ...CATALOG_ORCHESTRATIONS,
+    ...(includeWarehouse ? WAREHOUSE_ORCHESTRATIONS : []),
+    ...(includeLighthouse ? LIGHTHOUSE_ORCHESTRATIONS : []),
+    ...(includeIgnition ? IGNITION_ORCHESTRATIONS : []),
+  ]
+}
+
 /** Builds deterministic, importable JDE OMW manifest, schema specs, UDO JSONs, and CNC runbook. */
 export function buildJdeSetupKitFiles(options: JdeSetupKitOptions): Record<string, string> {
   const projectName = (options.projectName?.trim() || 'E1STACKS_BASE').toUpperCase()
   const productCode = (options.productCode?.trim() || '55').toUpperCase()
   const environment = (options.environment?.trim() || 'JDV920').toUpperCase()
-  const includeWarehouse = options.includeWarehouse ?? true
-  const udos = includeWarehouse
-    ? [...CATALOG_ORCHESTRATIONS, ...WAREHOUSE_ORCHESTRATIONS]
-    : [...CATALOG_ORCHESTRATIONS]
+  const udos = collectSelectedUdos(options)
 
   const files: Record<string, string> = {}
 

@@ -262,7 +262,9 @@ const MOCK_LIGHTHOUSE_REPLIES: Readonly<Record<string, unknown>> = {
                 SUPPLIER_NAME: 'Midwest Bearings & Drive Supply',
                 F0411_PO: '4500918',
                 VARIANCE_REASON: 'Price Variance',
+                VARIANCE_AMOUNT: 642.5,
                 F0411_AG: 6420.5,
+                SUBMITTED_AT: '2026-12-25T12:00:00Z',
                 BUYER_EMAIL: 'buyer.ops@example.com',
               },
               {
@@ -270,7 +272,9 @@ const MOCK_LIGHTHOUSE_REPLIES: Readonly<Record<string, unknown>> = {
                 SUPPLIER_NAME: 'Great Lakes Industrial Gases',
                 F0411_PO: '4500944',
                 VARIANCE_REASON: 'Qty Variance',
+                VARIANCE_AMOUNT: 289,
                 F0411_AG: 2890,
+                SUBMITTED_AT: '2026-12-26T08:00:00Z',
                 BUYER_EMAIL: 'buyer.ops@example.com',
               },
               {
@@ -278,7 +282,9 @@ const MOCK_LIGHTHOUSE_REPLIES: Readonly<Record<string, unknown>> = {
                 SUPPLIER_NAME: 'Heartland Freight Logistics',
                 F0411_PO: '4500981',
                 VARIANCE_REASON: 'Missing Receipt',
+                VARIANCE_AMOUNT: 815,
                 F0411_AG: 8150,
+                SUBMITTED_AT: '2026-12-24T09:00:00Z',
                 BUYER_EMAIL: 'receiving.lead@example.com',
               },
             ],
@@ -287,6 +293,34 @@ const MOCK_LIGHTHOUSE_REPLIES: Readonly<Record<string, unknown>> = {
       },
     },
   },
+  ORCH_SETUP_CUSTOMER_CREDIT: {
+    jde__status: 'SUCCESS',
+    jde__simpleMessage: 'Configured Customer Master (P03013) credit and billing defaults.',
+  },
+  ORCH_UPLOAD_CUSTOMER_W9: {
+    jde__status: 'SUCCESS',
+    sequence: 1,
+    fileUploaded: true,
+    jde__simpleMessage: 'Uploaded customer W-9 document to GT0101.',
+  },
+  ORCH_UPLOAD_DEFECT_PHOTO: {
+    jde__status: 'SUCCESS',
+    sequence: 1,
+    fileUploaded: true,
+    jde__simpleMessage: 'Uploaded defect photo to GT4801.',
+  },
+  ORCH_ADD_ASSET_NOTE: { jde__status: 'SUCCESS', addTextStatus: 'Success' },
+  ORCH_GET_ASSET_NOTES: { text: 'Prior quarterly inspection passed.', attachments: [] },
+  ORCH_ADD_VOUCHER_NOTE: { jde__status: 'SUCCESS', addTextStatus: 'Success' },
+  ORCH_GET_VOUCHER_NOTES: { text: 'Supplier invoice attached.', attachments: [] },
+  ORCH_UPDATE_LOT_STATUS: { jde__status: 'SUCCESS', updated: true },
+  ORCH_ADD_LOT_QA_NOTE: { jde__status: 'SUCCESS', addTextStatus: 'Success' },
+  ORCH_GET_LOT_COA_MO: { text: 'CoA verified in QA lab.', attachments: [] },
+  ORCH_LOG_QA_EXCEPTION: { jde__status: 'SUCCESS', testId: 'SPC-3711-01' },
+  ORCH_SYNC_SO_PROMISE_DATE: { jde__status: 'SUCCESS', updated: true },
+  ORCH_HOLD_SO_CSR_REVIEW: { jde__status: 'SUCCESS', holdCode: 'CR' },
+  ORCH_POST_PO_RECEIPT: { jde__status: 'SUCCESS', receiptNumber: 'OV-90211' },
+  ORCH_SUBMIT_CYCLE_COUNT: { jde__status: 'SUCCESS', countSubmitted: true },
   ORCH_AP_VOUCHER_DECISION: {
     jde__status: 'SUCCESS',
     jde__simpleMessage: 'Updated AP voucher approval status in EnterpriseOne.',
@@ -364,7 +398,22 @@ const MOCK_LIGHTHOUSE_REPLIES: Readonly<Record<string, unknown>> = {
   },
 }
 
-function mockInvoke(orchestration: string, payload: unknown): unknown {
+const STATIC_DEMO_REPLIES: Readonly<Record<string, unknown>> = {
+  DEMO_ORCH_RELEASE_HOLD: {
+    jde__status: 'SUCCESS',
+    jde__simpleMessage: 'Hold released in EnterpriseOne.',
+  },
+  DEMO_ORCH_ADDRESSBOOKUPDATE: {
+    jde__status: 'SUCCESS',
+    jde__simpleMessage: 'Address Book record updated.',
+  },
+  E1STACKS_ORCH_PUBLISH: {
+    jde__status: 'SUCCESS',
+    jde__simpleMessage: 'Published Stack definition to EnterpriseOne F55 catalog (offline mock).',
+  },
+}
+
+function mockInvoke(orchestration: string, payload: unknown, strictUnknown = false): unknown {
   const serialized = JSON.stringify(payload ?? {})
   if (serialized.includes('FAIL')) {
     return { status: 'ERROR', message: 'Simulated EnterpriseOne rejection for FAIL input.' }
@@ -372,17 +421,16 @@ function mockInvoke(orchestration: string, payload: unknown): unknown {
   if (serialized.includes('WARN')) {
     return { status: 'WARNING', message: 'Simulated EnterpriseOne Continue on Error warning.' }
   }
-  const extraQueryReply = MOCK_TEMPLATE_QUERY_REPLIES[orchestration]
-  if (extraQueryReply !== undefined) {
-    return extraQueryReply
+  const directReply =
+    MOCK_TEMPLATE_QUERY_REPLIES[orchestration] ??
+    MOCK_LIGHTHOUSE_REPLIES[orchestration] ??
+    STATIC_DEMO_REPLIES[orchestration]
+  if (directReply !== undefined) {
+    return directReply
   }
   const tableRows = MOCK_LOOKUP_TABLES[orchestration]
   if (tableRows !== undefined) {
     return { rowset: filterMockRows(tableRows, payload) }
-  }
-  const lighthouseReply = MOCK_LIGHTHOUSE_REPLIES[orchestration]
-  if (lighthouseReply !== undefined) {
-    return lighthouseReply
   }
   if (orchestration === 'DEMO_ORCH_HELD_ORDERS_GET') {
     return {
@@ -391,16 +439,10 @@ function mockInvoke(orchestration: string, payload: unknown): unknown {
       },
     }
   }
-  if (orchestration === 'DEMO_ORCH_RELEASE_HOLD') {
-    return { jde__status: 'SUCCESS', jde__simpleMessage: 'Hold released in EnterpriseOne.' }
-  }
-  if (orchestration === 'DEMO_ORCH_ADDRESSBOOKUPDATE') {
-    return { jde__status: 'SUCCESS', jde__simpleMessage: 'Address Book record updated.' }
-  }
-  if (orchestration === 'E1STACKS_ORCH_PUBLISH') {
+  if (strictUnknown) {
     return {
-      jde__status: 'SUCCESS',
-      jde__simpleMessage: 'Published Stack definition to EnterpriseOne F55 catalog (offline mock).',
+      status: 'ERROR',
+      message: `Unknown mock orchestration "${orchestration}" — add an explicit fixture before testing.`,
     }
   }
   return {
@@ -1017,7 +1059,11 @@ function mockAuxAisService(service: string, payload: unknown): unknown {
   return STATIC_AIS_MOCKS[service] ?? {}
 }
 
-export function createOfflineEnterpriseOne(userId = 'DEV_BA'): EnterpriseOne {
+export function createOfflineEnterpriseOne(
+  userId = 'DEV_BA',
+  options?: { readonly strictUnknownOrchestrations?: boolean | undefined },
+): EnterpriseOne {
+  const strictUnknown = options?.strictUnknownOrchestrations === true
   return {
     user: {
       userId,
@@ -1034,7 +1080,7 @@ export function createOfflineEnterpriseOne(userId = 'DEV_BA'): EnterpriseOne {
     },
     client: {
       async invoke(orchestration, payload) {
-        return mockInvoke(orchestration, payload)
+        return mockInvoke(orchestration, payload, strictUnknown)
       },
       async callAISService(service, payload) {
         return mockAuxAisService(service, payload)

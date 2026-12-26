@@ -310,6 +310,7 @@ export function buildHandheldCycleCountStack(existingIds: ReadonlySet<string>): 
         label: 'Submit Cycle Count',
         mode: 'mutation',
         inputFormat: 'inputs',
+        offlineQueueable: true,
         confirmTitle: 'Submit cycle count?',
         confirmMessage: 'Record this physical count in JD Edwards EnterpriseOne?',
         confirmActionLabel: 'Submit Count',

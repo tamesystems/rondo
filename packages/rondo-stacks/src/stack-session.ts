@@ -217,7 +217,9 @@ import {
   discardSessionJournalRun,
   discardSessionOfflineEntry,
   enqueueSessionOfflineMutation,
+  reconcileSessionJournalStep,
   resolveSessionUnconfirmedJournalStep,
+  type JournalStepReconcileResult,
   resumeSessionJournalRun,
   retrySessionOfflineEntry,
   runSessionTransaction,
@@ -2256,6 +2258,11 @@ export class StackSession {
   /** Resumes a paused failed transaction strictly from its failed step without re-running prior steps. */
   async resumeJournalRun(runId: string): Promise<JournalRunRecord | undefined> {
     return resumeSessionJournalRun(this.#host, runId)
+  }
+
+  /** Runs the read-only `reconcileBinding` check for a paused unconfirmed transaction step without auto-replaying. */
+  async reconcileJournalStep(runId: string): Promise<JournalStepReconcileResult | undefined> {
+    return reconcileSessionJournalStep(this.#host, runId)
   }
 
   /** Resolves an unconfirmed step after the operator checks JD Edwards (`confirmed-succeeded` or `explicit-retry`). */

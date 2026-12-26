@@ -222,6 +222,17 @@ function buildOnboardingSetupCard(): StackCard {
           },
         ],
       },
+      {
+        kind: 'attachments',
+        id: 'customer-w9-upload',
+        title: 'W-9 & Signed Credit Application (GT0101)',
+        binding: 'checkDuplicates',
+        inputs: { AlphaName: { $state: 'alphaName' }, TaxId: { $state: 'taxId' } },
+        uploadBinding: 'uploadW9Document',
+        acceptedFileTypes: ['.pdf', '.png', '.jpg'],
+        maxFileSizeMb: 5,
+        emptyMessage: 'Attach a signed W-9 or customer credit application PDF before onboarding.',
+      },
     ],
   }
 }
@@ -347,6 +358,12 @@ export function buildCustomerOnboardingStack(existingIds: ReadonlySet<string>): 
         inputFormat: 'inputs',
         confirmTitle: 'Configure customer credit?',
         confirmMessage: 'Save Customer Master (P03013) credit and billing defaults in JDE?',
+      },
+      uploadW9Document: {
+        name: 'ORCH_UPLOAD_CUSTOMER_W9',
+        label: 'Upload W-9 / Credit Document (GT0101)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
       },
     },
     transactions: {
@@ -608,7 +625,10 @@ function buildCamInspectionCard(): StackCard {
         preview: 'inline',
         autoLoad: true,
         addBinding: 'addAssetNote',
-        emptyMessage: 'No inspection notes recorded yet for this equipment asset.',
+        uploadBinding: 'uploadDefectPhoto',
+        acceptedFileTypes: ['.jpg', '.jpeg', '.png', '.pdf'],
+        maxFileSizeMb: 5,
+        emptyMessage: 'No inspection notes or defect photos recorded yet for this equipment asset.',
         visible: { op: 'nonEmpty', value: { $state: 'assetNumber' } },
       },
     ],
@@ -673,6 +693,12 @@ export function buildCamEquipmentInspectionStack(existingIds: ReadonlySet<string
         confirmTitle: 'Save inspection note?',
         confirmMessage: 'Append this inspection note to Asset Media Objects (F00165)?',
       },
+      uploadDefectPhoto: {
+        name: 'ORCH_UPLOAD_DEFECT_PHOTO',
+        label: 'Upload Equipment Defect Photo (GT4801)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+      },
     },
     transactions: {
       logInspectionWithPhotos: {
@@ -715,7 +741,7 @@ export function buildCamEquipmentInspectionStack(existingIds: ReadonlySet<string
     initialState: {
       scanInput: '',
       assetNumber: '',
-      meterHours: '0',
+      meterHours: '',
       woPriority: '2',
       equipmentStatus: 'RP',
       faultDescription: '',
@@ -759,7 +785,7 @@ function buildApQueueCard(): StackCard {
             label: 'Total Variance Amount',
             rowsPath: 'vouchers',
             aggregate: 'sum',
-            fieldKey: 'F0411_AG',
+            fieldKey: 'VARIANCE_AMOUNT',
             format: 'currency',
           },
           {
@@ -805,6 +831,7 @@ function buildApQueueCard(): StackCard {
                   'Missing Receipt': 'info',
                 },
               },
+              { key: 'VARIANCE_AMOUNT', label: 'Variance', format: 'currency', summary: 'sum' },
               { key: 'F0411_AG', label: 'Gross Amount', format: 'currency', summary: 'sum' },
             ],
             rowRules: [
@@ -820,6 +847,8 @@ function buildApQueueCard(): StackCard {
             bulkAction: {
               label: 'Approve Selected Vouchers',
               binding: 'decideVoucher',
+              approvalPolicyId: 'voucherApproval',
+              approvalAmountExpr: { $item: 'F0411_AG' },
               confirm: true,
               inputs: {
                 VoucherNumber: { $item: 'F0411_DOC' },
@@ -849,6 +878,7 @@ function buildApQueueCard(): StackCard {
         id: 'voucher-decision-bar',
         title: 'Tiered Approval Decision (P43081 / P0411)',
         policyId: 'voucherApproval',
+        submittedAtExpr: { $state: 'selectedVoucher.SUBMITTED_AT' },
         showSla: true,
         visible: { op: 'nonEmpty', value: { $state: 'selectedVoucher.F0411_DOC' } },
       },
@@ -897,6 +927,23 @@ function buildApReviewDrawerCard(): StackCard {
         kind: 'actions',
         id: 'voucher-followup-actions',
         buttons: [
+          {
+            id: 'btn-hold-voucher',
+            label: 'Place Pay Hold',
+            variant: 'secondary',
+            actions: [
+              {
+                type: 'callOrchestration',
+                binding: 'decideVoucher',
+                confirm: true,
+                inputs: {
+                  VoucherNumber: { $state: 'selectedVoucher.F0411_DOC' },
+                  Decision: 'HOLD',
+                  DecisionNote: { $state: 'decisionNote' },
+                },
+              },
+            ],
+          },
           {
             id: 'btn-escalate-buyer',
             label: 'Escalate to Buyer',
@@ -1189,6 +1236,15 @@ function buildCycleCountDetailCard(): StackCard {
         ],
       },
       {
+        kind: 'decisionBar',
+        id: 'cc-variance-decision-bar',
+        title: 'Tiered Variance Approval (P4114)',
+        policyId: 'varianceApproval',
+        submittedAtExpr: { $state: 'selectedVariance.SUBMITTED_AT' },
+        showSla: true,
+        visible: { op: 'nonEmpty', value: { $state: 'selectedVariance.F4141_CYNO' } },
+      },
+      {
         kind: 'form',
         id: 'cc-approval-form',
         columns: 2,
@@ -1329,6 +1385,49 @@ export function buildCycleCountApprovalStack(existingIds: ReadonlySet<string>): 
         enabled: { op: 'nonEmpty', value: { $state: 'branchPlant' } },
       },
     },
+    approvals: {
+      varianceApproval: {
+        label: 'Cycle Count Variance Approval',
+        amountExpr: {
+          $cond: { op: 'nonEmpty', value: { $state: 'selectedVariance.VARIANCE_VALUE' } },
+          whenTrue: { $state: 'selectedVariance.VARIANCE_VALUE' },
+          whenFalse: 0,
+        },
+        reasonStateKey: 'approvalNote',
+        requireReasonOnReject: true,
+        approveBinding: 'approveVariance',
+        rejectBinding: 'requestRecount',
+        approveInputs: {
+          CountNumber: { $state: 'selectedVariance.F4141_CYNO' },
+          ItemNumber: { $state: 'selectedVariance.F4141_LITM' },
+          Location: { $state: 'selectedVariance.F4141_LOCN' },
+          ReasonCode: { $state: 'reasonCode' },
+          AuditNote: { $state: 'approvalNote' },
+        },
+        rejectInputs: {
+          CountNumber: { $state: 'selectedVariance.F4141_CYNO' },
+          ItemNumber: { $state: 'selectedVariance.F4141_LITM' },
+          Location: { $state: 'selectedVariance.F4141_LOCN' },
+          Note: { $state: 'approvalNote' },
+        },
+        tiers: [
+          {
+            id: 'cc-supervisor',
+            label: 'Warehouse Supervisor',
+            role: 'WHSE_SUP',
+            maxAmount: 2500,
+            slaHours: 8,
+            escalateToRole: 'INV_MGR',
+          },
+          {
+            id: 'cc-manager',
+            label: 'Inventory Manager',
+            role: 'INV_MGR',
+            slaHours: 24,
+          },
+        ],
+      },
+    },
     initialState: {
       branchPlant: '00030',
       cycleCategory: 'A-MOVERS',
@@ -1361,6 +1460,7 @@ function buildRfidShipConfirmForm(): StackCard['blocks'][number] {
         hint: 'Prefix SHP- routes to Shipment Number and loads open shipment lines.',
         colSpan: 2,
         clearOnScan: true,
+        gs1Map: { '01': 'scannedGtin', '10': 'scannedLot', '37': 'scannedQty' },
         scanRules: [
           {
             id: 'r-shp',

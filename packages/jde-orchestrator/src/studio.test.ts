@@ -857,8 +857,10 @@ describe('canonical Studio route descriptor table (A10-2a)', () => {
     )
     expect(exportRoute).toMatchObject({
       path: '/jderest/studio/importexport/export/',
-      kind: 'write',
+      kind: 'read',
       body: 'binary',
+      idempotent: true,
+      writeClientAllowed: true,
     })
 
     const executeRoute = STUDIO_CANONICAL_ROUTES.find(
@@ -909,7 +911,7 @@ describe('canonical Studio route descriptor table (A10-2a)', () => {
     })
     expect(classifyStudioRoute('/jderest/studio/importexport/export/true', 'POST')).toMatchObject({
       path: '/jderest/studio/importexport/export/',
-      kind: 'write',
+      kind: 'read',
       body: 'binary',
     })
     expect(
@@ -990,6 +992,7 @@ describe('canonical Studio route descriptor table (A10-2a)', () => {
       '/jderest/v2/scheduler/view',
       '/jderest/discover',
       '/jderest/v3/open-api-catalog3',
+      '/jderest/studio/importexport/export/',
     ]
     const expectedGatewayRead = [
       '/jderest/v2/defaultconfig',
@@ -1005,14 +1008,17 @@ describe('canonical Studio route descriptor table (A10-2a)', () => {
       '/jderest/studio/udo/updatenote/',
       '/jderest/studio/udo/deletenote/',
       '/jderest/studio/clearAllUserCaches',
-      '/jderest/studio/importexport/export/',
       '/jderest/studio/importexport/uploadFile/',
       '/jderest/studio/importexport/saveUploadedFile/',
       '/jderest/studio/workflow/create',
       '/jderest/studio/workflow/activate',
       '/jderest/studio/workflow/deactivate',
     ]
-    const expectedWrite = ['/jderest/studio/udo/getnotes/', ...expectedGatewayWrite]
+    const expectedWrite = [
+      '/jderest/studio/udo/getnotes/',
+      '/jderest/studio/importexport/export/',
+      ...expectedGatewayWrite,
+    ]
     const expectedExecute = ['/jderest/studio/client/orchestrator/']
 
     expect(STUDIO_READ_ROUTE_PREFIXES).toEqual(expectedRead)

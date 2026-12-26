@@ -753,6 +753,10 @@ export interface TableBulkActionSpec {
   readonly inputs: Readonly<Record<string, BindingExpr>>
   /** Optional business key fields on each table row used to derive stable bulk row identity via `identity-key.ts`. */
   readonly rowKeyFields?: readonly string[] | undefined
+  /** Optional `StackSpec.approvals` policy ID enforced on every selected row before dispatching. */
+  readonly approvalPolicyId?: string | undefined
+  /** Optional per-row `$item` amount expression evaluated against `approvalPolicyId` (falls back to policy `amountExpr`). */
+  readonly approvalAmountExpr?: BindingExpr | undefined
   readonly confirm?: boolean | undefined
   readonly onSuccess?: readonly StackAction[] | undefined
 }

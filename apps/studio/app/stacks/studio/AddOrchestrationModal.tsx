@@ -359,9 +359,38 @@ const DATA_SERVICE_PRESETS: readonly {
     returnControlIDs:
       'F03B11.AN8|F03B11.DOC|F03B11.DCT|F03B11.AG|F03B11.AAP|F03B11.CRCD|F03B11.DDJ',
   },
+  {
+    id: 'F0101',
+    label: 'F0101 — Address Book Master',
+    targetName: 'F0101',
+    targetType: 'table',
+    returnControlIDs: 'F0101.AN8|F0101.ALPH|F0101.AT1|F0101.TAX|F0101.MCU',
+  },
+  {
+    id: 'F4311',
+    label: 'F4311 — Purchase Order Detail',
+    targetName: 'F4311',
+    targetType: 'table',
+    returnControlIDs: 'F4311.DOCO|F4311.DCTO|F4311.LNID|F4311.LITM|F4311.UOPN|F4311.MCU|F4311.LOCN',
+  },
+  {
+    id: 'F4801',
+    label: 'F4801 — Work Order Master',
+    targetName: 'F4801',
+    targetType: 'table',
+    returnControlIDs: 'F4801.DOCO|F4801.MCU|F4801.LITM|F4801.UORG|F4801.SOQS|F4801.SRST',
+  },
+  {
+    id: 'F0411',
+    label: 'F0411 — Accounts Payable Ledger',
+    targetName: 'F0411',
+    targetType: 'table',
+    returnControlIDs: 'F0411.DOC|F0411.AN8|F0411.VINV|F0411.AG|F0411.AAP|F0411.PSTC',
+  },
 ]
 
-function buildDataServiceBinding(options: {
+/** Builds a generalized DataBrowse starter binding for any JDE table or business view (`F*` / `V*`). */
+export function buildDataServiceBinding(options: {
   readonly targetName: string
   readonly targetType: 'table' | 'view'
   readonly label: string
@@ -376,13 +405,17 @@ function buildDataServiceBinding(options: {
   const displayLabel = options.label.trim() || `Browse ${cleanTarget}`
   const key = createUniqueId('', displayLabel, new Set(options.existingKeys))
   const parsedMax = Number.parseInt(options.maxPageSize, 10)
+  const normalizedCols = options.returnControlIDs
+    .split(/[|,]/)
+    .map((col) => col.trim().toUpperCase())
+    .filter((col) => col !== '')
+    .map((col) => (col.includes('.') ? col : `${cleanTarget}.${col}`))
+    .join('|')
   const dataService: DataServiceQuerySpec = {
     targetName: cleanTarget,
     targetType: options.targetType,
     maxPageSize: Number.isInteger(parsedMax) && parsedMax > 0 ? Math.min(parsedMax, 500) : 100,
-    ...(options.returnControlIDs.trim()
-      ? { returnControlIDs: options.returnControlIDs.trim() }
-      : {}),
+    ...(normalizedCols !== '' ? { returnControlIDs: normalizedCols } : {}),
   }
   return {
     key,
@@ -581,9 +614,37 @@ const FORM_SERVICE_PRESETS: readonly {
     returnControlIDs: '15',
     submitControlId: '12',
   },
+  {
+    id: 'P4312_W4312F',
+    label: 'P4312_W4312F — Purchase Order Receipts (Create)',
+    formName: 'P4312_W4312F',
+    version: 'ZJDE0001',
+    action: 'C',
+    returnControlIDs: '15',
+    submitControlId: '4',
+  },
+  {
+    id: 'P41240_W41240A',
+    label: 'P41240_W41240A — Cycle Count Entry (Update)',
+    formName: 'P41240_W41240A',
+    version: 'ZJDE0001',
+    action: 'U',
+    returnControlIDs: '15',
+    submitControlId: '12',
+  },
+  {
+    id: 'P4210_W4210A',
+    label: 'P4210_W4210A — Sales Order Entry (Update)',
+    formName: 'P4210_W4210A',
+    version: 'ZJDE0001',
+    action: 'U',
+    returnControlIDs: '15',
+    submitControlId: '12',
+  },
 ]
 
-function buildFormServiceBinding(options: {
+/** Builds a generalized Form Service starter binding for any JDE application/form (`P*_W*`). */
+export function buildFormServiceBinding(options: {
   readonly formName: string
   readonly version: string
   readonly action: FormServiceActionCode
