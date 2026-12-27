@@ -1,6 +1,42 @@
 // Pure domain & wire entrypoint for @tamesystems/rondo-orchestrator/core (zero UI/Remix imports).
 
 export {
+  UNSCANNED_EXTERNAL_CALLER_CLASSES,
+  buildDefinitionDerivedReverseIndex,
+  buildEpistemicCompleteness,
+  createUnderstandEngine,
+  exportCabImpactReport,
+  loadUdoWithPermissionIsolation,
+  makeEpistemicClaim,
+  type AnalysisCompleteness,
+  type DefinitionDerivedCaller,
+  type EpistemicClaim,
+  type EpistemicProvenance,
+  type EvidenceStrength,
+  type IsolatedUdoReadDenied,
+  type IsolatedUdoReadError,
+  type IsolatedUdoReadResult,
+  type IsolatedUdoReadSuccess,
+  type OpenClosureReason,
+  type UnderstandCallersResult,
+  type UnderstandEngine,
+  type UnderstandEngineOptions,
+  type UnderstandFootprintResult,
+  type UnderstandImpactResult,
+  type UnderstandNarrativeResult,
+  type UnderstandTarget,
+  type UnscannedExternalCallerClass,
+} from './understand-engine.ts'
+export {
+  applyOverlayPolicyToComparison,
+  type ClassifiedEnvClosureEntry,
+  type ClassifiedFieldDiff,
+  type FieldDriftClassification,
+  type OverlayComparisonEvaluation,
+  type OverlayPolicy,
+  type OverlayPolicyRule,
+} from './overlay-policy.ts'
+export {
   allocateStepAllocationStamp,
   createStepBaseline,
   foldStepIdentity,

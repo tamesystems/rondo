@@ -1724,6 +1724,107 @@ export async function probeStudioGatewayStatus(
   }
 }
 
+const UDO_NOT_FOUND_RE =
+  /\b(?:not\s+found|does\s+not\s+exist|udo\s+not\s+found|no\s+udo\s+found)\b/i
+const UDO_DENIED_RE = /\b(?:403|forbidden|access\s+denied|not\s+authorized|permission)\b/i
+
+function createUdoNotFoundError(
+  udoType: StudioUdoType,
+  omwObjectName: string,
+  detail: string,
+): Error {
+  return Object.assign(new Error(detail), {
+    code: 'UDO_NOT_FOUND',
+    udoType,
+    omwObjectName,
+  })
+}
+
+function isNotFoundSingleUdoReply(raw: unknown): boolean {
+  if (!isPlainRecord(raw)) {
+    return false
+  }
+  const msg = [raw['message'], raw['error'], raw['exception'], raw['detail']]
+    .filter((v): v is string => typeof v === 'string')
+    .join(' ')
+  if (msg === '' || UDO_DENIED_RE.test(msg)) {
+    return false
+  }
+  return UDO_NOT_FOUND_RE.test(msg)
+}
+
+function createSingleUdoFetch(
+  transport: FetchLike | undefined,
+  udoType: StudioUdoType,
+  omwObjectName: string,
+): FetchLike | undefined {
+  if (transport === undefined) {
+    return undefined
+  }
+  return async (url, init) => {
+    const response = await transport.call(globalThis, url, init)
+    if (response.status === 404) {
+      throw createUdoNotFoundError(
+        udoType,
+        omwObjectName,
+        `HTTP 404: UDO ${udoType}/${omwObjectName} not found in target environment.`,
+      )
+    }
+    if (response.status === 403) {
+      throw Object.assign(new Error('HTTP 403'), { code: 'ENV_READ_DENIED', status: 403 })
+    }
+    return response
+  }
+}
+
+function unwrapStudioSingleError(caught: unknown): Error | undefined {
+  let cursor: unknown = caught
+  for (let depth = 0; depth < 4 && typeof cursor === 'object' && cursor !== null; depth += 1) {
+    const rec = cursor as Readonly<Record<string, unknown>>
+    if (rec['code'] === 'UDO_NOT_FOUND' || rec['code'] === 'ENV_READ_DENIED') {
+      const msg = typeof rec['message'] === 'string' ? rec['message'] : rec['code']
+      return cursor instanceof Error ? cursor : new Error(msg)
+    }
+    cursor = rec['cause']
+  }
+  return undefined
+}
+
+async function fetchSingleUdoWithNotFound(
+  origin: string,
+  options: StudioReadClientOptions,
+  transport: FetchLike | undefined,
+  udoType: StudioUdoType,
+  omwObjectName: string,
+): Promise<StudioSingleUdoResponse> {
+  const path = `/jderest/studio/udo/getSingle/${encodeSegment(udoType)}/${encodeSegment(omwObjectName)}`
+  const singleFetch = createSingleUdoFetch(transport, udoType, omwObjectName)
+  let raw: unknown
+  try {
+    raw = await dispatchStudioReadJson(
+      origin,
+      singleFetch !== undefined ? { ...options, fetch: singleFetch } : options,
+      'POST',
+      path,
+      {},
+    )
+  } catch (caught: unknown) {
+    const unwrapped = unwrapStudioSingleError(caught)
+    if (unwrapped !== undefined) {
+      throw unwrapped
+    }
+    throw caught
+  }
+  if (isNotFoundSingleUdoReply(raw)) {
+    throw createUdoNotFoundError(
+      udoType,
+      omwObjectName,
+      `UDO ${udoType}/${omwObjectName} was not found in Studio.`,
+    )
+  }
+  return buildSingleUdoResponse(raw, udoType, omwObjectName)
+}
+
 /**
  * Creates a read-only, allowlisted EnterpriseOne Orchestrator Studio client backed by AIS REST.
  * Refuses any non-allowlisted or write path before network dispatch.
@@ -1812,13 +1913,8 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
       return parseStudioTreeListWithCoverage(await requestList(path), componentId)
     },
 
-    async getSingleUdo(
-      udoType: StudioUdoType,
-      omwObjectName: string,
-    ): Promise<StudioSingleUdoResponse> {
-      const path = `/jderest/studio/udo/getSingle/${encodeSegment(udoType)}/${encodeSegment(omwObjectName)}`
-      return buildSingleUdoResponse(await requestReadJson('POST', path, {}), udoType, omwObjectName)
-    },
+    getSingleUdo: (udoType, omwObjectName) =>
+      fetchSingleUdoWithNotFound(origin, options, transport, udoType, omwObjectName),
 
     getDependencies: async (type, id) =>
       completeItems(await client.getDependenciesWithCoverage(type, id)),

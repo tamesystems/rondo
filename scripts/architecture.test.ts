@@ -5787,3 +5787,30 @@ describe('GC-11 Single-Writer Durable Domain, Uptane/TUF Key States & IFC Secret
     expect(portalSrc).toContain("'x-content-type-options': 'nosniff'")
   })
 })
+
+describe('GC-12 Unified Understand Engine, Epistemic Lattice & Live Compare', () => {
+  it('GC-12.1: routes CLI and MCP Understand commands through createUnderstandEngine without ad-hoc raw composition', () => {
+    for (const file of ['scripts/orch-cli.ts', 'scripts/mcp-orchestrator.ts']) {
+      const src = readFileSync(file, 'utf8')
+      expect(src, `${file} must route through createUnderstandEngine`).toContain(
+        'createUnderstandEngine',
+      )
+      expect(src, `${file} must not call raw extractJdeFootprint directly`).not.toContain(
+        'extractJdeFootprint(',
+      )
+    }
+    const effectsSrc = readFileSync('packages/rondo-orchestrator/src/effects.ts', 'utf8')
+    expect(effectsSrc).toContain('isAbsentExceptionHandler')
+    expect(effectsSrc).toContain('outputGroovyScript')
+  })
+
+  it('GC-12.3: classifies live HTTP 404 as UDO_NOT_FOUND in studio.ts and supports OverlayPolicy + --fail-on-drift', () => {
+    const studioSrc = readFileSync('packages/jde-orchestrator/src/studio.ts', 'utf8')
+    expect(studioSrc).toContain("code: 'UDO_NOT_FOUND'")
+    expect(studioSrc).toContain('response.status === 404')
+
+    const cliSrc = readFileSync('scripts/orch-cli.ts', 'utf8')
+    expect(cliSrc).toContain('--fail-on-drift')
+    expect(cliSrc).toContain('applyOverlayPolicyToComparison')
+  })
+})

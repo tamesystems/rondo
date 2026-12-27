@@ -238,11 +238,12 @@ describe('live-env-compare acceptance tests', () => {
     expect(rootEntry?.status).toBe('modified')
     expect(rootEntry?.fieldDiffs.length).toBeGreaterThanOrEqual(2)
     expect(identicalEntry?.status).toBe('identical')
-    // Unconfirmed live HTTP 404 blocks promotion fail-closed rather than guessing absence
-    expect(report.readyToPromote).toBe(false)
-    expect(
-      report.hazards.some((h) => h.code === 'ENV_READ_FAILED' && h.udoName === 'RULE_260101011'),
-    ).toBe(true)
+    // GC-12.3: Confirmed live HTTP 404 on /udo/getSingle classifies absent target UDO as missing_in_target + create.
+    const missingRule = report.entries.find((e) => e.omwObjectName === 'RULE_260101011')
+    expect(missingRule?.status).toBe('missing_in_target')
+    expect(report.manifest.objectsToPromote).toContainEqual(
+      expect.objectContaining({ omwObjectName: 'RULE_260101011', action: 'create' }),
+    )
 
     await connection.disconnect()
     expect(

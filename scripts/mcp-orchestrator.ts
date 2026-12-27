@@ -4,24 +4,18 @@ import { fileURLToPath } from 'node:url'
 import {
   analyzeJdeGroovyScript,
   analyzeOrchestrationGraph,
-  buildCatalogReverseDependencyIndex,
-  buildImpactMap,
   compareEnvironmentChain,
   compareEnvironmentClosure,
-  extractJdeFootprint,
+  createUnderstandEngine,
   formatCncCompareReportMarkdown,
-  formatImpactManualChecklistMarkdown,
-  matchComponentByUdo,
   parseComponentDocument,
   parseOrchestrationMetadata,
-  readStudioDependencies,
   simulateLogicExtension,
   STUDIO_COMPONENTS,
   synthesizeOrchestrationBlueprint,
   verifyOrchestratorWorkspace,
   type GitUdoRecord,
   type LogicExtensionDoc,
-  type StepKey,
   type StudioReadClient,
   type StudioUdoType,
 } from '../packages/rondo-orchestrator/src/core.ts'
@@ -418,17 +412,11 @@ const STUDIO_TOOLS: Readonly<Record<string, (call: StudioCall) => Promise<Studio
       throw new Error('omwObjectName is required.')
     }
     const udoType = parseMcpUdoType(args['udoType'])
-    const index = await buildCatalogReverseDependencyIndex(studio.client)
-    const callers = index.getCallersOf({ udoType, omwObjectName })
-    const complete =
-      index.incompleteFamilies.length === 0 && index.incompleteDependencies.length === 0
+    const engine = createUnderstandEngine(studio.client, { environment: studio.client.environment })
+    const res = await engine.callers({ udoType, omwObjectName })
+    const complete = res.incompleteFamilies.length === 0 && res.incompleteDependencies.length === 0
     return {
-      payload: {
-        target: { udoType, omwObjectName },
-        callers,
-        incompleteFamilies: index.incompleteFamilies,
-        incompleteDependencies: index.incompleteDependencies,
-      },
+      payload: res,
       isError: !complete,
     }
   },
@@ -439,13 +427,21 @@ const STUDIO_TOOLS: Readonly<Record<string, (call: StudioCall) => Promise<Studio
       throw new Error('omwObjectName is required.')
     }
     const udoType = parseMcpUdoType(args['udoType'])
-    const single = await studio.client.getSingleUdo(udoType, omwObjectName)
-    const deps = await readStudioDependencies(studio.client, udoType, omwObjectName)
-    const doc = parseOrchestrationMetadata(single.metaData, single)
-    const footprint = extractJdeFootprint(doc, deps.items)
+    const engine = createUnderstandEngine(studio.client, { environment: studio.client.environment })
+    const res = await engine.footprint({ udoType, omwObjectName })
     return {
-      payload: { omwObjectName, name: single.name, footprint, coverage: [deps.coverage] },
-      isError: deps.coverage.diagnostic !== '',
+      payload: {
+        omwObjectName,
+        name: res.name,
+        fingerprint: res.fingerprint,
+        footprint: res.footprint,
+        risk: res.risk,
+        mustReadOnly: res.mustReadOnly,
+        provenance: res.provenance,
+        readDeniedUdos: res.readDeniedUdos,
+        coverage: res.coverage,
+      },
+      isError: res.coverage.some((c) => c.diagnostic !== ''),
     }
   },
   async orch_impact({ args, studio }) {
@@ -459,26 +455,19 @@ const STUDIO_TOOLS: Readonly<Record<string, (call: StudioCall) => Promise<Studio
       typeof args['focusStepId'] === 'string' && args['focusStepId'].trim() !== ''
         ? args['focusStepId'].trim()
         : undefined
-    const single = await studio.client.getSingleUdo(udoType, omwObjectName)
-    const deps = await readStudioDependencies(studio.client, udoType, omwObjectName)
-    const doc = parseOrchestrationMetadata(single.metaData, single)
-    const componentId = matchComponentByUdo(single.udoType, single.udoSubtype)?.id
-    const map = buildImpactMap({
-      doc,
-      dependencies: deps.items,
-      usages: [],
-      componentId,
-      coverage: [deps.coverage],
-      stepKeyOf: (step) => step.id as StepKey,
-      focusKey: focusStepId as StepKey | undefined,
-    })
+    const engine = createUnderstandEngine(studio.client, { environment: studio.client.environment })
+    const res = await engine.impact({ udoType, omwObjectName }, { focusStepId })
     return {
       payload: {
-        map,
-        manualChecklistMarkdown: map ? formatImpactManualChecklistMarkdown(map) : '',
-        coverage: [deps.coverage],
+        map: res.map,
+        manualChecklistMarkdown: res.manualChecklistMarkdown,
+        callers: res.callers,
+        unscannedExternalCallers: res.unscannedExternalCallers,
+        provenance: res.provenance,
+        mustReadOnly: res.mustReadOnly,
+        coverage: res.coverage,
       },
-      isError: deps.coverage.diagnostic !== '',
+      isError: res.coverage.some((c) => c.diagnostic !== ''),
     }
   },
   async orch_compare_envs({ args, studio, runtime, redactor }) {

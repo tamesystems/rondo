@@ -3,26 +3,24 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
-  buildCatalogReverseDependencyIndex,
-  buildImpactMap,
+  applyOverlayPolicyToComparison,
   compareEnvironmentChain,
   compareEnvironmentClosure,
   computeSourceFingerprint,
+  createUnderstandEngine,
   diffOrchestrationToPatches,
-  extractJdeFootprint,
+  exportCabImpactReport,
   formatCncCompareReportMarkdown,
-  formatImpactManualChecklistMarkdown,
   isWriteAllowedEnvironment,
-  matchComponentByUdo,
   parseContractTestSuite,
   parseOrchestrationMetadata,
-  readStudioDependencies,
   rehydrateUdoFromGitFiles,
   runContractTestSuiteFile,
   serializeUdoToGitFiles,
   STUDIO_COMPONENTS,
   verifyOrchestratorWorkspace,
   type GitUdoRecord,
+  type OverlayPolicy,
   type StepKey,
   type StudioComponentId,
   type StudioReadClient,
@@ -428,23 +426,17 @@ async function runCallersCommand(
     throw new Error('Specify a target UDO with --id=<OMW_OBJECT_NAME>.')
   }
   const udoType = parseUdoTypeFlag(args)
-  const index = await buildCatalogReverseDependencyIndex(client)
-  const callers = index.getCallersOf({ udoType, omwObjectName })
-  const complete =
-    index.incompleteFamilies.length === 0 && index.incompleteDependencies.length === 0
-  const lines = callers.map((c) => `${c.udoType}/${c.omwObjectName}  ${c.name}`)
+  const engine = createUnderstandEngine(client, { environment: client.environment })
+  const res = await engine.callers({ udoType, omwObjectName })
+  const complete = res.incompleteFamilies.length === 0 && res.incompleteDependencies.length === 0
+  const lines = res.callers.map((c) => `${c.udoType}/${c.omwObjectName}  ${c.name} [${c.evidence}]`)
   lines.push(
-    `Found ${callers.length} caller(s) of ${udoType}/${omwObjectName}${complete ? '' : ' (partial scan)'}.`,
+    `Found ${res.callers.length} caller(s) of ${udoType}/${omwObjectName}${complete ? '' : ' (partial scan)'}.`,
   )
   return {
     code: complete ? 0 : 1,
     lines,
-    data: {
-      target: { udoType, omwObjectName },
-      callers,
-      incompleteFamilies: index.incompleteFamilies,
-      incompleteDependencies: index.incompleteDependencies,
-    },
+    data: { ...res },
   }
 }
 
@@ -457,38 +449,27 @@ async function runFootprintCommand(
     throw new Error('Specify a UDO with --id=<OMW_OBJECT_NAME>.')
   }
   const udoType = parseUdoTypeFlag(args)
-  const single = await client.getSingleUdo(udoType, omwObjectName)
-  const deps = await readStudioDependencies(client, udoType, omwObjectName)
-  const doc = parseOrchestrationMetadata(single.metaData, single)
-  const footprint = extractJdeFootprint(doc, deps.items)
-  const lines = footprint.map(
+  const engine = createUnderstandEngine(client, { environment: client.environment })
+  const res = await engine.footprint({ udoType, omwObjectName })
+  const lines = res.footprint.map(
     (tp) => `${tp.kind}:${tp.objectId}  [${tp.access}/${tp.evidence}]  (${tp.sources.join(', ')})`,
   )
-  lines.push(`Footprint for ${single.name}: ${footprint.length} JD Edwards object(s).`)
+  lines.push(`Footprint for ${res.name}: ${res.footprint.length} JD Edwards object(s).`)
+  const hasCoverageIssue = res.coverage.some((c) => c.diagnostic !== '')
   return {
-    code: deps.coverage.diagnostic === '' ? 0 : 1,
+    code: hasCoverageIssue ? 1 : 0,
     lines,
-    data: { omwObjectName, name: single.name, footprint, coverage: [deps.coverage] },
-  }
-}
-
-function formatImpactSummary(
-  name: string,
-  map: ReturnType<typeof buildImpactMap>,
-  checklistOnly: boolean,
-): { readonly lines: readonly string[]; readonly checklistMarkdown: string } {
-  const checklistMarkdown = map ? formatImpactManualChecklistMarkdown(map) : ''
-  if (checklistOnly) {
-    return { lines: [checklistMarkdown], checklistMarkdown }
-  }
-  const objCount = map?.objects.length ?? 0
-  const callerCount = map?.callers.length ?? 0
-  const stopCount = map?.trailStops.length ?? 0
-  return {
-    lines: [
-      `Impact for ${name}: ${objCount} JDE object(s), ${callerCount} caller(s), ${stopCount} trail stop(s).`,
-    ],
-    checklistMarkdown,
+    data: {
+      omwObjectName,
+      name: res.name,
+      fingerprint: res.fingerprint,
+      footprint: res.footprint,
+      risk: res.risk,
+      mustReadOnly: res.mustReadOnly,
+      provenance: res.provenance,
+      readDeniedUdos: res.readDeniedUdos,
+      coverage: res.coverage,
+    },
   }
 }
 
@@ -502,29 +483,42 @@ async function runImpactCommand(
   }
   const udoType = parseUdoTypeFlag(args)
   const focusStepId = parseFlag(args, '--step=', '').trim() || undefined
-  const single = await client.getSingleUdo(udoType, omwObjectName)
-  const deps = await readStudioDependencies(client, udoType, omwObjectName)
-  const doc = parseOrchestrationMetadata(single.metaData, single)
-  const componentId = matchComponentByUdo(single.udoType, single.udoSubtype)?.id
-  const map = buildImpactMap({
-    doc,
-    dependencies: deps.items,
-    usages: [],
-    componentId,
-    coverage: [deps.coverage],
-    stepKeyOf: (step) => step.id as StepKey,
-    focusKey: focusStepId as StepKey | undefined,
-  })
-  const { lines, checklistMarkdown } = formatImpactSummary(
-    single.name,
-    map,
-    args.includes('--checklist'),
-  )
-  return {
-    code: deps.coverage.diagnostic === '' ? 0 : 1,
-    lines,
-    data: { map, checklistMarkdown, coverage: [deps.coverage] },
+  const cabFormat = parseFlag(args, '--cab-format=', '').trim().toLowerCase()
+  const engine = createUnderstandEngine(client, { environment: client.environment })
+  const res = await engine.impact({ udoType, omwObjectName }, { focusStepId })
+  const objCount = res.map?.objects.length ?? 0
+  const stopCount = res.map?.trailStops.length ?? 0
+  let lines: readonly string[]
+  if (cabFormat === 'json' || cabFormat === 'csv' || cabFormat === 'markdown') {
+    lines = [exportCabImpactReport(res, cabFormat)]
+  } else if (args.includes('--checklist')) {
+    lines = [res.manualChecklistMarkdown]
+  } else {
+    lines = [
+      `Impact for ${res.name}: ${objCount} JDE object(s), ${res.callers.length} caller(s), ${stopCount} trail stop(s).`,
+    ]
   }
+  const hasCoverageIssue = res.coverage.some((c) => c.diagnostic !== '')
+  return {
+    code: hasCoverageIssue ? 1 : 0,
+    lines,
+    data: {
+      map: res.map,
+      checklistMarkdown: res.manualChecklistMarkdown,
+      callers: res.callers,
+      unscannedExternalCallers: res.unscannedExternalCallers,
+      provenance: res.provenance,
+      mustReadOnly: res.mustReadOnly,
+      coverage: res.coverage,
+    },
+  }
+}
+
+function loadOptionalOverlayPolicy(args: readonly string[]): OverlayPolicy | undefined {
+  const overlayPolicyPath = parseFlag(args, '--overlay-policy=', '').trim()
+  return overlayPolicyPath !== ''
+    ? (JSON.parse(readFileSync(resolve(overlayPolicyPath), 'utf8')) as OverlayPolicy)
+    : undefined
 }
 
 async function runCompareCommand(
@@ -583,6 +577,8 @@ async function runCompareCommand(
   }
 
   const targetEnv = parseFlag(args, '--target-env=', 'JPY920').trim()
+  const failOnDrift = args.includes('--fail-on-drift')
+  const overlayPolicy = loadOptionalOverlayPolicy(args)
   const target = await openStudio({
     sample,
     runtime,
@@ -599,16 +595,18 @@ async function runCompareCommand(
       maxDepth,
       strictReadiness,
     })
+    const overlay = applyOverlayPolicyToComparison(comparison, overlayPolicy)
     const cncReportMarkdown = formatCncCompareReportMarkdown(comparison)
+    const failed = !comparison.readyToPromote || (failOnDrift && overlay.hasUnexpectedDrift)
     return {
-      code: comparison.readyToPromote ? 0 : 1,
+      code: failed ? 1 : 0,
       lines:
         format === 'md'
           ? [cncReportMarkdown]
           : [
-              `Compare ${comparison.sourceEnv} → ${comparison.targetEnv}: ${comparison.entries.length} object(s), ${comparison.hazards.length} hazard(s), ready=${comparison.readyToPromote}`,
+              `Compare ${comparison.sourceEnv} → ${comparison.targetEnv}: ${comparison.entries.length} object(s), ${comparison.hazards.length} hazard(s), unexpectedDrift=${overlay.unexpectedDriftCount}, ready=${comparison.readyToPromote}`,
             ],
-      data: { comparison, cncReportMarkdown, targetConnection: target.connection },
+      data: { comparison, overlay, cncReportMarkdown, targetConnection: target.connection },
     }
   } finally {
     await target.disconnect()

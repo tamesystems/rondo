@@ -109,9 +109,20 @@ function reference(spec: Spec | undefined, id: unknown, reason: Reason, label: s
   const edge = { udoType, omwObjectName, componentId, reason, requiresResolution }
   return [{ kind: 'dependency-edge', label, detail: omwObjectName, edge }]
 }
+function isAbsentExceptionHandler(r: Row, key: string): boolean {
+  const rawType = str(r.exceptionProcessType).toUpperCase()
+  const v = r[key]
+  const id = record(v) ? str(v.omwObjectName ?? v.name) : str(v)
+  return rawType === 'NONE' && id === ''
+}
+
 function handlers(r: Row, label: string) {
   return fields(r, 'exceptionProcess errorHandler').flatMap((k) => {
-    const type = str(r.exceptionProcessType) || 'ORCH'
+    if (isAbsentExceptionHandler(r, k)) {
+      return []
+    }
+    const rawType = str(r.exceptionProcessType).toUpperCase()
+    const type = rawType === '' || rawType === 'NONE' ? 'ORCH' : rawType
     const spec = steps.find(([, code]) => code === type)
     const v = r[k]
     const id = record(v) ? (v.omwObjectName ?? v.name) : v
@@ -382,10 +393,37 @@ function services(r: Row, label: string, f?: StudioComponentId): Effect[] {
   }
   return [own, ...call, ...extra]
 }
+function orchestrationRootExtras(view: Row, label: string): Effect[] {
+  const extras: Effect[] = []
+  const outputScript =
+    str(view.outputGroovyScript) || str(view.groovyScript) || str(view.customOutputScript)
+  if (outputScript !== '') {
+    extras.push(effect(unknown, label, 'Opaque root output Groovy script'))
+  }
+  const scheduleId = str(view.scheduleUDOName) || str(view.scheduleName)
+  if (scheduleId !== '') {
+    extras.push({
+      kind: 'dependency-edge',
+      label,
+      detail: scheduleId,
+      edge: {
+        udoType: 'SCHEDULE',
+        omwObjectName: scheduleId,
+        componentId: 'schedule',
+        reason: 'step',
+        requiresResolution: false,
+      },
+    })
+  }
+  return extras
+}
+
 function orchestration(view: Row, label: string) {
   const raw = 'orchestrationSteps' in view ? view.orchestrationSteps : view.steps
   const out = each(raw === undefined ? [] : raw, label, (r) => step(r, 'step', label))
-  return handlers(view, label).concat(out.length ? out : [effect(read, label, 'Empty service')])
+  const extras = orchestrationRootExtras(view, label)
+  const combined = handlers(view, label).concat(out, extras)
+  return combined.length > 0 ? combined : [effect(read, label, 'Empty service')]
 }
 export function effectsOf(
   family: StudioComponentId | undefined,

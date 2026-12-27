@@ -809,4 +809,85 @@ describe('Connector, Notification, and Workflow lineage edges (GC-4.2)', () => {
     ])
     expect(explicitWfTasks.find((e) => e.edge)?.label).toBe('SubTask')
   })
+
+  it('normalizes exceptionProcessType="NONE" with empty target, flags root Groovy output scripts, and tracks root scheduleUDOName', () => {
+    const absentNone = effectsOf('orchestration', {
+      name: 'ORCH_CLEAN',
+      exceptionProcessType: 'none',
+      exceptionProcess: '',
+      orchestrationSteps: [{ type: 'DataRequest', name: 'DR_1' }],
+    })
+    expect(absentNone.some((e) => e.kind === 'unverified')).toBe(false)
+
+    const noneWithObj = effectsOf('orchestration', {
+      name: 'ORCH_OBJ_NONE',
+      exceptionProcessType: 'NONE',
+      exceptionProcess: { omwObjectName: '' },
+      orchestrationSteps: [{ type: 'DataRequest', name: 'DR_1' }],
+    })
+    expect(noneWithObj.some((e) => e.kind === 'unverified')).toBe(false)
+
+    const noneWithTarget = effectsOf('orchestration', {
+      name: 'ORCH_TARGET_NONE',
+      exceptionProcessType: 'NONE',
+      exceptionProcess: 'ORCH_FALLBACK',
+      orchestrationSteps: [{ type: 'DataRequest', name: 'DR_1' }],
+    })
+    expect(edges(noneWithTarget)).toEqual([
+      {
+        udoType: 'ORCH',
+        omwObjectName: 'ORCH_FALLBACK',
+        componentId: 'orchestration',
+        reason: 'exception-process',
+        requiresResolution: true,
+      },
+    ])
+
+    const noneWithObjTarget = effectsOf('orchestration', {
+      name: 'ORCH_OBJ_TARGET_NONE',
+      exceptionProcessType: 'NONE',
+      exceptionProcess: { omwObjectName: 'ORCH_OBJ_FALLBACK' },
+      orchestrationSteps: [{ type: 'DataRequest', name: 'DR_1' }],
+    })
+    expect(edges(noneWithObjTarget)).toEqual([
+      {
+        udoType: 'ORCH',
+        omwObjectName: 'ORCH_OBJ_FALLBACK',
+        componentId: 'orchestration',
+        reason: 'exception-process',
+        requiresResolution: true,
+      },
+    ])
+
+    for (const key of ['outputGroovyScript', 'groovyScript', 'customOutputScript'] as const) {
+      const groovy = effectsOf('orchestration', {
+        name: 'ORCH_GROOVY',
+        [key]: 'return [ok: true]',
+        orchestrationSteps: [],
+      })
+      expect(groovy).toContainEqual({
+        kind: unknown,
+        label: 'ORCH_GROOVY',
+        detail: 'Opaque root output Groovy script',
+        target: undefined,
+      })
+    }
+
+    for (const key of ['scheduleUDOName', 'scheduleName'] as const) {
+      const sched = effectsOf('orchestration', {
+        name: 'ORCH_SCHED',
+        [key]: 'SCH_HOURLY',
+        orchestrationSteps: [],
+      })
+      expect(edges(sched)).toEqual([
+        {
+          udoType: 'SCHEDULE',
+          omwObjectName: 'SCH_HOURLY',
+          componentId: 'schedule',
+          reason: 'step',
+          requiresResolution: false,
+        },
+      ])
+    }
+  })
 })

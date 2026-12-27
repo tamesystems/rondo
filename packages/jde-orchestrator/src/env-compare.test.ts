@@ -627,18 +627,22 @@ describe('bidirectional promotion coverage', () => {
           return new Response(JSON.stringify({ message: 'Not found' }), { status: 404 })
         },
       })
-    const blockedReport = await compareEnvironmentClosure({
+    const missingReport = await compareEnvironmentClosure({
       sourceClient: makeLive('JDV920', true),
       targetClient: makeLive('JPY920', false),
       rootUdoType: 'ORCH',
       rootOmwObjectName: 'ORCH_TOP',
     })
-    expect(blockedReport.readyToPromote).toBe(false)
-    expect(blockedReport.hazards).toContainEqual(
+    expect(missingReport.entries).toContainEqual(
       expect.objectContaining({
-        severity: 'error',
-        code: 'ENV_READ_FAILED',
-        udoName: 'SREQ_MISSING_IN_PY',
+        omwObjectName: 'SREQ_MISSING_IN_PY',
+        status: 'missing_in_target',
+      }),
+    )
+    expect(missingReport.manifest.objectsToPromote).toContainEqual(
+      expect.objectContaining({
+        omwObjectName: 'SREQ_MISSING_IN_PY',
+        action: 'create',
       }),
     )
 

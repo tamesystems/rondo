@@ -110,8 +110,8 @@
     {
       "id": "rondo-orchestrator:effects",
       "file": "packages/rondo-orchestrator/src/effects.ts",
-      "total": 205,
-      "killed": 205,
+      "total": 219,
+      "killed": 219,
       "crashed": 0,
       "compileError": 0,
       "survived": 0,
