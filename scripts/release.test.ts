@@ -22,6 +22,10 @@ import {
   versionIn,
 } from '../packages/rondo-packager/src/index.ts'
 import {
+  verifyQualificationStatementSignature,
+  type SignedQualificationEnvelope,
+} from './release-admission.ts'
+import {
   alreadyReleased,
   copyDirectory,
   ignitionModlFilename,
@@ -281,44 +285,66 @@ describe('a release, against a real repository', () => {
     expect(repo.tags()).toEqual([])
   })
 
-  it('signs and verifies Ed25519 qualification statements when release signing keys are configured', () => {
+  it('signs and verifies Ed25519 qualification statements, refuses partial/missing required signing env, and refuses finish receipt fabrication', () => {
     const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }) as string
+    const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string
     const repo = repository()
     const request = parseRequest(['major'])
     if (typeof request === 'string') {
       throw new Error(request)
     }
+
+    // 1. Partial signing config (1 of 3 env vars) MUST fail closed before tagging
+    expect(() =>
+      runRelease(
+        { ...repo.tools, env: { ...repo.tools.env, RONDO_RELEASE_SIGNING_KEY_ID: 'only-one' } },
+        request,
+      ),
+    ).toThrow(/Incomplete release signing configuration/)
+    expect(repo.tags()).toEqual([])
+
+    // 2. RONDO_RELEASE_REQUIRE_SIGNATURE=1 without keys MUST fail closed before tagging
+    expect(() =>
+      runRelease(
+        { ...repo.tools, env: { ...repo.tools.env, RONDO_RELEASE_REQUIRE_SIGNATURE: '1' } },
+        request,
+      ),
+    ).toThrow(/RONDO_RELEASE_REQUIRE_SIGNATURE=1/)
+    expect(repo.tags()).toEqual([])
+
+    // 3. Full Ed25519 signing emits verifiable sig.json matching release-qualification-statement.json
     const signedTools = {
       ...repo.tools,
       env: {
         ...repo.tools.env,
-        RONDO_RELEASE_SIGNING_PRIVATE_KEY_PEM: privateKey.export({
-          type: 'pkcs8',
-          format: 'pem',
-        }) as string,
-        RONDO_RELEASE_SIGNING_PUBLIC_KEY_PEM: publicKey.export({
-          type: 'spki',
-          format: 'pem',
-        }) as string,
+        RONDO_RELEASE_REQUIRE_SIGNATURE: '1',
+        RONDO_RELEASE_SIGNING_PRIVATE_KEY_PEM: privateKeyPem,
+        RONDO_RELEASE_SIGNING_PUBLIC_KEY_PEM: publicKeyPem,
         RONDO_RELEASE_SIGNING_KEY_ID: 'rel-ed25519-2026',
       },
     }
     expect(runRelease(signedTools, request)).toBe(0)
     const sigPath = join(repo.root, 'release', 'release-qualification-statement.sig.json')
-    const sig = JSON.parse(readFileSync(sigPath, 'utf8')) as {
-      readonly keyId: string
-      readonly algorithm: string
-      readonly signatureBase64: string
-      readonly statement: {
-        readonly predicate: {
-          readonly gateReceipts: readonly { readonly inputDigest?: string }[]
-        }
-      }
-    }
+    const stmtPath = join(repo.root, 'release', 'release-qualification-statement.json')
+    const sig = JSON.parse(readFileSync(sigPath, 'utf8')) as SignedQualificationEnvelope
+    const stmt = JSON.parse(readFileSync(stmtPath, 'utf8')) as unknown
     expect(sig.keyId).toBe('rel-ed25519-2026')
     expect(sig.algorithm).toBe('ed25519')
-    expect(sig.signatureBase64.length).toBeGreaterThan(20)
+    expect(sig.statement).toEqual(stmt)
+    expect(verifyQualificationStatementSignature(sig, publicKeyPem)).toBe(true)
     expect(sig.statement.predicate.gateReceipts.every((r) => Boolean(r.inputDigest))).toBe(true)
+
+    // 4. `finish` on a manually tagged commit with a saved zip but no receipts MUST re-run checks (never fabricate passed)
+    const manualRepo = repository({ checks: () => false })
+    manualRepo.shell(['tag', '-a', 'v1.0.0', '-m', 'manual tag'])
+    mkdirSync(join(manualRepo.root, 'release'), { recursive: true })
+    writeFileSync(join(manualRepo.root, 'release', packageName('1.0.0')), 'zip of 1.0.0')
+    const finishReq = parseRequest(['finish'])
+    if (typeof finishReq === 'string') {
+      throw new Error(finishReq)
+    }
+    expect(() => runRelease(manualRepo.tools, finishReq)).toThrow(/Nothing was released/)
   })
 
   it.each([

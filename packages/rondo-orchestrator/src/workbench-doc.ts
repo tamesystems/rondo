@@ -233,6 +233,7 @@ export interface OrchestrationWorkbenchDoc {
   readonly stepAllocationHighWater: number
   readonly stepIndex: StepIndex
   readonly nativeStepIdHighWater: number
+  readonly toolsVersion?: string | undefined
 }
 
 export interface ComponentWorkbenchDoc<
@@ -551,6 +552,7 @@ export function openWorkbenchDoc(options: {
       stepAllocationHighWater: allocation.highWater,
       stepIndex,
       nativeStepIdHighWater,
+      ...(toolsVersion !== undefined ? { toolsVersion } : {}),
     }
     return provisional
   }
@@ -894,10 +896,36 @@ function assertEditableComponentPatches(
         throw new Error(`Refused non-editable connection wire patch at "${dotPath}".`)
       }
     } else if (
-      isWirePathKnown(doc.family, dotPath) &&
+      (doc.toolsVersion !== undefined || isWirePathKnown(doc.family, dotPath)) &&
       !isWirePathEditable(doc.family, dotPath, doc.toolsVersion)
     ) {
       throw new Error(`Refused non-editable ${doc.family} wire patch at "${dotPath}".`)
+    }
+  }
+}
+
+const ORCHESTRATION_IDENTITY_KEYS: ReadonlySet<string> = new Set([
+  'name',
+  'description',
+  'productCode',
+  'category',
+])
+
+function assertEditableOrchestrationPatches(
+  doc: OrchestrationWorkbenchDoc,
+  delta: readonly WirePatch[],
+): void {
+  if (doc.toolsVersion === undefined) {
+    return
+  }
+  for (const patch of delta) {
+    const first = patch.path[0]
+    const rootPath = first !== undefined ? formatWirePath([first]) : formatWirePath(patch.path)
+    if (ORCHESTRATION_IDENTITY_KEYS.has(rootPath)) {
+      continue
+    }
+    if (!isWirePathEditable('orchestration', rootPath, doc.toolsVersion)) {
+      throw new Error(`Refused non-editable orchestration wire patch at "${rootPath}".`)
     }
   }
 }
@@ -917,7 +945,9 @@ export function pushWorkbenchPatches<T extends WorkbenchDoc>(
     }
     return doc
   }
-  if (doc.family !== 'orchestration') {
+  if (doc.family === 'orchestration') {
+    assertEditableOrchestrationPatches(doc, delta)
+  } else {
     assertEditableComponentPatches(doc, delta)
   }
   const active = doc.patches.slice(0, doc.cursor)

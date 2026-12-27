@@ -28,13 +28,16 @@ import {
   consumeApprovalGrant,
   createReadOnlyHostMembrane,
   createStackMutationJournalStore,
+  effectScopeKey,
   evaluateAndMintApprovalGrant,
   executeIntent,
   generateEd25519SigningKeyPair,
+  HELD_ORDERS_STACK,
   isEffectCommitment,
   isReadOnlyHost,
   isStackEntitled,
   isThrownNotSentRejection,
+  publishJdeStackSpec,
   signStackSpecEd25519,
   StackSession,
   verifySignedStackEnvelope,
@@ -658,6 +661,80 @@ describe('Wiring Sprint 1 + 1.5 + 2: real production entrypoint verification', (
           requireSignature: true,
         })
       ).ok,
+    ).toBe(false)
+  })
+
+  it('Sprint 5 SOL-04: publishJdeStackSpec blocks on unresolved cross-category claims in the same stackId (with env AND journalStore-only)', async () => {
+    const spec = HELD_ORDERS_STACK
+    const env = createMemoryStackRuntimeEnv('http://ais.local:9200', {
+      effectMode: 'live',
+      mutationDurability: 'accept-best-effort',
+    })
+    const store = createStackMutationJournalStore(env)
+    const txScope = effectScopeKey(
+      'tx-step',
+      { stackId: spec.meta.id },
+      'run-1|step-1',
+      'JDV920',
+      'http://ais.local:9200',
+    )
+    // Persist an unresolved uncertain claim in the same stackId
+    const claimed = await runDurableEffect({
+      store,
+      scopeKey: txScope,
+      attemptId: 'tx-blocking-1',
+      payload: { intent: compileOrchestrationWriteIntent('ORCH_APPROVE_PO', { orderNo: '1' }) },
+      allowBestEffortMutations: true,
+      terminal: 'retain',
+      clock: env.now,
+      dispatch: async () => ({ outcome: 'uncertain', message: 'Pending reconcile' }),
+    })
+    expect(claimed.outcome).toBe('uncertain')
+
+    const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS', affectedRows: 1 }))
+    const client = { invoke }
+    const e1: EnterpriseOne = { user: { userId: 'DEV1', environment: 'JDV920' }, client }
+    const envelope = buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: e1,
+      targetIdentity: 'http://ais.local:9200',
+    })
+
+    // 1. With env: MUST refuse publish BEFORE invoking JDE
+    const resWithEnv = await publishJdeStackSpec(client, spec, {
+      category: 'Ops',
+      role: '*ALL',
+      version: '1.0.0',
+      environment: 'JDV920',
+      status: 'published',
+      notes: 'test',
+      reviewedLiveText: null,
+      currentEnvelope: envelope,
+      env,
+    })
+    expect(resWithEnv.status).toBe('failure')
+    expect(resWithEnv.message).toContain('unresolved uncertain claim')
+    expect(
+      invoke.mock.calls.some((args) => (args as unknown[])[0] !== 'E1STACKS_ORCH_GETSPEC'),
+    ).toBe(false)
+
+    // 2. With journalStore-only (env omitted): MUST STILL refuse publish BEFORE invoking JDE mutation
+    invoke.mockClear()
+    const resStoreOnly = await publishJdeStackSpec(client, spec, {
+      category: 'Ops',
+      role: '*ALL',
+      version: '1.0.0',
+      environment: 'JDV920',
+      status: 'published',
+      notes: 'test',
+      reviewedLiveText: null,
+      currentEnvelope: envelope,
+      journalStore: { ...store, durability: 'strict' },
+    })
+    expect(resStoreOnly.status).toBe('failure')
+    expect(resStoreOnly.message).toContain('unresolved uncertain claim')
+    expect(
+      invoke.mock.calls.some((args) => (args as unknown[])[0] !== 'E1STACKS_ORCH_GETSPEC'),
     ).toBe(false)
   })
 })

@@ -107,6 +107,7 @@ import {
   type Tone,
 } from '@tamesystems/rondo-ui'
 
+import { resolveLintIssueJump, type LintIssueJumpResult } from './orchestrator-studio-helpers.ts'
 import { AiArchitectModal } from './AiArchitectModal.tsx'
 import { ComponentEditorPanel } from './ComponentEditorPanel.tsx'
 import {
@@ -523,57 +524,7 @@ function findStepBySelection(
   return undefined
 }
 
-export type LintIssueJumpResult =
-  | { readonly kind: 'step'; readonly key: StepKey }
-  | {
-      readonly kind: 'missing'
-      readonly notice: { readonly tone: Tone; readonly headline: string; readonly detail: string }
-    }
-
-/** Resolves a lint issue path through parsed step rows to the StepKey at any Rule branch depth. */
-export function resolveLintIssueJump(
-  doc: OrchestrationWorkbenchDoc,
-  draft: OrchestrationDocument,
-  path: string,
-): LintIssueJumpResult {
-  const segments = path.split('.')
-  const root = /^steps\[(\d+)\]$/.exec(segments[0] ?? '')
-  let step: OrchestrationStepNode | undefined =
-    root === null ? undefined : draft.steps[Number(root[1])]
-  for (const segment of segments.slice(1)) {
-    if (step === undefined) {
-      return {
-        kind: 'missing',
-        notice: {
-          tone: 'warning',
-          headline: 'Step no longer exists',
-          detail:
-            'The lint issue points to a step that is no longer in this document, so no step was selected.',
-        },
-      }
-    }
-    const branch = /^(trueActions|falseActions)\[(\d+)\]$/.exec(segment)
-    if (branch === null) {
-      step = undefined
-      continue
-    }
-    const children = branch[1] === 'trueActions' ? step.trueActions : step.falseActions
-    step = children[Number(branch[2])]
-  }
-  const key = step === undefined ? undefined : stepNodeKeyMap(draft, doc.stepIndex).get(step)
-  if (key === undefined) {
-    return {
-      kind: 'missing',
-      notice: {
-        tone: 'warning',
-        headline: 'Step no longer exists',
-        detail:
-          'The lint issue points to a step that is no longer in this document, so no step was selected.',
-      },
-    }
-  }
-  return { kind: 'step', key }
-}
+export { resolveLintIssueJump, type LintIssueJumpResult }
 
 function dispatchChrome(st: StudioWorkbenchState, event: StudioChromeEvent): void {
   st.chrome = transitionStudioChrome(st.chrome, event)
@@ -1068,6 +1019,9 @@ function hydrateExecutionRiskInBackground(
     })
 }
 
+const liveToolsVersion = (st: StudioWorkbenchState, client: StudioReadClient) =>
+  client.mode === 'live' ? st.versionInfo?.version : undefined
+
 function applyLoadedSingleUdo(
   st: StudioWorkbenchState,
   item: UdoCatalogItem,
@@ -1170,8 +1124,14 @@ async function finishLoadedSingleUdo(
   const savedDraft = res.status === 'ok' ? res.draft : undefined
   const cachedDeps =
     st.cache.get<DependencyRead>(depsKey(item.udoType, item.omwObjectName))?.items ?? []
-  const liveTools = client.mode === 'live' ? st.versionInfo?.version : undefined
-  const opened = applyLoadedSingleUdo(st, item, single, cachedDeps, savedDraft, liveTools)
+  const opened = applyLoadedSingleUdo(
+    st,
+    item,
+    single,
+    cachedDeps,
+    savedDraft,
+    liveToolsVersion(st, client),
+  )
   const ticket = captureDocumentTicket(st)
   st.loadingItem = false
   hydrateExecutionRiskInBackground(st, client, opened, ticket, onRender)
@@ -1222,7 +1182,14 @@ async function loadSelectedUdo(
     writePersistedNewServiceDraftId(client, client.environment, st.newServiceDraftId)
     st.catalogCollapsed ||= isNarrow(st)
     dispatchChrome(st, { type: 'RESET_FOR_UDO' })
-    applyLoadedSingleUdo(st, item, item as UdoCatalogItem & StudioSingleUdoResponse, [], undefined)
+    applyLoadedSingleUdo(
+      st,
+      item,
+      item as UdoCatalogItem & StudioSingleUdoResponse,
+      [],
+      undefined,
+      liveToolsVersion(st, client),
+    )
     const ticket = captureDocumentTicket(st)
     void syncUnresolvedNewServiceClaim(st, client, client.environment, ticket, onRender)
     onRender()
@@ -1314,10 +1281,14 @@ function hydrateStudioMetadataInBackground(
   void st.cache
     .load('meta:version', () => client.getStudioVersion())
     .then((versionInfo) => {
-      if (isCurrent()) {
-        st.versionInfo = versionInfo
-        onRender()
+      if (!isCurrent()) {
+        return
       }
+      st.versionInfo = versionInfo
+      if (client.mode === 'live' && st.doc?.editable) {
+        st.doc = { ...st.doc, toolsVersion: versionInfo.version }
+      }
+      onRender()
     })
     .catch(() => undefined)
   if (client.mode !== 'live') {

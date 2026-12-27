@@ -1088,34 +1088,42 @@ async function runDurableCatalogOrchestration(
     return prepared.result
   }
   const intent = compileOrchestrationWriteIntent(options.orchestration, options.payload)
+  const stackScope = { stackId: options.stackId }
   const scopeKey = effectScopeKey(
     'mutation-checkpoint',
-    { stackId: options.stackId },
+    stackScope,
     'catalog',
     prepared.destination.environment,
     prepared.destination.targetIdentity,
   )
   const executionEnvelope = options.currentEnvelope ?? options.expectedEnvelope
-  const admissionLease =
-    options.env !== undefined
-      ? await acquireDurableScopeAdmissionLock(prepared.journal.store, options.env, scopeKey)
-      : undefined
+  const admissionLease = await acquireDurableScopeAdmissionLock(
+    prepared.journal.store,
+    options.env,
+    stackScope,
+  )
   let leaseReleased = false
   const releaseAdmission = () => {
-    if (!leaseReleased && admissionLease !== undefined) {
+    if (!leaseReleased) {
       leaseReleased = true
       admissionLease.release()
     }
   }
   try {
-    if (options.env !== undefined) {
-      const blocking = await findBlockingScopeClaimAsync(prepared.journal.store, scopeKey, scopeKey)
-      if (blocking !== undefined) {
-        releaseAdmission()
-        return {
-          status: 'failure',
-          message: `Another tab or earlier publish has an unresolved ${blocking.status} claim ("${blocking.scopeKey}") for this Stack. Reconcile before publishing again.`,
-        }
+    const blocking = await findBlockingScopeClaimAsync(
+      prepared.journal.store,
+      stackScope,
+      scopeKey,
+      {
+        environment: prepared.destination.environment,
+        targetIdentity: prepared.destination.targetIdentity,
+      },
+    )
+    if (blocking !== undefined) {
+      releaseAdmission()
+      return {
+        status: 'failure',
+        message: `Another tab or earlier publish has an unresolved ${blocking.status} claim ("${blocking.scopeKey}") for this Stack. Reconcile before publishing again.`,
       }
     }
     const effect = await runDurableEffect<

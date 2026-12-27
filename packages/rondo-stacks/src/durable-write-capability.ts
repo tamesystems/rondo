@@ -1385,6 +1385,18 @@ function describeIntentTarget(intent: DurableWriteIntent): string {
   }
 }
 
+function boundIntentPayloadFields(intent: DurableWriteIntent): {
+  readonly canonicalPayload?: unknown
+} {
+  if (intent.kind === 'orchestration') {
+    return { canonicalPayload: intent.payload }
+  }
+  if (intent.kind === 'formService') {
+    return {}
+  }
+  return { canonicalPayload: intent }
+}
+
 function verifyLiveIntentCommitment(
   intent: DurableWriteIntent,
   transports: DurableWriteTransports,
@@ -1406,12 +1418,8 @@ function verifyLiveIntentCommitment(
           environment: transports.e1.user.environment ?? '',
         }
       : {}),
-    ...(intent.kind === 'orchestration'
-      ? {
-          destination: intent.orchestration,
-          canonicalPayload: intent.payload,
-        }
-      : {}),
+    destination: describeIntentTarget(intent),
+    ...boundIntentPayloadFields(intent),
   }
   verifyEffectCommitment(transports.commitment, transports.currentAuthority)
   verifyEffectCommitment(transports.commitment, boundAuthority)

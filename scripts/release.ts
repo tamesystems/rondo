@@ -616,8 +616,14 @@ function readReleaseSigningEnv(env: NodeJS.ProcessEnv): ReleaseSigningEnv | unde
   const privateKeyPem = env['RONDO_RELEASE_SIGNING_PRIVATE_KEY_PEM']?.trim() ?? ''
   const publicKeyPem = env['RONDO_RELEASE_SIGNING_PUBLIC_KEY_PEM']?.trim() ?? ''
   const keyId = env['RONDO_RELEASE_SIGNING_KEY_ID']?.trim() ?? ''
+  const requireSig = env['RONDO_RELEASE_REQUIRE_SIGNATURE']?.trim() === '1'
   const populated = [privateKeyPem, publicKeyPem, keyId].filter((v) => v !== '').length
   if (populated === 0) {
+    if (requireSig) {
+      throw new Error(
+        'RONDO_RELEASE_REQUIRE_SIGNATURE=1 is set, but release signing keys are not configured.',
+      )
+    }
     return undefined
   }
   if (populated !== 3) {
@@ -628,12 +634,44 @@ function readReleaseSigningEnv(env: NodeJS.ProcessEnv): ReleaseSigningEnv | unde
   return { privateKeyPem, publicKeyPem, keyId }
 }
 
+function gateReceiptsFilePath(root: string, commit: string): string {
+  return join(root, 'release', `.gate-receipts.${commit.slice(0, 12)}.json`)
+}
+
+function saveGateReceipts(
+  root: string,
+  commit: string,
+  receipts: readonly QualificationGateReceipt[],
+): void {
+  const path = gateReceiptsFilePath(root, commit)
+  mkdirSync(join(root, 'release'), { recursive: true })
+  writeFileSync(path, `${JSON.stringify({ commit, receipts }, null, 2)}\n`, 'utf8')
+}
+
+function loadSavedGateReceipts(
+  root: string,
+  commit: string,
+): readonly QualificationGateReceipt[] | undefined {
+  const path = gateReceiptsFilePath(root, commit)
+  if (!existsSync(path)) {
+    return undefined
+  }
+  const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+    readonly commit?: unknown
+    readonly receipts?: unknown
+  }
+  if (parsed.commit !== commit || !Array.isArray(parsed.receipts)) {
+    return undefined
+  }
+  return parsed.receipts as readonly QualificationGateReceipt[]
+}
+
 function writeAndAdmitQualificationStatement(options: {
   readonly tools: Tools
   readonly version: string
   readonly commit: string
   readonly zip: string
-  readonly gateReceipts?: readonly QualificationGateReceipt[] | undefined
+  readonly gateReceipts: readonly QualificationGateReceipt[]
 }): void {
   const evidencePath = join(options.tools.root, 'docs', 'verifiability', 'guarantee-evidence.json')
   if (!existsSync(evidencePath)) {
@@ -642,20 +680,12 @@ function writeAndAdmitQualificationStatement(options: {
     )
   }
   const checkSteps = steps(options.tools.root).checks
-  const receipts: readonly QualificationGateReceipt[] =
-    options.gateReceipts ??
-    checkSteps.map((step) => ({
-      id: step.id,
-      status: 'passed',
-      exitCode: 0,
-      inputDigest: options.commit,
-    }))
   const statement = buildQualificationStatement({
     root: options.tools.root,
     version: options.version,
     commit: options.commit,
     artifactPaths: [options.zip],
-    gateReceipts: receipts,
+    gateReceipts: options.gateReceipts,
   })
   const signing = readReleaseSigningEnv(options.tools.env)
   const signedEnvelope: SignedQualificationEnvelope | undefined =
@@ -693,12 +723,20 @@ function copyAndAdvise(
   version: string,
   zip: string,
   directory: string | undefined,
-  gateReceipts?: readonly QualificationGateReceipt[],
+  gateReceipts: readonly QualificationGateReceipt[],
 ): number {
   const name = relative(tools.root, zip)
   const commit = headCommit(tools) ?? 'unknown'
   try {
     writeChecksum(zip)
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error)
+    tools.write(
+      `  ${name}\n  Its .sha256 couldn't be written: ${reason}\n  The release stands. Fix that, then run: pnpm release finish\n`,
+    )
+    return 1
+  }
+  try {
     const manifest = buildReleaseEvidenceManifest({
       root: tools.root,
       version,
@@ -709,14 +747,6 @@ function copyAndAdvise(
       manifest,
       join(tools.root, 'release', 'release-evidence-manifest.json'),
     )
-  } catch (error: unknown) {
-    const reason = error instanceof Error ? error.message : String(error)
-    tools.write(
-      `  ${name}\n  Its .sha256 couldn't be written: ${reason}\n  The release stands. Fix that, then run: pnpm release finish\n`,
-    )
-    return 1
-  }
-  try {
     writeAndAdmitQualificationStatement({ tools, version, commit, zip, gateReceipts })
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error)
@@ -893,6 +923,7 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
     }
     untag(tools, tag, reason)
   }
+  saveGateReceipts(tools.root, repository.commit, gateReceipts)
   tools.write(`\nReleased ${version}\n`)
   return copyAndAdvise(tools, version, zip, directory, gateReceipts)
 }
@@ -917,7 +948,13 @@ function finishRelease(tools: Tools, request: Request): number {
     unchanged(tools, commit, 'before the build')
     zip = publish(tools, version, commit)
   }
-  return copyAndAdvise(tools, version, zip, directory)
+  const savedReceipts = loadSavedGateReceipts(tools.root, commit)
+  const gateReceipts =
+    savedReceipts ?? executeReleaseCheckReceipts(tools, steps(tools.root).checks, commit)
+  if (savedReceipts === undefined) {
+    saveGateReceipts(tools.root, commit, gateReceipts)
+  }
+  return copyAndAdvise(tools, version, zip, directory, gateReceipts)
 }
 
 function showStatus(tools: Tools): number {

@@ -199,12 +199,12 @@ export interface CoordinatorAdmissionLease {
  */
 export async function acquireDurableScopeAdmissionLock(
   store: JournalStore,
-  env: Pick<StackRuntimeEnv, 'locks'>,
+  env: Pick<StackRuntimeEnv, 'locks'> | undefined,
   scope: EffectScopeInput,
 ): Promise<CoordinatorAdmissionLease> {
   const key = scopeCoordinatorKey(scope)
   const releaseLocal = await acquireInProcessLock(store, key)
-  const locks = env.locks()
+  const locks = env?.locks()
   if (locks === undefined) {
     return { release: releaseLocal }
   }

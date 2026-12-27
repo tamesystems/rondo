@@ -360,6 +360,8 @@ function runSingleContractSuite(
     readonly environment?: string | undefined
     readonly fixtureFingerprint?: string | undefined
     readonly ticketId?: string | undefined
+    readonly mustReadOnly?: boolean | undefined
+    readonly hasDurableJournal?: boolean | undefined
   },
 ): { readonly summary: ContractSuiteSummary; readonly lines: readonly string[] } {
   const suite = parseContractTestSuite(readFileSync(file, 'utf8'))
@@ -672,10 +674,18 @@ async function runImpactCommand(
 }
 
 function loadOptionalOverlayPolicy(args: readonly string[]): OverlayPolicy | undefined {
-  const overlayPolicyPath = parseFlag(args, '--overlay-policy=', '').trim()
-  return overlayPolicyPath !== ''
-    ? parseOverlayPolicy(JSON.parse(readFileSync(resolve(overlayPolicyPath), 'utf8')))
-    : undefined
+  if (args.includes('--overlay-policy')) {
+    throw new Error('Use "--overlay-policy=<path>"; bare "--overlay-policy" is not permitted.')
+  }
+  const flag = args.find((a) => a.startsWith('--overlay-policy='))
+  if (flag === undefined) {
+    return undefined
+  }
+  const overlayPolicyPath = flag.slice('--overlay-policy='.length).trim()
+  if (overlayPolicyPath === '') {
+    throw new Error('Specify a policy file path with "--overlay-policy=<path>".')
+  }
+  return parseOverlayPolicy(JSON.parse(readFileSync(resolve(overlayPolicyPath), 'utf8')))
 }
 
 async function runChainCompareCommand(options: {

@@ -482,21 +482,54 @@ const STACK_BLOCKING_CLAIM_KIND_SET: ReadonlySet<string> = new Set([
  * `store.list('v2|')` pass so a tab that opened before another tab claimed a write can never
  * bypass reconciliation across categories.
  */
+function matchesBlockingDestination(
+  parsed: ReturnType<typeof parseEffectScopeKey>,
+  destination?: {
+    readonly environment?: string | undefined
+    readonly targetIdentity?: string | undefined
+  },
+): boolean {
+  if (parsed === undefined || destination === undefined) {
+    return true
+  }
+  const segCount = parsed.segments.length
+  if (segCount < 2) {
+    return true
+  }
+  const recordEnv = parsed.segments[segCount - 2]
+  const recordTarget = parsed.segments[segCount - 1]
+  if (destination.environment !== undefined && recordEnv !== destination.environment) {
+    return false
+  }
+  if (destination.targetIdentity !== undefined && recordTarget !== destination.targetIdentity) {
+    return false
+  }
+  return true
+}
+
+function buildExcludedScopeKeySet(
+  excludeScopeKey?: string | readonly string[],
+): ReadonlySet<string> | undefined {
+  if (excludeScopeKey === undefined) {
+    return undefined
+  }
+  return new Set(typeof excludeScopeKey === 'string' ? [excludeScopeKey] : excludeScopeKey)
+}
+
 export async function findBlockingScopeClaimAsync(
   store: JournalStore,
   scope: EffectScopeInput,
   excludeScopeKey?: string | readonly string[],
+  destination?: {
+    readonly environment?: string | undefined
+    readonly targetIdentity?: string | undefined
+  },
 ): Promise<JournalRecord<unknown, unknown> | undefined> {
   const resolved = resolveEffectScope(scope)
   if (resolved.stackId === '') {
     return undefined
   }
-  let excluded: ReadonlySet<string> | undefined
-  if (typeof excludeScopeKey === 'string') {
-    excluded = new Set([excludeScopeKey])
-  } else if (excludeScopeKey !== undefined) {
-    excluded = new Set(excludeScopeKey)
-  }
+  const excluded = buildExcludedScopeKeySet(excludeScopeKey)
   const records = await store.list('v2|')
   for (const record of records) {
     if (!isBlockingStatus(record.status) || excluded?.has(record.scopeKey) === true) {
@@ -507,7 +540,8 @@ export async function findBlockingScopeClaimAsync(
       parsed !== undefined &&
       STACK_BLOCKING_CLAIM_KIND_SET.has(parsed.kind) &&
       parsed.stackId === resolved.stackId &&
-      parsed.branchPlant === resolved.branchPlant
+      parsed.branchPlant === resolved.branchPlant &&
+      matchesBlockingDestination(parsed, destination)
     ) {
       return record
     }
