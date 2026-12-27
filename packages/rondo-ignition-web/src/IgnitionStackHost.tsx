@@ -482,8 +482,15 @@ function wrapIgnitionFencedEnterpriseOne(
             files: Parameters<typeof baseInvokeWithFiles>[2],
             options?: Parameters<typeof baseInvokeWithFiles>[3],
           ) {
-            assertIgnitionMutationGuards(conn, getSnapshotGuardInput)
-            await ensureGatewayStationFence(base, onStationFenceAcquired)
+            const isReadOnlyDownload =
+              (files === null || files.length === 0) &&
+              options?.mode === 'read' &&
+              options?.isDownload === true &&
+              options?.fence === undefined
+            if (!isReadOnlyDownload) {
+              assertIgnitionMutationGuards(conn, getSnapshotGuardInput)
+              await ensureGatewayStationFence(base, onStationFenceAcquired)
+            }
             return baseInvokeWithFiles(orchestration, payload, files, options)
           },
         }
@@ -1104,6 +1111,60 @@ function renderIgnitionHostContent(options: HostContentOptions): RemixNode {
   )
 }
 
+function buildLiveCatalogKey(
+  conn: HostConnections,
+  e1: IgnitionGatewayEnterpriseOne,
+  props: E1StackPlayerProps,
+): string {
+  const effectiveRoles = effectiveHostRoles(conn, props.roles)
+  const activeRolesKey = propRolesFingerprint(effectiveRoles ?? e1.user.roles)
+  const scopeEpoch = conn.hostController?.getSnapshot().scopeEpoch ?? 0
+  return [
+    conn.key,
+    e1.user.userId,
+    e1.user.environment ?? '',
+    e1.user.role ?? '',
+    activeRolesKey,
+    String(scopeEpoch),
+    props.stackId ?? '',
+  ].join('|')
+}
+
+function maybeTriggerLiveCatalogLoad(options: {
+  readonly conn: HostConnections
+  readonly props: E1StackPlayerProps
+  readonly e1: IgnitionGatewayEnterpriseOne
+  readonly staticCount: number
+  readonly liveCatalog: LiveCatalogState
+  readonly handle: Handle<IgnitionStackHostProps>
+  readonly getSelectedId: () => string
+  readonly onSelected: (id: string) => void
+  readonly render: () => void
+}): void {
+  const { conn, props, e1, staticCount, liveCatalog, handle, getSelectedId, onSelected, render } =
+    options
+  if (!conn.trust.loaded) {
+    return
+  }
+  const liveCatalogKey = buildLiveCatalogKey(conn, e1, props)
+  if (!needsLiveCatalogLoad(props, staticCount, liveCatalog, liveCatalogKey)) {
+    return
+  }
+  liveCatalog.loadedKey = liveCatalogKey
+  liveCatalog.loading = true
+  handle.queueTask(() =>
+    loadLiveStationCatalog({
+      conn,
+      liveCatalog,
+      props,
+      key: liveCatalogKey,
+      getSelectedId,
+      onSelected,
+      render,
+    }),
+  )
+}
+
 function scheduleTagInputSync(
   handle: Handle<IgnitionStackHostProps>,
   tagBridge: PerspectiveTagBridge,
@@ -1182,31 +1243,23 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     scheduleTagInputSync(handle, tagBridge, props.tagInputs)
     const { e1, runtimeEnv } = ensureHostConnections(conn, props, openReauth)
     const staticSpecs = props.catalogSpecs ?? []
-    const liveCatalogKey = `${conn.key}|${e1.user.userId}|${props.stackId ?? ''}`
     requestGatewayTrust(conn, props, handle)
     const trust = conn.trust
     const verifyOptions = effectiveIgnitionVerifyOptions(trust, props)
     if (trust.loaded) {
       ensureIgnitionHostController(conn, e1, props, verifyOptions)
     }
-    if (
-      trust.loaded &&
-      needsLiveCatalogLoad(props, staticSpecs.length, liveCatalog, liveCatalogKey)
-    ) {
-      liveCatalog.loadedKey = liveCatalogKey
-      liveCatalog.loading = true
-      handle.queueTask(() =>
-        loadLiveStationCatalog({
-          conn,
-          liveCatalog,
-          props,
-          key: liveCatalogKey,
-          getSelectedId: () => selectedCatalogId,
-          onSelected: setSelectedId,
-          render,
-        }),
-      )
-    }
+    maybeTriggerLiveCatalogLoad({
+      conn,
+      props,
+      e1,
+      staticCount: staticSpecs.length,
+      liveCatalog,
+      handle,
+      getSelectedId: () => selectedCatalogId,
+      onSelected: setSelectedId,
+      render,
+    })
     const { spec, error } = resolveTrustedActiveSpec(trust, props, selectedCatalogId, liveCatalog)
     conn.mutationNames = collectMutationNames(spec)
     const isDark = isDarkPerspectiveTheme(props.theme)
@@ -1250,7 +1303,7 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
                 conn,
                 liveCatalog,
                 props,
-                key: liveCatalogKey,
+                key: buildLiveCatalogKey(conn, e1, props),
                 getSelectedId: () => selectedCatalogId,
                 onSelected: setSelectedId,
                 render,

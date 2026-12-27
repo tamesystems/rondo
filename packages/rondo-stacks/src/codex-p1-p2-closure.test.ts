@@ -1336,6 +1336,239 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     session4.dispose()
   })
 
+  it('Round 8 P0-1/P0-2/P1-1: post-reload reviewed plan projects cleanly, prompts WYSIWYS re-confirm instead of silent dispatch, and rejects altered step order', async () => {
+    const store = createMemoryJournalStore({ durability: 'strict' })
+    const env = {
+      ...createMemoryStackRuntimeEnv('ais:https://dv.example.com', { effectMode: 'live' }),
+      mutationJournalStore: store,
+      now: () => 1_760_000_000_000,
+    }
+    const invoke = vi.fn(async () => ({ ok: true }))
+    const txSpec: StackSpec = {
+      version: 1,
+      meta: { id: 'tx-reload-check', title: 'TX Reload Check' },
+      initialCard: 'main',
+      initialState: { orderNo: '2001' },
+      orchestrations: {
+        postOrder: {
+          mode: 'mutation',
+          name: 'ORCH_POST_ORDER',
+          label: 'Post Order',
+          inputFormat: 'inputs',
+        },
+      },
+      transactions: {
+        postTx: {
+          label: 'Post Order TX',
+          confirmMessage: 'Confirm post?',
+          steps: [
+            {
+              id: 'step1',
+              label: 'Post Order',
+              kind: 'orchestration',
+              binding: 'postOrder',
+              inputs: { OrderNo: { $state: 'orderNo' } },
+            },
+          ],
+        },
+      },
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const e1 = {
+      user: { userId: 'OP1', environment: 'JDV920', role: 'BUYER' },
+      targetIdentity: 'ais:https://dv.example.com',
+      client: { invoke },
+    }
+    const tx = txSpec.transactions!['postTx']!
+    const { persistNewRunPlanAsync } = await import('./run-store.ts')
+    const { buildPersistedRunPlan, runPlanScopeKey } = await import('./run-plan.ts')
+    const { buildTransactionExecutionEnvelope } = await import('./execution-envelope.ts')
+    const { computeEffectCommitmentDigest, computeRoleSetHash, computeSpecDigest } =
+      await import('./effect-commitment.ts')
+    const { createStackMutationJournalStore, getJournalIndexRecord, putJournalIndexRecord } =
+      await import('./mutation-checkpoint-journal.ts')
+
+    const envl = buildSessionExecutionEnvelope({
+      spec: txSpec,
+      enterpriseOne: e1,
+      targetIdentity: 'ais:https://dv.example.com',
+    })
+    const txEnv = buildTransactionExecutionEnvelope({
+      envelope: envl,
+      spec: txSpec,
+      transactionId: 'postTx',
+      transaction: tx,
+    })
+
+    // Simulate a persisted plan saved before a browser reload (commitment digest is structurally
+    // valid but NOT in this runtime's in-memory ISSUED_COMMITMENTS_BY_DIGEST map).
+    const preReloadAuthority = {
+      origin: 'same-origin',
+      environment: 'JDV920',
+      targetIdentity: 'ais:https://dv.example.com',
+      userId: 'OP1',
+      roleSetHash: computeRoleSetHash(['BUYER']),
+      branchPlant: '',
+      specDigest: computeSpecDigest(txSpec),
+      destination: 'ORCH_POST_ORDER',
+      canonicalPayload: { mode: 'inputs', inputs: [{ name: 'OrderNo', value: '2001' }] },
+    }
+    const preReloadCommitment = {
+      digest: computeEffectCommitmentDigest(preReloadAuthority),
+      authority: preReloadAuthority,
+      display: {
+        title: 'Post Order',
+        destination: 'ORCH_POST_ORDER',
+        environment: 'JDV920',
+        userId: 'OP1',
+        branchPlant: '',
+        facts: [{ key: 'Step 1', value: 'OrderNo=2001' }],
+      },
+      createdAt: env.now(),
+    }
+    const plan = buildPersistedRunPlan({
+      runId: 'tx-pre-reload-valid',
+      transactionId: 'postTx',
+      initialStatus: 'running',
+      executionEnvelope: txEnv,
+      spec: txSpec,
+      transaction: tx,
+      evalContext: { state: { orderNo: '2001' }, user: e1.user, roles: ['BUYER'] },
+      now: env.now(),
+    })
+    await persistNewRunPlanAsync(plan, env)
+    const jStore = createStackMutationJournalStore(env)
+    const planKey = runPlanScopeKey(txSpec.meta.id, 'tx-pre-reload-valid')
+    const saved = await getJournalIndexRecord(jStore, planKey)
+    expect(saved?.status).toBe('ok')
+    if (saved?.status === 'ok') {
+      await putJournalIndexRecord({
+        store: jStore,
+        scopeKey: planKey,
+        payload: {
+          ...(saved.value as Record<string, unknown>),
+          reviewRequired: true,
+          reviewedStepCommitments: { step1: preReloadCommitment },
+        },
+        ifMatch: saved.revision,
+      })
+    }
+
+    // Reloaded session projects the plan cleanly (no JournalCorruptionError!).
+    const session = new StackSession(() => undefined, env)
+    session.sync(txSpec, e1)
+    session.startCurrentCard()
+    await vi.waitFor(() => {
+      expect(
+        session.snapshot.journalRuns.find((r) => r.runId === 'tx-pre-reload-valid'),
+      ).toBeDefined()
+    })
+
+    // Calling resumeJournalRun does NOT silently dispatch; it opens WYSIWYS confirmation.
+    const beforeConfirm = await session.resumeJournalRun('tx-pre-reload-valid')
+    expect(beforeConfirm).toBeUndefined()
+    expect(invoke).not.toHaveBeenCalled()
+    expect(session.snapshot.pendingConfirm).toBeDefined()
+
+    // Confirming the WYSIWYS modal issues fresh commitments and completes the run cleanly!
+    session.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledTimes(1)
+    })
+
+    // P0-2: Altering persisted plan.steps (e.g., removing a freshness step from a 2-step tx)
+    // fails closed even when executionEnvelope.planHash still matches the current spec.
+    const freshnessSpec: StackSpec = {
+      ...txSpec,
+      meta: { id: 'tx-freshness-order', title: 'TX Freshness Order' },
+      orchestrations: {
+        ...txSpec.orchestrations,
+        checkOrder: {
+          mode: 'query',
+          name: 'ORCH_CHECK_ORDER',
+          label: 'Check Order',
+          inputFormat: 'inputs',
+        },
+      },
+      transactions: {
+        postTx: {
+          label: 'Freshness + Post TX',
+          confirmMessage: 'Confirm post?',
+          steps: [
+            {
+              id: 'checkFresh',
+              label: 'Check Freshness',
+              kind: 'freshness',
+              binding: 'checkOrder',
+              inputs: { OrderNo: { $state: 'orderNo' } },
+              stagedRowsPath: 'rows',
+              keys: ['OrderNo'],
+            },
+            {
+              id: 'step1',
+              label: 'Post Order',
+              kind: 'orchestration',
+              binding: 'postOrder',
+              inputs: { OrderNo: { $state: 'orderNo' } },
+            },
+          ],
+        },
+      },
+    }
+    const freshTx = freshnessSpec.transactions!['postTx']!
+    const freshEnvl = buildSessionExecutionEnvelope({
+      spec: freshnessSpec,
+      enterpriseOne: e1,
+      targetIdentity: 'ais:https://dv.example.com',
+    })
+    const freshTxEnv = buildTransactionExecutionEnvelope({
+      envelope: freshEnvl,
+      spec: freshnessSpec,
+      transactionId: 'postTx',
+      transaction: freshTx,
+    })
+    const badStepsPlan = buildPersistedRunPlan({
+      runId: 'tx-tampered-steps',
+      transactionId: 'postTx',
+      initialStatus: 'running',
+      executionEnvelope: freshTxEnv,
+      spec: freshnessSpec,
+      transaction: freshTx,
+      evalContext: { state: { orderNo: '2001' }, user: e1.user, roles: ['BUYER'] },
+      now: env.now(),
+    })
+    await persistNewRunPlanAsync(badStepsPlan, env)
+    const badKey = runPlanScopeKey(freshnessSpec.meta.id, 'tx-tampered-steps')
+    const badSaved = await getJournalIndexRecord(jStore, badKey)
+    expect(badSaved?.status).toBe('ok')
+    if (badSaved?.status === 'ok') {
+      const savedSteps = (badSaved.value as { steps: unknown[] }).steps
+      await putJournalIndexRecord({
+        store: jStore,
+        scopeKey: badKey,
+        payload: {
+          ...(badSaved.value as Record<string, unknown>),
+          // Drop the leading freshness step while keeping executionEnvelope.planHash intact!
+          steps: savedSteps.slice(1),
+        },
+        ifMatch: badSaved.revision,
+      })
+    }
+    const session2 = new StackSession(() => undefined, env)
+    session2.sync(freshnessSpec, e1)
+    session2.startCurrentCard()
+    await vi.waitFor(() => {
+      expect(
+        session2.snapshot.journalRuns.find((r) => r.runId === 'tx-tampered-steps'),
+      ).toBeDefined()
+    })
+    const resumedBadSteps = await session2.resumeJournalRun('tx-tampered-steps')
+    expect(resumedBadSteps).toBeUndefined()
+    expect(invoke).toHaveBeenCalledTimes(1)
+    session2.dispose()
+    session.dispose()
+  })
+
   it('Round 5 P0-1 & P1-5: direct actionInputs still enforces policy binding and retain-confirmed retries rejections while retaining confirmations', async () => {
     const spec: StackSpec = {
       version: 1,

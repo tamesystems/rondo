@@ -124,25 +124,21 @@ public final class AisSessionVault {
   }
 
   /**
-   * Executes {@code action} atomically under {@link #perspectiveLifecycleLock} only if {@code
-   * token} is still an active Gateway-minted Perspective capability token for {@code
-   * expectedSessionId}. Returns {@code null} when the token was already revoked, preventing an
-   * in-flight station fence acquisition from outliving delegate shutdown cleanup.
+   * Returns {@code true} iff {@code token} is still an active Gateway-minted Perspective
+   * capability token bound to {@code expectedSessionId}. Uses {@link #perspectiveLifecycleLock}
+   * strictly as a RAM-only leaf lock so per-station checkpoint locks are never held across
+   * unrelated stations.
    */
-  public <T> T runIfPerspectiveTokenActive(
-      String token, String expectedSessionId, java.util.function.Supplier<T> action) {
+  public boolean isPerspectiveTokenActive(String token, String expectedSessionId) {
     if (token == null || token.isBlank()) {
-      return action.get();
+      return true;
     }
     String cleanToken = token.trim();
     String cleanExpected = expectedSessionId != null ? expectedSessionId.trim() : "";
     synchronized (perspectiveLifecycleLock) {
       PerspectiveSessionBinding active = perspectiveTokens.get(cleanToken);
-      if (active == null
-          || (!cleanExpected.isEmpty() && !cleanExpected.equals(active.perspectiveSessionId()))) {
-        return null;
-      }
-      return action.get();
+      return active != null
+          && (cleanExpected.isEmpty() || cleanExpected.equals(active.perspectiveSessionId()));
     }
   }
 
@@ -212,16 +208,15 @@ public final class AisSessionVault {
 
   /**
    * Atomically revokes {@code token} and, only when no sibling or newly mounted replacement
-   * delegate remains active in {@code perspectiveSessionId}, invalidates session OIDC bearers and
-   * invokes {@code onLastSessionTokenRevoked} while holding {@link #perspectiveLifecycleLock}.
+   * delegate remains active in {@code perspectiveSessionId}, invalidates session OIDC bearers
+   * under the RAM-only {@link #perspectiveLifecycleLock}. Callers release per-station fences after
+   * this returns {@code true}, re-checking {@link #hasActivePerspectiveTokensForSession} inside
+   * the station lock so slow station I/O never blocks unrelated stations.
    *
-   * @return {@code true} if this was the last active delegate for the session and cleanup ran.
+   * @return {@code true} if this was the last active delegate for the session.
    */
   public boolean revokePerspectiveTokenAndCleanupSession(
-      String token,
-      String perspectiveSessionId,
-      String userId,
-      Runnable onLastSessionTokenRevoked) {
+      String token, String perspectiveSessionId, String userId) {
     String cleanSession = perspectiveSessionId != null ? perspectiveSessionId.trim() : "";
     String cleanUser = userId != null ? userId.trim() : "";
     synchronized (perspectiveLifecycleLock) {
@@ -240,9 +235,6 @@ public final class AisSessionVault {
           userBearerOwners.remove(cleanUser);
           promoteFallbackBearerForActiveUserUnlocked(cleanUser);
         }
-      }
-      if (onLastSessionTokenRevoked != null) {
-        onLastSessionTokenRevoked.run();
       }
       return true;
     }

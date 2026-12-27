@@ -9,10 +9,10 @@ import {
 } from './approval-pep.ts'
 
 import {
-  loadJdeStackCatalog,
+  loadJdeStackCatalogWithRoles,
   loadJdeStackSpec,
   loadJdeStackSpecForCatalogEntry,
-  loadJdeUserEntitlements,
+  loadJdeUserEntitlementsWithRoles,
   type CatalogStackEntry,
   type StackCatalogConfig,
 } from './jde-catalog.ts'
@@ -490,21 +490,27 @@ async function runHostLoadCatalog(
   transitionHost(state, { type: 'LOAD_CATALOG' })
   notify()
   try {
-    const loaded = await loadJdeStackCatalog(
+    const loaded = await loadJdeStackCatalogWithRoles(
       state.e1.client,
       state.e1.user.userId,
       options.catalogConfig,
       state.e1.user.role,
+      state.e1.user.roles,
     )
     if (state.disposed || epoch !== state.requestEpoch) {
       return state.catalog
     }
     if (state.operatingContext.entitlements === undefined) {
-      const sourced = await loadJdeUserEntitlements(state.e1.client, state.e1.user.userId, {
-        config: options.catalogConfig,
-        fallbackRole: state.e1.user.role,
-        includeF00950: true,
-      })
+      const sourced = await loadJdeUserEntitlementsWithRoles(
+        state.e1.client,
+        state.e1.user.userId,
+        {
+          config: options.catalogConfig,
+          fallbackRole: state.e1.user.role,
+          explicitRoles: state.e1.user.roles,
+          includeF00950: true,
+        },
+      )
       if (!state.disposed && epoch === state.requestEpoch && sourced.length > 0) {
         const snapshot = createEntitlementSnapshot({
           epoch: state.scopeEpoch,

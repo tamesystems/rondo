@@ -79,23 +79,22 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
     String userId = boundUserId;
     boundPerspectiveToken = "";
     try {
-      Runnable releaseFenceSafe =
-          () -> {
-            if (checkpointStore != null && !sessionId.isEmpty()) {
-              try {
-                checkpointStore.releaseStationFenceForSession(sessionId);
-              } catch (RuntimeException ex) {
-                log.warnf(
-                    "Failed releasing station fence during shutdown for session %s: %s",
-                    sessionId, ex.getMessage());
-              }
-            }
-          };
-      if (sessionVault != null) {
-        sessionVault.revokePerspectiveTokenAndCleanupSession(
-            tokenToRevoke, sessionId, userId, releaseFenceSafe);
-      } else {
-        releaseFenceSafe.run();
+      boolean wasLastDelegate =
+          sessionVault == null
+              || sessionVault.revokePerspectiveTokenAndCleanupSession(
+                  tokenToRevoke, sessionId, userId);
+      if (wasLastDelegate && checkpointStore != null && !sessionId.isEmpty()) {
+        try {
+          checkpointStore.releaseStationFenceForSession(
+              sessionId,
+              () ->
+                  sessionVault == null
+                      || !sessionVault.hasActivePerspectiveTokensForSession(sessionId));
+        } catch (RuntimeException ex) {
+          log.warnf(
+              "Failed releasing station fence during shutdown for session %s: %s",
+              sessionId, ex.getMessage());
+        }
       }
     } finally {
       log.debugf(
@@ -383,12 +382,10 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
       java.util.Set.of(
           "bad_accessdenied",
           "bad_readonly",
-          "bad_notwritable",
           "bad_notfound",
           "bad_disabled",
           "bad_outofrange",
           "bad_unsupported",
-          "bad_typemismatch",
           "bad_unauthorized",
           "error_typeconversion",
           "error_configuration");

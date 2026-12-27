@@ -339,7 +339,10 @@ describe('createIgnitionGatewayClient', () => {
       await raceClient.acquireStationFence?.()
       expect(raceClient.getStationFenceGeneration?.()).toBe(21)
       vi.advanceTimersByTime(60_000)
-      await raceClient.client.invokeWithFiles?.('ORCH_DOWNLOAD', {}, null, { mode: 'read' })
+      await raceClient.client.invokeWithFiles?.('ORCH_DOWNLOAD', {}, null, {
+        mode: 'read',
+        isDownload: true,
+      })
       vi.advanceTimersByTime(35_000)
       expect(raceClient.getStationFenceGeneration?.()).toBeUndefined()
 
@@ -353,6 +356,80 @@ describe('createIgnitionGatewayClient', () => {
       await delayedMutation
       vi.advanceTimersByTime(35_000)
       expect(raceClient.getStationFenceGeneration?.()).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Round 8 P1-3: delayed STALE_FENCE_TOKEN and out-of-order acquire replies do not clobber newer fence generations', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-27T12:00:00Z'))
+      let releaseStaleConflict: (() => void) | undefined
+      let releaseOldAcquire: (() => void) | undefined
+      let acquireCalls = 0
+      const guardClient = createIgnitionGatewayClient({
+        stationKey: 'line-01',
+        user: { userId: 'OP1' },
+        perspectiveSessionToken: () => 'tok-guard',
+        fetch: async (input) => {
+          let url = ''
+          if (typeof input === 'string') {
+            url = input
+          } else if (input instanceof URL) {
+            url = input.href
+          } else {
+            url = input.url
+          }
+          if (url.endsWith('/fence')) {
+            acquireCalls += 1
+            if (acquireCalls === 1) {
+              return Response.json({
+                stationKey: 'line-01',
+                sessionId: 'sess-1',
+                generation: 30,
+                updatedAtMs: Date.now(),
+              })
+            }
+            if (acquireCalls === 2) {
+              await new Promise<void>((resolve) => {
+                releaseOldAcquire = resolve
+              })
+              return Response.json({
+                stationKey: 'line-01',
+                sessionId: 'sess-1',
+                generation: 31,
+                updatedAtMs: Date.now(),
+              })
+            }
+            return Response.json({
+              stationKey: 'line-01',
+              sessionId: 'sess-1',
+              generation: 32,
+              updatedAtMs: Date.now(),
+            })
+          }
+          await new Promise<void>((resolve) => {
+            releaseStaleConflict = resolve
+          })
+          return Response.json(
+            { error: 'STALE_FENCE_TOKEN', message: 'Old fence expired.' },
+            { status: 409 },
+          )
+        },
+      })
+      await guardClient.acquireStationFence?.()
+      expect(guardClient.getStationFenceGeneration?.()).toBe(30)
+      const staleReq = guardClient.client.invoke('ORCH_WRITE', {}, { mode: 'mutation' })
+      const slowOldAcquire = guardClient.acquireStationFence?.()
+      await guardClient.acquireStationFence?.()
+      expect(guardClient.getStationFenceGeneration?.()).toBe(32)
+      releaseStaleConflict?.()
+      await expect(staleReq).rejects.toThrow(/old fence expired/i)
+      expect(guardClient.getStationFenceGeneration?.()).toBe(32)
+      releaseOldAcquire?.()
+      await expect(slowOldAcquire).rejects.toThrow(/out-of-order/i)
+      expect(guardClient.getStationFenceGeneration?.()).toBe(32)
     } finally {
       vi.useRealTimers()
     }

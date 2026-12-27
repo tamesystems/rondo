@@ -21,6 +21,7 @@ import {
 } from './durable-write-capability.ts'
 import { evaluateExpr, evaluateText, readPath, type EvalContext } from './eval.ts'
 import {
+  computeTransactionPlanHash,
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
   type TransactionExecutionEnvelope,
 } from './execution-envelope.ts'
@@ -33,6 +34,7 @@ import {
   createStackMutationJournalStore,
   findBlockingScopeClaimAsync,
 } from './mutation-checkpoint-journal.ts'
+import { verifyPersistedPlanStepsMatchSpec } from './run-plan.ts'
 import {
   captureTransactionStepOutput,
   isJournalStepInFlight,
@@ -976,11 +978,38 @@ function validatePlannedStep(
   return { ok: true as const, step }
 }
 
+function hasMismatchedPersistedSteps(hooks: TransactionExecutionHooks): boolean {
+  const envelope = hooks.plan.executionEnvelope
+  if (envelope === undefined) {
+    return false
+  }
+  const expectedHash = computeTransactionPlanHash(
+    hooks.spec,
+    hooks.plan.transactionId,
+    hooks.transaction,
+  )
+  return (
+    envelope.planHash === expectedHash && !verifyPersistedPlanStepsMatchSpec(hooks.plan, hooks.spec)
+  )
+}
+
 export async function executeJournalRun(
   initialRun: JournalRunRecord,
   hooks: TransactionExecutionHooks,
 ): Promise<JournalRunRecord> {
   let run = initialRun
+  if (hasMismatchedPersistedSteps(hooks)) {
+    const stepIdx = Math.min(run.currentStepIndex, Math.max(0, hooks.plan.steps.length - 1))
+    return (
+      await haltStepRun(
+        run,
+        stepIdx,
+        false,
+        `Paused transaction (not-sent): persisted step plan for "${hooks.plan.transactionId}" does not match the current Stack definition.`,
+        hooks,
+      )
+    ).run
+  }
   let activeHeadEpoch: number | undefined
   const stepsById = new Map(hooks.transaction.steps.map((s) => [s.id, s]))
   for (let i = run.currentStepIndex; i < hooks.plan.steps.length; i += 1) {

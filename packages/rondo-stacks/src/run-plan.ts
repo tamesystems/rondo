@@ -4,6 +4,7 @@ import { WriterMayBeLiveError, type StackRuntimeEnv as Env } from './bulk-recove
 import {
   computeCanonicalDigest,
   getTrustedRunReview,
+  isValidPersistedEffectCommitmentShape,
   recordTrustedRunReview,
   rehydratePersistedEffectCommitment,
   type EffectCommitment,
@@ -151,6 +152,30 @@ function freezeInputs(steps: readonly Step[], ctx: EvalContext, defs?: Defs): Fr
   const base = { state: pick(ctx.state, sk), user: ctx.user, roles: ctx.roles, lastResponse }
   return freeze({ ...base, operatingContext: ctx.operatingContext, tags: outTags })
 }
+export function buildExpectedRunPlanSteps(
+  spec: Spec.StackSpec,
+  tx: Spec.TransactionSpec,
+  evalDerivedDefs?: Defs,
+): readonly PR.ImmutableRunPlanStep[] {
+  const defs = spec.derived ?? evalDerivedDefs
+  const deps = tx.steps.map((s) => extractStepDependencies(s, defs))
+  return tx.steps.map((s, i) => {
+    const reqOut = s.kind === 'orchestration' && deps.slice(i + 1).some((d) => d.includes(s.id))
+    const reqId = s.kind === 'forEach' && !!trim(s.serverIdPath)
+    const base = { stepId: s.id, label: s.label, kind: s.kind, dependsOnStepIds: deps[i] ?? [] }
+    return { ...base, requiresStepOutput: reqOut, requiresServerId: reqId }
+  })
+}
+
+export function verifyPersistedPlanStepsMatchSpec(plan: Plan, spec: Spec.StackSpec): boolean {
+  const tx = spec.transactions?.[plan.transactionId]
+  if (tx === undefined) {
+    return false
+  }
+  const expected = buildExpectedRunPlanSteps(spec, tx, plan.frozenDerivedDefs)
+  return DE.canonicalJson(plan.steps) === DE.canonicalJson(expected)
+}
+
 export function buildPersistedRunPlan(o: BuildPersistedRunPlanOptions): Plan & {
   readonly executionEnvelope: EE.TransactionExecutionEnvelope
   readonly planHash: string
@@ -158,13 +183,7 @@ export function buildPersistedRunPlan(o: BuildPersistedRunPlanOptions): Plan & {
   const { executionEnvelope: env, transaction: tx, spec, runId, transactionId, initialStatus } = o
   const defs = spec.derived ?? o.evalContext.derivedDefs
   const tagSpecMap = spec.tags ?? o.evalContext.tagSpecs
-  const deps = tx.steps.map((s) => extractStepDependencies(s, defs))
-  const steps: PR.ImmutableRunPlanStep[] = tx.steps.map((s, i) => {
-    const reqOut = s.kind === 'orchestration' && deps.slice(i + 1).some((d) => d.includes(s.id))
-    const reqId = s.kind === 'forEach' && !!trim(s.serverIdPath)
-    const base = { stepId: s.id, label: s.label, kind: s.kind, dependsOnStepIds: deps[i] ?? [] }
-    return { ...base, requiresStepOutput: reqOut, requiresServerId: reqId }
-  })
+  const steps = buildExpectedRunPlanSteps(spec, tx, o.evalContext.derivedDefs)
   const eb = env.branchPlant !== SK.UNSPECIFIED_BRANCH_PLANT ? trim(env.branchPlant) : undefined
   const branchPlant = trim(o.branchPlant) ?? eb
   const blobRefs = (o.blobRefs ?? []).map((b) => pick(b as unknown as Rec, BKS) as PlanBlobRef)
@@ -359,10 +378,7 @@ const okSpecFreeze = (r: Rec, id: string) =>
   okOptRec(r['frozenDerivedDefs']) &&
   okOptRec(r['frozenTagSpecs'], isRec) &&
   okOptRec(r['reviewedAuthority']) &&
-  okOptRec(
-    r['reviewedStepCommitments'],
-    (v) => rehydratePersistedEffectCommitment(v) !== undefined,
-  ) &&
+  okOptRec(r['reviewedStepCommitments'], (v) => isValidPersistedEffectCommitmentShape(v)) &&
   okTrustedReview(r, id)
 function parsePlan(raw: unknown, id: string): Plan | undefined {
   const okA = isRec(raw) && isArr(raw['steps'], okStep) && isArr(raw['blobRefs'], okBlob)

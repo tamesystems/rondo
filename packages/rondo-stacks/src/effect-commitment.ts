@@ -280,17 +280,16 @@ function hasValidPersistedDisplay(raw: unknown): boolean {
 }
 
 /**
- * Validates and rehydrates a persisted `EffectCommitment` loaded from a durable `PersistedRunPlan`.
- * Only resolves to an unforgeable commitment previously issued by `buildEffectCommitment` in this
- * trusted runtime whose canonical digest matches the persisted authority; tampered or unissued
- * persisted records fail closed and return `undefined`.
+ * Pure structural and self-digest validation for a serialized `EffectCommitment` loaded from
+ * storage. Does not require membership in the volatile in-memory issuance map so genuine plans
+ * persisted before a browser reload still project cleanly without corrupting the journal scope.
  */
-export function rehydratePersistedEffectCommitment(raw: unknown): EffectCommitment | undefined {
+export function isValidPersistedEffectCommitmentShape(raw: unknown): boolean {
   if (isEffectCommitment(raw)) {
-    return raw
+    return true
   }
   if (!isPlainCommitmentRecord(raw)) {
-    return undefined
+    return false
   }
   const { digest, createdAt, display } = raw
   const authority = parsePersistedAuthority(raw['authority'])
@@ -301,11 +300,25 @@ export function rehydratePersistedEffectCommitment(raw: unknown): EffectCommitme
     authority === undefined ||
     !hasValidPersistedDisplay(display)
   ) {
+    return false
+  }
+  return computeEffectCommitmentDigest(authority) === digest
+}
+
+/**
+ * Validates and rehydrates a persisted `EffectCommitment` loaded from a durable `PersistedRunPlan`.
+ * Only resolves to an unforgeable commitment previously issued by `buildEffectCommitment` in this
+ * trusted runtime whose canonical digest matches the persisted authority; tampered or unissued
+ * persisted records fail closed and return `undefined`.
+ */
+export function rehydratePersistedEffectCommitment(raw: unknown): EffectCommitment | undefined {
+  if (isEffectCommitment(raw)) {
+    return raw
+  }
+  if (!isValidPersistedEffectCommitmentShape(raw) || !isPlainCommitmentRecord(raw)) {
     return undefined
   }
-  if (computeEffectCommitmentDigest(authority) !== digest) {
-    return undefined
-  }
+  const digest = raw['digest'] as string
   const issued = ISSUED_COMMITMENTS_BY_DIGEST.get(digest)
   return issued !== undefined && computeEffectCommitmentDigest(issued.authority) === digest
     ? issued

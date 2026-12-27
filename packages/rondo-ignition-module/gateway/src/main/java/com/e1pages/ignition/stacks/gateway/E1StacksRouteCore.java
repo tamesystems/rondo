@@ -542,22 +542,18 @@ public final class E1StacksRouteCore {
           "UNAUTHORIZED",
           "Acquiring a station fence requires an authenticated HMI or servlet session identity.");
     }
-    CheckpointStore.StationFenceAcquireResult res;
     String perspectiveToken = req.perspectiveToken() != null ? req.perspectiveToken().trim() : "";
-    if (sessionVault != null && !perspectiveToken.isEmpty()) {
-      res =
-          sessionVault.runIfPerspectiveTokenActive(
-              perspectiveToken,
-              callerSession,
-              () -> checkpointStore.tryAcquireStationFence(cleanStation, callerSession));
-      if (res == null) {
-        return HttpRes.error(
-            401,
-            "UNAUTHORIZED",
-            "Perspective session token was revoked before station fence acquisition.");
-      }
-    } else {
-      res = checkpointStore.tryAcquireStationFence(cleanStation, callerSession);
+    java.util.function.BooleanSupplier callerStillActive =
+        sessionVault != null && !perspectiveToken.isEmpty()
+            ? () -> sessionVault.isPerspectiveTokenActive(perspectiveToken, callerSession)
+            : null;
+    CheckpointStore.StationFenceAcquireResult res =
+        checkpointStore.tryAcquireStationFence(cleanStation, callerSession, callerStillActive);
+    if (!res.acquired() && "__revoked__".equals(res.heldBySessionId())) {
+      return HttpRes.error(
+          401,
+          "UNAUTHORIZED",
+          "Perspective session token was revoked before station fence acquisition.");
     }
     if (!res.acquired()) {
       return HttpRes.error(

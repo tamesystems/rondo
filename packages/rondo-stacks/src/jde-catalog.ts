@@ -306,6 +306,13 @@ async function loadStacksForRole(
   }
 }
 
+function normalizeExplicitRoles(roles: readonly string[] | undefined): string[] {
+  if (roles === undefined || roles.length === 0) {
+    return []
+  }
+  return [...new Set(roles.map((r) => r.trim()).filter((r) => r !== ''))]
+}
+
 /** Loads the deduplicated, sorted list of Stack catalog entries authorized for `userId`. */
 export async function loadJdeStackCatalog(
   client: OrchestrationClient | ReadOnlyOrchestrationClient,
@@ -313,8 +320,23 @@ export async function loadJdeStackCatalog(
   config: StackCatalogConfig = DEFAULT_STACK_CATALOG_CONFIG,
   fallbackRole?: string,
 ): Promise<LoadedStackCatalog> {
+  return loadJdeStackCatalogWithRoles(client, userId, config, fallbackRole)
+}
+
+/** Internal host-controller helper that honors an explicit host/reauth role list when supplied. */
+export async function loadJdeStackCatalogWithRoles(
+  client: OrchestrationClient | ReadOnlyOrchestrationClient,
+  userId: string,
+  config: StackCatalogConfig = DEFAULT_STACK_CATALOG_CONFIG,
+  fallbackRole?: string,
+  explicitRoles?: readonly string[],
+): Promise<LoadedStackCatalog> {
   const readClient = '__readOnlyClientBrand' in client ? client : toReadOnlyClient(client)
-  const roles = await resolveCatalogRoles(readClient, userId, config, fallbackRole)
+  const overrideRoles = normalizeExplicitRoles(explicitRoles)
+  const roles =
+    overrideRoles.length > 0
+      ? overrideRoles
+      : await resolveCatalogRoles(readClient, userId, config, fallbackRole)
   if (roles.length === 0) {
     return { stacks: [], warnings: [] }
   }
@@ -402,8 +424,16 @@ async function loadRoleEntitlementSet(
   userId: string,
   cfg: StackCatalogConfig,
   fallbackRole?: string,
+  explicitRoles?: readonly string[],
 ): Promise<Set<string>> {
   const entitlements = new Set<string>()
+  const overrideRoles = normalizeExplicitRoles(explicitRoles)
+  if (overrideRoles.length > 0) {
+    for (const role of overrideRoles) {
+      entitlements.add(role.toUpperCase())
+    }
+    return entitlements
+  }
   try {
     const roles = await resolveCatalogRoles(readClient, userId, cfg, fallbackRole)
     for (const role of roles) {
@@ -432,9 +462,29 @@ export async function loadJdeUserEntitlements(
     readonly includeF00950?: boolean | undefined
   },
 ): Promise<readonly string[]> {
+  return loadJdeUserEntitlementsWithRoles(client, userId, options)
+}
+
+/** Internal host-controller helper that honors an explicit host/reauth role list when supplied. */
+export async function loadJdeUserEntitlementsWithRoles(
+  client: OrchestrationClient | ReadOnlyOrchestrationClient,
+  userId: string,
+  options?: {
+    readonly config?: StackCatalogConfig | undefined
+    readonly fallbackRole?: string | undefined
+    readonly explicitRoles?: readonly string[] | undefined
+    readonly includeF00950?: boolean | undefined
+  },
+): Promise<readonly string[]> {
   const readClient = '__readOnlyClientBrand' in client ? client : toReadOnlyClient(client)
   const cfg = options?.config ?? DEFAULT_STACK_CATALOG_CONFIG
-  const entitlements = await loadRoleEntitlementSet(readClient, userId, cfg, options?.fallbackRole)
+  const entitlements = await loadRoleEntitlementSet(
+    readClient,
+    userId,
+    cfg,
+    options?.fallbackRole,
+    options?.explicitRoles,
+  )
   if (options?.includeF00950 === true && readClient.hasServiceSupport) {
     const principals = [userId.trim(), ...entitlements].filter((p) => p !== '')
     for (const obj of await fetchF00950Entitlements(readClient, principals)) {

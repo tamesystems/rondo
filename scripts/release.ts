@@ -1336,7 +1336,7 @@ function finishRelease(tools: Tools, request: Request): number {
   } catch (error: unknown) {
     if (ignitionRequired) {
       const reason = error instanceof Error ? error.message : String(error)
-      untag(tools, `v${version}`, reason, { hasExistingZip: preExistingZip })
+      untag(tools, `v${version}`, reason, { hasExistingZip: existsSync(zip) })
     }
     throw error
   }

@@ -173,7 +173,10 @@ interface GatewayPostConfig {
   readonly fetchFn: typeof fetch
   readonly onSessionExpired: (() => void) | undefined
   readonly getStationFenceGeneration: () => number | undefined
-  readonly clearStationFenceGeneration: () => void
+  readonly clearStationFenceGeneration: (
+    expectedEpoch?: number,
+    expectedGeneration?: number,
+  ) => void
 }
 
 async function fetchWithTimeout(
@@ -314,6 +317,7 @@ async function postGatewayJson(
   body: Readonly<Record<string, unknown>>,
   label: string,
   dispatchOptions?: OrchestrationDispatchOptions,
+  sentFence?: { readonly epoch: number; readonly generation: number | undefined },
 ): Promise<unknown> {
   const lease = dispatchOptions?.fence
   assertExplicitLeaseAlive(lease)
@@ -321,7 +325,7 @@ async function postGatewayJson(
     body,
     lease,
     dispatchOptions?.mode,
-    cfg.getStationFenceGeneration(),
+    sentFence !== undefined ? sentFence.generation : cfg.getStationFenceGeneration(),
   )
   let conflictRejection: { readonly code: string; readonly message: string } | undefined
   const interceptingFetch: typeof fetch = async (input, init) => {
@@ -366,7 +370,7 @@ async function postGatewayJson(
   } catch (caught: unknown) {
     if (conflictRejection !== undefined) {
       if (conflictRejection.code === 'STALE_FENCE_TOKEN') {
-        cfg.clearStationFenceGeneration()
+        cfg.clearStationFenceGeneration(sentFence?.epoch, sentFence?.generation)
       }
       throw new JdeError('rejected', {
         message: conflictRejection.message,
@@ -442,16 +446,16 @@ function throwIfGatewayLockLost(
   })
 }
 
-async function postGatewayFiles(
+async function buildGatewayFilesForm(
   cfg: GatewayPostConfig,
   name: string,
   payload: OrchestrationPayload,
   files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
   fileOptions?: OrchestrationFileOptions,
-): Promise<unknown> {
-  const lease = fileOptions?.fence
-  assertExplicitLeaseAlive(lease)
+  sentFence?: { readonly epoch: number; readonly generation: number | undefined },
+): Promise<FormData> {
   const form = new FormData()
+  const fenceGen = sentFence !== undefined ? sentFence.generation : cfg.getStationFenceGeneration()
   form.append(
     'request',
     JSON.stringify(
@@ -463,15 +467,29 @@ async function postGatewayFiles(
           payload,
           isDownload: fileOptions?.isDownload,
         },
-        lease,
+        fileOptions?.fence,
         fileOptions?.mode,
-        cfg.getStationFenceGeneration(),
+        fenceGen,
       ),
     ),
   )
   for (const file of files ?? []) {
     await appendUploadPart(form, file)
   }
+  return form
+}
+
+async function postGatewayFiles(
+  cfg: GatewayPostConfig,
+  name: string,
+  payload: OrchestrationPayload,
+  files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
+  fileOptions?: OrchestrationFileOptions,
+  sentFence?: { readonly epoch: number; readonly generation: number | undefined },
+): Promise<unknown> {
+  const lease = fileOptions?.fence
+  assertExplicitLeaseAlive(lease)
+  const form = await buildGatewayFilesForm(cfg, name, payload, files, fileOptions, sentFence)
   // Prepare multipart body FIRST, then enforce explicit lease liveness & dispatch permit
   // consumption synchronously immediately before handing off to `fetchWithTimeout`.
   assertExplicitLeaseAlive(lease)
@@ -502,7 +520,9 @@ async function postGatewayFiles(
   }
   const text = await readBoundedText(response, cfg.maxResponseChars)
   const parsed = parseGatewayJson(text, name)
-  throwIfGatewayLockLost(response.status, parsed, lease, cfg.clearStationFenceGeneration)
+  throwIfGatewayLockLost(response.status, parsed, lease, () =>
+    cfg.clearStationFenceGeneration(sentFence?.epoch, sentFence?.generation),
+  )
   return parsed
 }
 
@@ -689,7 +709,15 @@ function createGatewayFenceTracker(getCfg: () => GatewayPostConfig) {
         touchedAtMs = Date.now()
       }
     },
-    clear(): void {
+    reset(expectedEpoch?: number, expectedGeneration?: number): void {
+      // A delayed STALE_FENCE_TOKEN from an older generation must not wipe a freshly acquired
+      // replacement generation.
+      if (
+        expectedEpoch !== undefined &&
+        (generationEpoch !== expectedEpoch || generation !== expectedGeneration)
+      ) {
+        return
+      }
       resetEpoch += 1
       generationEpoch += 1
       generation = undefined
@@ -706,6 +734,7 @@ function createGatewayFenceTracker(getCfg: () => GatewayPostConfig) {
         })
       }
       const startResetEpoch = resetEpoch
+      const startTimeMs = Date.now()
       const record = await acquireGatewayStationFence(cfg)
       if (
         resetEpoch !== startResetEpoch ||
@@ -717,9 +746,20 @@ function createGatewayFenceTracker(getCfg: () => GatewayPostConfig) {
           dispatch: 'not-sent',
         })
       }
-      generationEpoch += 1
-      generation = record.generation
-      touchedAtMs = Date.now()
+      if (generation !== undefined && record.generation < generation) {
+        throw new JdeError('rejected', {
+          message: 'Out-of-order station fence acquisition response discarded.',
+          domainCode: 'STALE_FENCE_TOKEN',
+          dispatch: 'not-sent',
+        })
+      }
+      if (generation === record.generation) {
+        touchedAtMs = Math.max(touchedAtMs, startTimeMs)
+      } else {
+        generationEpoch += 1
+        generation = record.generation
+        touchedAtMs = Date.now()
+      }
       return record
     },
   }
@@ -744,7 +784,8 @@ export function createIgnitionGatewayClient(
     fetchFn,
     onSessionExpired: options.onSessionExpired,
     getStationFenceGeneration: () => fence.get(),
-    clearStationFenceGeneration: () => fence.clear(),
+    clearStationFenceGeneration: (expectedEpoch?: number, expectedGeneration?: number) =>
+      fence.reset(expectedEpoch, expectedGeneration),
   }
   let currentUser: EnterpriseUser = { ...options.user }
 
@@ -762,6 +803,7 @@ export function createIgnitionGatewayClient(
         { kind: 'orchestration', connectionProfile, stationKey, name, payload },
         name,
         dispatchOptions,
+        startFence,
       )
       // Gateway only refreshes station fence updated_at_ms on admitted durable mutations, not reads.
       if (dispatchOptions?.mode === 'mutation' || dispatchOptions?.fence !== undefined) {
@@ -788,6 +830,7 @@ export function createIgnitionGatewayClient(
         },
         service,
         serviceOptions,
+        startFence,
       )
       if (serviceOptions?.mode === 'mutation' || serviceOptions?.fence !== undefined) {
         fence.touch(startFence.epoch, startFence.generation)
@@ -801,10 +844,11 @@ export function createIgnitionGatewayClient(
       fileOptions?: OrchestrationFileOptions,
     ): Promise<unknown> {
       const startFence = fence.snapshot()
-      const reply = await postGatewayFiles(cfg, name, payload, files, fileOptions)
+      const reply = await postGatewayFiles(cfg, name, payload, files, fileOptions, startFence)
       const isReadOnlyDownload =
         (files === null || files.length === 0) &&
         fileOptions?.mode === 'read' &&
+        fileOptions?.isDownload === true &&
         fileOptions?.fence === undefined
       if (!isReadOnlyDownload) {
         fence.touch(startFence.epoch, startFence.generation)

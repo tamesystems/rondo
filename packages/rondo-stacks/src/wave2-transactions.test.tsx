@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { createRoot } from 'remix/component'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { MEDIA_OBJECT_UPLOAD_SERVICE, type EnterpriseOne } from '@tamesystems/rondo-host'
 
@@ -422,9 +422,15 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
     root.dispose()
     host.remove()
 
-    // Operator checks JDE, confirms Step 1 posted, and advances cleanly to Step 2 only
+    // Operator checks JDE, confirms Step 1 posted, then confirms the WYSIWYS re-review prompt
+    // (required after a crash/reload for confirmMessage transactions) to advance cleanly to Step 2.
     await session.resolveUnconfirmedJournalStep('run-crashed', 'confirmed-succeeded')
-    expect(invoked).toEqual(['ORCH_S2'])
-    expect(session.snapshot.journalRuns).toHaveLength(0)
+    expect(invoked).toEqual([])
+    expect(session.snapshot.pendingConfirm).toBeDefined()
+    session.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => {
+      expect(invoked).toEqual(['ORCH_S2'])
+      expect(session.snapshot.journalRuns).toHaveLength(0)
+    })
   })
 })

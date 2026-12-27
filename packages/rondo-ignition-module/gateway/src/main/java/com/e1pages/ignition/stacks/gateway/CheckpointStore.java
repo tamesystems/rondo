@@ -1515,6 +1515,17 @@ public final class CheckpointStore implements Closeable {
    * {@link #forceUnlockStation} first. Same-session re-acquisition is idempotent.
    */
   public StationFenceAcquireResult tryAcquireStationFence(String stationKey, String sessionId) {
+    return tryAcquireStationFence(stationKey, sessionId, null);
+  }
+
+  /**
+   * Acquires the Gateway-authoritative station fence for {@code sessionId}, re-verifying {@code
+   * callerStillActive} inside the per-station lock + {@code dbMonitor} so an in-flight acquisition
+   * cannot outlive last-delegate shutdown without ever holding a Gateway-wide lock across station
+   * waits.
+   */
+  public StationFenceAcquireResult tryAcquireStationFence(
+      String stationKey, String sessionId, java.util.function.BooleanSupplier callerStillActive) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
     String cleanSession = sanitizeKey(sessionId, "sessionId");
     ReentrantReadWriteLock.WriteLock dispatchWriteLock =
@@ -1528,6 +1539,9 @@ public final class CheckpointStore implements Closeable {
       mutex.lock();
       try {
         synchronized (dbMonitor) {
+          if (callerStillActive != null && !callerStillActive.getAsBoolean()) {
+            return new StationFenceAcquireResult(false, null, "__revoked__");
+          }
           return runImmediateTransaction(
               "acquire station fence " + cleanStation,
               () -> {
@@ -1606,6 +1620,11 @@ public final class CheckpointStore implements Closeable {
    * intervention.
    */
   public void releaseStationFenceForSession(String sessionId) {
+    releaseStationFenceForSession(sessionId, null);
+  }
+
+  public void releaseStationFenceForSession(
+      String sessionId, java.util.function.BooleanSupplier shouldStillRelease) {
     if (sessionId == null || sessionId.isBlank()) {
       return;
     }
@@ -1646,6 +1665,9 @@ public final class CheckpointStore implements Closeable {
         mutex.lock();
         try {
           synchronized (dbMonitor) {
+            if (shouldStillRelease != null && !shouldStillRelease.getAsBoolean()) {
+              return;
+            }
             runImmediateTransaction(
                 "release station fence " + cleanStation + " for session " + cleanSession,
                 () -> {

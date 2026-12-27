@@ -432,17 +432,88 @@ function assertTrustedPlanReviewIntegrity(
 }
 
 function requiresReviewedStepCommitment(
+  transaction: NonNullable<StackSpec['transactions']>[string],
   plan: RP.PersistedRunPlan,
   trustedReview: ReturnType<typeof getTrustedRunReview>,
   effectiveReviewedAuthority: ReviewedSessionAuthority | undefined,
   effectiveReviewedStepCommitments: Readonly<Record<string, EffectCommitment>> | undefined,
 ): boolean {
   return (
+    (transaction.confirmMessage?.trim() ?? '') !== '' ||
     trustedReview !== undefined ||
     plan.reviewRequired === true ||
     effectiveReviewedAuthority !== undefined ||
     effectiveReviewedStepCommitments !== undefined
   )
+}
+
+interface ReconfirmedRunReview {
+  readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
+  readonly reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>> | undefined
+  readonly commitment?: EffectCommitment | undefined
+  readonly stepFacts: readonly { readonly key: string; readonly value: string }[]
+}
+
+function planNeedsFreshSessionReview(
+  spec: StackSpec,
+  tx: NonNullable<StackSpec['transactions']>[string],
+  plan: RP.PersistedRunPlan,
+  startStepIndex: number,
+  reconfirmed?: ReconfirmedRunReview,
+): boolean {
+  const trustedReview = getTrustedRunReview(plan.specId, plan.runId)
+  const effectiveAuth = reconfirmed?.reviewedAuthority ?? plan.reviewedAuthority
+  const effectiveCommits = reconfirmed?.reviewedStepCommitments ?? plan.reviewedStepCommitments
+  if (!requiresReviewedStepCommitment(tx, plan, trustedReview, effectiveAuth, effectiveCommits)) {
+    return false
+  }
+  const remaining = tx.steps.slice(Math.max(0, startStepIndex))
+  return remaining.some((step) => {
+    if (!isStaticCommittedMutationStep(spec, step)) {
+      return false
+    }
+    const raw = effectiveCommits?.[step.id]
+    return raw === undefined || rehydratePersistedEffectCommitment(raw) === undefined
+  })
+}
+
+function buildPlanReconfirmationPayload(
+  host: SessionControllerHost,
+  spec: StackSpec,
+  plan: RP.PersistedRunPlan,
+  tx: NonNullable<StackSpec['transactions']>[string],
+): ReconfirmedRunReview {
+  const frozenCtx = RP.buildFrozenEvalContext(plan, {}, spec)
+  return buildTxReviewedConfirmPayloadForContext(host, spec, plan.transactionId, tx, frozenCtx)
+}
+
+function promptReloadReviewConfirmation(options: {
+  readonly host: SessionControllerHost
+  readonly spec: StackSpec
+  readonly plan: RP.PersistedRunPlan
+  readonly tx: NonNullable<StackSpec['transactions']>[string]
+  readonly title: string
+  readonly message: string
+  readonly onConfirmed: (reconfirmed: ReconfirmedRunReview) => Promise<void>
+}): void {
+  const reconfirmed = buildPlanReconfirmationPayload(
+    options.host,
+    options.spec,
+    options.plan,
+    options.tx,
+  )
+  options.host.promptConfirm({
+    title: options.title,
+    message: options.message,
+    actionLabel: options.tx.confirmActionLabel?.trim() || options.tx.label,
+    facts: reconfirmed.stepFacts,
+    ...(reconfirmed.commitment !== undefined ? { commitment: reconfirmed.commitment } : {}),
+    run: async () => {
+      await options.onConfirmed(reconfirmed)
+      return true
+    },
+    remaining: [],
+  })
 }
 
 function isRequiredStaticStep(
@@ -488,6 +559,7 @@ function resolveVerifiedStepCommitment(options: {
     transaction,
     stepId,
     requiresReviewedStepCommitment(
+      transaction,
       plan,
       trustedReview,
       effectiveReviewedAuthority,
@@ -926,6 +998,35 @@ async function runWithStagedBlobs(
   }
 }
 
+function resolveEffectiveRunReview(
+  host: SessionControllerHost,
+  transactionId: string,
+  tx: NonNullable<StackSpec['transactions']>[string],
+  options?: {
+    readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
+    readonly reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>> | undefined
+  },
+): {
+  readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
+  readonly reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>> | undefined
+} {
+  if (options?.reviewedAuthority !== undefined || options?.reviewedStepCommitments !== undefined) {
+    return {
+      reviewedAuthority: options.reviewedAuthority,
+      reviewedStepCommitments: options.reviewedStepCommitments,
+    }
+  }
+  const spec = host.getSpec()
+  if (spec === undefined || !tx.confirmMessage?.trim()) {
+    return {}
+  }
+  const autoReview = buildTxReviewedConfirmPayload(host, spec, transactionId, tx)
+  return {
+    reviewedAuthority: autoReview.reviewedAuthority,
+    reviewedStepCommitments: autoReview.reviewedStepCommitments,
+  }
+}
+
 export async function runSessionTransaction(
   host: SessionControllerHost,
   transactionId: string,
@@ -950,6 +1051,7 @@ export async function runSessionTransaction(
     await releaseStagedBlobOwners(blobStore, runId, blobRefs)
     return undefined
   }
+  const review = resolveEffectiveRunReview(host, transactionId, tx, options)
   if (isOfflineForTransaction(options?.forceOfflineQueue) && tx.offlineQueueable === true) {
     return runWithStagedBlobs(blobStore, runId, blobRefs, (adoption) =>
       queueTransactionOffline(
@@ -958,17 +1060,16 @@ export async function runSessionTransaction(
         runId,
         blobRefs,
         adoption,
-        options?.reviewedAuthority,
-        options?.reviewedStepCommitments,
+        review.reviewedAuthority,
+        review.reviewedStepCommitments,
       ),
     )
   }
-  const startsWithFreshness = tx.steps[0]?.kind === 'freshness'
   const allowed = await awaitHydrationAndPreflightGate(host, {
     label: tx.label,
     orchestration: transactionId,
     mode: 'mutation',
-    allowSnapshotFreshnessStep: startsWithFreshness,
+    allowSnapshotFreshnessStep: tx.steps[0]?.kind === 'freshness',
     prepared,
   })
   if (!allowed) {
@@ -982,8 +1083,8 @@ export async function runSessionTransaction(
       runId,
       blobRefs,
       adoption,
-      options?.reviewedAuthority,
-      options?.reviewedStepCommitments,
+      review.reviewedAuthority,
+      review.reviewedStepCommitments,
     ),
   )
 }
@@ -1019,9 +1120,74 @@ function findResumableRun(
   return { spec, e1, run, tx }
 }
 
+async function verifyResumablePlanAndExecute(options: {
+  readonly host: SessionControllerHost
+  readonly ticket: SessionWorkTicket
+  readonly run: JournalRunRecord
+  readonly tx: NonNullable<StackSpec['transactions']>[string]
+  readonly reconfirmed?: ReconfirmedRunReview | undefined
+}): Promise<JournalRunRecord | undefined> {
+  const { host, ticket, run, tx, reconfirmed } = options
+  const { spec, e1 } = ticket
+  const snap = await projectSnap(run, host.env)
+  if (!RP.verifyPersistedPlanStepsMatchSpec(snap.plan, spec)) {
+    const msg = `Paused transaction (not-sent): persisted step plan for "${run.transactionId}" does not match the current Stack definition.`
+    ticket.commit(() => {
+      host.setNotice({
+        status: 'failure',
+        headline: `Could not resume ${run.label}`,
+        guidance: msg,
+      })
+      host.notify()
+    })
+    return undefined
+  }
+  if (planNeedsFreshSessionReview(spec, tx, snap.plan, run.currentStepIndex, reconfirmed)) {
+    ticket.commit(() => {
+      promptReloadReviewConfirmation({
+        host,
+        spec,
+        plan: snap.plan,
+        tx,
+        title: `Confirm Resume: ${tx.label}`,
+        message:
+          tx.confirmMessage?.trim() ||
+          `Review the saved inputs and confirm before resuming ${tx.label} in JD Edwards.`,
+        onConfirmed: async (confirmed) => {
+          await resumeSessionJournalRun(host, run.runId, confirmed)
+        },
+      })
+    })
+    return undefined
+  }
+  const committed = await commitRun(run, 'running', host.env)
+  ticket.commit(() => {
+    host.setJournalRuns(committed.activeRuns)
+  })
+  const finalRun = await executeJournalRun(
+    committed.run,
+    buildTransactionHooks(
+      host,
+      ticket,
+      spec,
+      tx,
+      e1,
+      committed.plan,
+      reconfirmed?.reviewedAuthority,
+      reconfirmed?.reviewedStepCommitments,
+    ),
+  )
+  ticket.commit(() => {
+    reportJournalRunResult(host, finalRun)
+    host.notify()
+  })
+  return finalRun
+}
+
 export async function resumeSessionJournalRun(
   host: SessionControllerHost,
   runId: string,
+  reconfirmed?: ReconfirmedRunReview,
 ): Promise<JournalRunRecord | undefined> {
   const target = findResumableRun(host, runId, 'paused_failed')
   if (target === undefined || hasAnyBlockingStep(target.run)) {
@@ -1039,7 +1205,7 @@ export async function resumeSessionJournalRun(
     return undefined
   }
   return host.runWork('work', async (ticket) => {
-    const { spec, e1, envelope: currentEnvelope } = ticket
+    const { spec, envelope: currentEnvelope } = ticket
     const run = host.getJournalRuns().find((entry) => entry.runId === runId)
     const tx = run !== undefined ? spec.transactions?.[run.transactionId] : undefined
     if (run === undefined || tx === undefined || run.status !== 'paused_failed') {
@@ -1072,19 +1238,7 @@ export async function resumeSessionJournalRun(
       return undefined
     }
     try {
-      const committed = await commitRun(run, 'running', host.env)
-      ticket.commit(() => {
-        host.setJournalRuns(committed.activeRuns)
-      })
-      const finalRun = await executeJournalRun(
-        committed.run,
-        buildTransactionHooks(host, ticket, spec, tx, e1, committed.plan),
-      )
-      ticket.commit(() => {
-        reportJournalRunResult(host, finalRun)
-        host.notify()
-      })
-      return finalRun
+      return await verifyResumablePlanAndExecute({ host, ticket, run, tx, reconfirmed })
     } catch (caught: unknown) {
       const detail = caught instanceof Error ? caught.message : String(caught)
       ticket.commit(() => {
@@ -1121,16 +1275,40 @@ async function continueResolvedJournalRun(
       spec,
       currentEnvelope: ticket.envelope,
     })
-    if (!envelopeCheck.ok) {
-      const paused = await commitRun(committedRun, 'paused_failed', host.env, envelopeCheck.message)
+    const stepsMatch = RP.verifyPersistedPlanStepsMatchSpec(plan, spec)
+    if (!envelopeCheck.ok || !stepsMatch) {
+      const msg = envelopeCheck.ok
+        ? `Paused transaction (not-sent): persisted step plan for "${committedRun.transactionId}" does not match the current Stack definition.`
+        : envelopeCheck.message
+      const paused = await commitRun(committedRun, 'paused_failed', host.env, msg)
       ticket.commit(() => {
         host.setJournalRuns(paused.activeRuns)
         host.setNotice({
           status: 'failure',
           headline: `Paused ${committedRun.label}`,
-          guidance: envelopeCheck.message,
+          guidance: msg,
         })
         host.notify()
+      })
+      return paused.run
+    }
+    if (planNeedsFreshSessionReview(spec, tx, plan, committedRun.currentStepIndex)) {
+      const msg =
+        'Review confirmation expired across session reload; review and confirm before continuing remaining steps.'
+      const paused = await commitRun(committedRun, 'paused_failed', host.env, msg)
+      ticket.commit(() => {
+        host.setJournalRuns(paused.activeRuns)
+        promptReloadReviewConfirmation({
+          host,
+          spec,
+          plan,
+          tx,
+          title: `Confirm Continuation: ${tx.label}`,
+          message: tx.confirmMessage?.trim() || msg,
+          onConfirmed: async (confirmed) => {
+            await resumeSessionJournalRun(host, committedRun.runId, confirmed)
+          },
+        })
       })
       return paused.run
     }
@@ -1581,8 +1759,116 @@ export async function discardSessionJournalRun(
   return result === true
 }
 
+async function checkQueuedRunPlanEligibility(
+  host: SessionControllerHost,
+  ticket: SessionWorkTicket,
+  run: JournalRunRecord,
+) {
+  const { spec, envelope: currentEnvelope } = ticket
+  const envelopeCheck = verifyTransactionExecutionEnvelope({
+    persisted: run.executionEnvelope,
+    transactionId: run.transactionId,
+    spec,
+    currentEnvelope,
+  })
+  if (!envelopeCheck.ok) {
+    return { ok: false as const, message: envelopeCheck.message }
+  }
+  const tx = spec.transactions?.[run.transactionId]
+  if (tx === undefined) {
+    return {
+      ok: false as const,
+      message: `Paused transaction (not-sent): transaction "${run.transactionId}" no longer exists in Stack "${spec.meta.id}".`,
+    }
+  }
+  const snap = await projectSnap(run, host.env)
+  if (!RP.verifyPersistedPlanStepsMatchSpec(snap.plan, spec)) {
+    return {
+      ok: false as const,
+      message: `Paused transaction (not-sent): persisted step plan for "${run.transactionId}" does not match the current Stack definition.`,
+    }
+  }
+  return { ok: true as const, tx, snap }
+}
+
+async function syncSingleQueuedRun(options: {
+  readonly host: SessionControllerHost
+  readonly ticket: SessionWorkTicket
+  readonly run: JournalRunRecord
+  readonly reconfirmed?: ReconfirmedRunReview | undefined
+}): Promise<{ readonly run?: JournalRunRecord | undefined; readonly continueSync: boolean }> {
+  const { host, ticket, run, reconfirmed } = options
+  const { spec, e1 } = ticket
+  const eligible = await checkQueuedRunPlanEligibility(host, ticket, run)
+  if (!eligible.ok) {
+    const mismatchMessage = eligible.message
+    const paused = await commitRun(run, 'paused_failed', host.env, mismatchMessage)
+    ticket.commit(() => {
+      host.setJournalRuns(paused.activeRuns)
+      host.recordActivity({
+        orchestration: run.transactionId,
+        label: `Queued transaction sync: ${run.label}`,
+        mode: 'mutation',
+        status: 'failure',
+        durationMs: 0,
+        message: mismatchMessage,
+        inputsSummary: '(blocked: execution envelope mismatch)',
+      })
+      host.setNotice({
+        status: 'failure',
+        headline: `${run.label} paused (not-sent)`,
+        guidance: mismatchMessage,
+      })
+      host.notify()
+    })
+    return { run: paused.run, continueSync: false }
+  }
+  const { tx, snap } = eligible
+  if (planNeedsFreshSessionReview(spec, tx, snap.plan, run.currentStepIndex, reconfirmed)) {
+    ticket.commit(() => {
+      promptReloadReviewConfirmation({
+        host,
+        spec,
+        plan: snap.plan,
+        tx,
+        title: `Confirm Queued Sync: ${tx.label}`,
+        message:
+          tx.confirmMessage?.trim() ||
+          `Review the queued inputs and confirm before syncing ${tx.label} to JD Edwards.`,
+        onConfirmed: async (confirmed) => {
+          await syncSessionQueuedTransactions(host, { [run.runId]: confirmed })
+        },
+      })
+    })
+    return { continueSync: false }
+  }
+  const committed = await commitRun(run, 'running', host.env)
+  ticket.commit(() => {
+    host.setJournalRuns(committed.activeRuns)
+  })
+  const finalRun = await executeJournalRun(
+    committed.run,
+    buildTransactionHooks(
+      host,
+      ticket,
+      spec,
+      tx,
+      e1,
+      committed.plan,
+      reconfirmed?.reviewedAuthority,
+      reconfirmed?.reviewedStepCommitments,
+    ),
+  )
+  ticket.commit(() => {
+    reportJournalRunResult(host, finalRun)
+    host.notify()
+  })
+  return { run: finalRun, continueSync: finalRun.status === 'completed' }
+}
+
 export async function syncSessionQueuedTransactions(
   host: SessionControllerHost,
+  reconfirmedByRunId?: Readonly<Record<string, ReconfirmedRunReview>>,
 ): Promise<readonly JournalRunRecord[]> {
   if (host.isDisposed() || host.getSpec() === undefined || host.getEnterpriseOne() === undefined) {
     return []
@@ -1606,60 +1892,22 @@ export async function syncSessionQueuedTransactions(
     return []
   }
   const synced = await host.runWork('work', async (ticket) => {
-    const { spec, e1, envelope: currentEnvelope } = ticket
     const queued = host.getJournalRuns().filter((entry) => entry.status === 'queued')
     const results: JournalRunRecord[] = []
     for (const run of queued) {
       if (!ticket.isCurrent()) {
         break
       }
-      const envelopeCheck = verifyTransactionExecutionEnvelope({
-        persisted: run.executionEnvelope,
-        transactionId: run.transactionId,
-        spec,
-        currentEnvelope,
+      const outcome = await syncSingleQueuedRun({
+        host,
+        ticket,
+        run,
+        reconfirmed: reconfirmedByRunId?.[run.runId],
       })
-      const tx = spec.transactions?.[run.transactionId]
-      if (!envelopeCheck.ok || tx === undefined) {
-        const mismatchMessage = envelopeCheck.ok
-          ? `Paused transaction (not-sent): transaction "${run.transactionId}" no longer exists in Stack "${spec.meta.id}".`
-          : envelopeCheck.message
-        const paused = await commitRun(run, 'paused_failed', host.env, mismatchMessage)
-        results.push(paused.run)
-        ticket.commit(() => {
-          host.setJournalRuns(paused.activeRuns)
-          host.recordActivity({
-            orchestration: run.transactionId,
-            label: `Queued transaction sync: ${run.label}`,
-            mode: 'mutation',
-            status: 'failure',
-            durationMs: 0,
-            message: mismatchMessage,
-            inputsSummary: '(blocked: execution envelope mismatch)',
-          })
-          host.setNotice({
-            status: 'failure',
-            headline: `${run.label} paused (not-sent)`,
-            guidance: mismatchMessage,
-          })
-          host.notify()
-        })
-        break
+      if (outcome.run !== undefined) {
+        results.push(outcome.run)
       }
-      const committed = await commitRun(run, 'running', host.env)
-      ticket.commit(() => {
-        host.setJournalRuns(committed.activeRuns)
-      })
-      const finalRun = await executeJournalRun(
-        committed.run,
-        buildTransactionHooks(host, ticket, spec, tx, e1, committed.plan),
-      )
-      results.push(finalRun)
-      ticket.commit(() => {
-        reportJournalRunResult(host, finalRun)
-        host.notify()
-      })
-      if (finalRun.status !== 'completed') {
+      if (!outcome.continueSync) {
         break
       }
     }
@@ -1753,12 +2001,17 @@ function buildTxReviewedConfirmPayload(
   spec: StackSpec,
   transactionId: string,
   tx: NonNullable<StackSpec['transactions']>[string],
-): {
-  readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
-  readonly reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>> | undefined
-  readonly commitment?: EffectCommitment | undefined
-  readonly stepFacts: readonly { readonly key: string; readonly value: string }[]
-} {
+): ReconfirmedRunReview {
+  return buildTxReviewedConfirmPayloadForContext(host, spec, transactionId, tx, host.context())
+}
+
+function buildTxReviewedConfirmPayloadForContext(
+  host: SessionControllerHost,
+  spec: StackSpec,
+  transactionId: string,
+  tx: NonNullable<StackSpec['transactions']>[string],
+  ctx: EvalContext,
+): ReconfirmedRunReview {
   const e1 = host.getEnterpriseOne()
   const baseFacts: { key: string; value: string }[] = [
     { key: 'Transaction', value: `${tx.label} (${tx.steps.length} steps)` },
@@ -1766,7 +2019,6 @@ function buildTxReviewedConfirmPayload(
   if (e1 === undefined) {
     return { stepFacts: baseFacts }
   }
-  const ctx = host.context()
   const roles = ctx.roles
   const fallbackRoles = e1.user.role ? [e1.user.role] : []
   const effectiveRoles = roles !== undefined && roles.length > 0 ? roles : fallbackRoles
