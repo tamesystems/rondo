@@ -2426,6 +2426,7 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
       initialState: {
         rows: [{ lineNo: 'R1', pw: 'secret-tuple-999' }],
         children: [{ lineNo: 'R1', childSku: 'SKU-OK' }],
+        repSecretRows: [{ sku: 'SKU-REP-OK', password: 'rep-secret-555' }],
       },
       orchestrations: {
         mStep: {
@@ -2456,6 +2457,14 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
               inputs: { zpl: 'password=orch-secret-777' },
             },
             {
+              id: 'o2',
+              label: 'O2',
+              kind: 'orchestration',
+              binding: 'repStep',
+              repeatingRowsPath: 'repSecretRows',
+              inputs: { hdr: 'H1' },
+            },
+            {
               id: 'f1',
               label: 'F1',
               kind: 'forEach',
@@ -2478,7 +2487,9 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
       .map((f) => `${f.key}: ${f.value}`)
       .join('\n')
     expect(redactFacts).not.toContain('orch-secret-777')
+    expect(redactFacts).not.toContain('rep-secret-555')
     expect(redactFacts).not.toContain('secret-tuple-999')
+    expect(redactFacts).toContain('SKU-REP-OK')
     expect(redactFacts).toContain('SKU-OK')
     redactSession.dispose()
 

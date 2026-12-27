@@ -445,12 +445,14 @@ describe('R9-C Perspective client ComponentStoreDelegate tag write results', () 
       const staleWrite = mounted.bridge.writeTag('completeAck', true)
       await vi.waitFor(() => expect(releaseFirstAcquire).toBeDefined())
 
-      // Switch station while reusing the exact same enterpriseOne override object
+      // Switch station A -> B -> A while reusing the exact same enterpriseOne override object
       ;(mounted.bridge.props.props as { stationKey: string }).stationKey = 'line-02'
       mounted.bridge.componentDidUpdate()
       await vi.waitFor(() => expect(acquiredGenerations).toContain(3))
+      ;(mounted.bridge.props.props as { stationKey: string }).stationKey = 'line-01'
+      mounted.bridge.componentDidUpdate()
 
-      // Late completion of line-01 acquire (gen 88) MUST NOT publish 88 or overwrite line-02!
+      // Late completion of the FIRST line-01 acquire (gen 88) MUST NOT publish 88 even after A -> B -> A!
       releaseFirstAcquire?.()
       await expect(staleWrite).resolves.toMatchObject({
         status: 'rejected',
