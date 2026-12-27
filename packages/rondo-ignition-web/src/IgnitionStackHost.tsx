@@ -507,8 +507,15 @@ function wrapIgnitionFencedEnterpriseOne(
   getSnapshotGuardInput: E1StackPlayerProps['snapshotGuardInput'],
   onStationFenceAcquired?: (generation: number) => void,
 ): IgnitionGatewayEnterpriseOne {
+  const expectedConnKey = conn.key
   const bindingEpoch = conn.fenceBindingEpoch
+  const assertBindingCurrent = (phase: string) => {
+    if (!isCurrentFenceBinding(base, conn, expectedConnKey, bindingEpoch)) {
+      handleSwitchedFenceBinding(true, phase)
+    }
+  }
   const wrappedClient = wrapOrchestrationClient(base.client, async (call, next) => {
+    assertBindingCurrent('before')
     const isMutation =
       call.kind === 'orchestration'
         ? isIgnitionOrchestrationMutation(call.target, conn.mutationNames)
@@ -519,6 +526,7 @@ function wrapIgnitionFencedEnterpriseOne(
         expectedBindingEpoch: bindingEpoch,
         throwOnSwitch: true,
       })
+      assertBindingCurrent('while')
     }
     return next()
   })
@@ -533,6 +541,7 @@ function wrapIgnitionFencedEnterpriseOne(
             files: Parameters<typeof baseInvokeWithFiles>[2],
             options?: Parameters<typeof baseInvokeWithFiles>[3],
           ) {
+            assertBindingCurrent('before')
             const isReadOnlyDownload =
               (files === null || files.length === 0) &&
               options?.mode === 'read' &&
@@ -544,6 +553,7 @@ function wrapIgnitionFencedEnterpriseOne(
                 expectedBindingEpoch: bindingEpoch,
                 throwOnSwitch: true,
               })
+              assertBindingCurrent('while')
             }
             return baseInvokeWithFiles(orchestration, payload, files, options)
           },
@@ -750,6 +760,31 @@ function syncHostBaseEnterpriseOne(
   return conn.e1
 }
 
+function bindFencedClientAndCallbacks(
+  conn: HostConnections,
+  activeBase: IgnitionGatewayEnterpriseOne,
+  props: E1StackPlayerProps,
+): IgnitionGatewayEnterpriseOne {
+  conn.fenceBindingEpoch += 1
+  const bindingEpoch = conn.fenceBindingEpoch
+  const fenced = wrapIgnitionFencedEnterpriseOne(
+    activeBase,
+    conn,
+    props.snapshotGuardInput,
+    props.onStationFenceAcquired,
+  )
+  conn.fencedE1 = fenced
+  props.registerAcquireStationFence?.(() =>
+    ensureGatewayStationFence(activeBase, conn, props.onStationFenceAcquired, {
+      expectedBindingEpoch: bindingEpoch,
+    }),
+  )
+  props.registerClearStationFence?.(() => {
+    activeBase.setStationFenceGeneration?.(undefined)
+  })
+  return fenced
+}
+
 function ensureHostConnections(
   conn: HostConnections,
   props: E1StackPlayerProps,
@@ -762,23 +797,9 @@ function ensureHostConnections(
   conn.snapshotGuardInput = props.snapshotGuardInput
   conn.onStationFenceAcquired = props.onStationFenceAcquired
   if (conn.fencedE1 === undefined) {
-    conn.fenceBindingEpoch += 1
-    const bindingEpoch = conn.fenceBindingEpoch
-    conn.fencedE1 = wrapIgnitionFencedEnterpriseOne(
-      activeBase,
-      conn,
-      props.snapshotGuardInput,
-      props.onStationFenceAcquired,
-    )
-    props.registerAcquireStationFence?.(() =>
-      ensureGatewayStationFence(activeBase, conn, props.onStationFenceAcquired, {
-        expectedBindingEpoch: bindingEpoch,
-      }),
-    )
-    props.registerClearStationFence?.(() => {
-      activeBase.setStationFenceGeneration?.(undefined)
-    })
+    const fenced = bindFencedClientAndCallbacks(conn, activeBase, props)
     maybeEagerAcquireStationFence(activeBase, conn, props)
+    return { e1: fenced, runtimeEnv }
   }
   return { e1: conn.fencedE1, runtimeEnv }
 }
@@ -937,13 +958,7 @@ function submitInlineReauth(
       conn.suppressedPropEntitlementsKey = latestEntKey !== '__unset__' ? latestEntKey : undefined
       conn.fencedE1 = undefined
       if (conn.e1 !== undefined) {
-        conn.fenceBindingEpoch += 1
-        conn.fencedE1 = wrapIgnitionFencedEnterpriseOne(
-          conn.e1,
-          conn,
-          conn.snapshotGuardInput,
-          conn.onStationFenceAcquired,
-        )
+        bindFencedClientAndCallbacks(conn, conn.e1, latestProps)
       }
       const baseForController = conn.fencedE1 ?? conn.e1
       if (baseForController !== undefined) {
@@ -1083,9 +1098,10 @@ function propEntitlementsFingerprint(ctx: HostOperatingContext | undefined): str
   if (ctx?.entitlements === undefined) {
     return '__unset__'
   }
-  return [...new Set(ctx.entitlements.map((e) => e.trim()).filter((e) => e !== ''))]
-    .toSorted()
-    .join(',')
+  const normalized = [
+    ...new Set(ctx.entitlements.map((e) => e.trim().toUpperCase()).filter((e) => e !== '')),
+  ].toSorted()
+  return JSON.stringify(normalized)
 }
 
 function resolvePostReauthOperatingContext(
@@ -1100,7 +1116,9 @@ function resolvePostReauthOperatingContext(
     conn.suppressedPropEntitlementsKey = entitlementsKey
     return stripStaleOperatingContextEntitlements(propCtx)
   }
-  conn.suppressedPropEntitlementsKey = undefined
+  if (entitlementsKey !== '__unset__') {
+    conn.suppressedPropEntitlementsKey = undefined
+  }
   return propCtx
 }
 
@@ -1109,6 +1127,10 @@ function resolveUpdatedPropOperatingContext(
   propCtx: HostOperatingContext,
   entitlementsKey: string,
 ): HostOperatingContext {
+  if (entitlementsKey === '__unset__') {
+    // Omitting `entitlements` on a branch/workCenter update must NOT clear suppression of an older list.
+    return propCtx
+  }
   if (
     conn.suppressedPropEntitlementsKey !== undefined &&
     entitlementsKey === conn.suppressedPropEntitlementsKey
@@ -1131,6 +1153,10 @@ function ensureIgnitionHostController(
   const opCtxKey = propOperatingContextFingerprint(props.operatingContext)
   const entitlementsKey = propEntitlementsFingerprint(props.operatingContext)
   if (conn.hostController === undefined) {
+    const initialOpCtx =
+      props.operatingContext !== undefined
+        ? resolveUpdatedPropOperatingContext(conn, props.operatingContext, entitlementsKey)
+        : undefined
     conn.lastAppliedHostRolesKey = effectiveRolesKey
     conn.lastAppliedHostUserKey = currentUserKey
     conn.lastSyncedPropOpCtxKey = opCtxKey
@@ -1140,7 +1166,7 @@ function ensureIgnitionHostController(
       enterpriseOne: wrapEffectiveHostEnterpriseOne(e1, effectiveRoles),
       catalogConfig: DEFAULT_STACK_CATALOG_CONFIG,
       verifyOptions,
-      operatingContext: props.operatingContext,
+      operatingContext: initialOpCtx,
     })
   } else if (
     effectiveRolesKey !== conn.lastAppliedHostRolesKey ||

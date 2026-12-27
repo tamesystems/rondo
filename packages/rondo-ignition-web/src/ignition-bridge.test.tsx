@@ -320,6 +320,7 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     const container = document.createElement('div')
     document.body.appendChild(container)
     const root = createRoot(container)
+    let registeredAcquireFence: (() => Promise<number | undefined>) | undefined
     const baseProps: E1StackPlayerProps = {
       mode: 'baked',
       bakedSpec: spec,
@@ -328,6 +329,9 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
       user: { userId: 'OP01', environment: 'JPD920' },
       tagInputs: {
         scaleWeight: { value: 1420.5, quality: 'Good' },
+      },
+      registerAcquireStationFence: (fn) => {
+        registeredAcquireFence = fn
       },
       onWriteTag: (tagKey, value) => {
         writes.push({ tagKey, value })
@@ -385,6 +389,10 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     await new Promise((resolve) => setTimeout(resolve, 25))
     root.flush()
     expect(container.textContent).not.toContain('JD Edwards session expired')
+    // Round 15 P1-6: Inline reauth must rebind registerAcquireStationFence so Perspective tag writes
+    // continue receiving a valid positive stationFenceGeneration!
+    expect(registeredAcquireFence).toBeDefined()
+    expect(await registeredAcquireFence?.()).toBeGreaterThan(0)
 
     // Now re-submit with valid session → succeeds, writes PLC ack tag, fires onMutationSuccess!
     const retryBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
