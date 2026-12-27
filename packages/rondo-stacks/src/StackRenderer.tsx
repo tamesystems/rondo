@@ -76,6 +76,7 @@ import {
 import { collectSpecReferencedRoles, loadJdeUserRoles } from './jde-roles.ts'
 import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
 import { formatSnapshotAsOf, type ActiveReadSnapshot } from './read-snapshot-store.ts'
+import type { OfflineQueueEntry } from './offline-queue.ts'
 import { outcomeHeadline } from './session-helpers.ts'
 import type {
   BindingTouchesSpec,
@@ -1608,6 +1609,54 @@ function renderNoticeBanner(options: {
   )
 }
 
+function renderOfflineQueueBanner(options: {
+  readonly entries: readonly OfflineQueueEntry[]
+  readonly busy: boolean
+  readonly onSync: () => void
+  readonly onDiscard: (entryId: string) => void
+}): RemixNode {
+  const { entries, busy, onSync, onDiscard } = options
+  if (entries.length === 0) {
+    return null
+  }
+  const uncertainCount = entries.filter((e) => e.status === 'uncertain').length
+  const headline =
+    uncertainCount > 0
+      ? `${entries.length} queued offline update${entries.length === 1 ? '' : 's'} (${uncertainCount} unconfirmed)`
+      : `${entries.length} queued offline update${entries.length === 1 ? '' : 's'} waiting to sync`
+  const guidance = entries
+    .slice(0, 3)
+    .map((entry) => `${entry.label} (${entry.status}): ${entry.inputsSummary}`)
+    .join(' · ')
+  return (
+    <div mix={noticeStack} data-offline-queue-banner="true">
+      <Banner
+        tone={uncertainCount > 0 ? 'warning' : 'info'}
+        headline={headline}
+        guidance={guidance}
+        action={
+          <div mix={supportRow}>
+            <Button size="sm" variant="primary" disabled={busy} onPress={onSync}>
+              Sync queue
+            </Button>
+            {entries.slice(0, 3).map((entry) => (
+              <Button
+                key={entry.id}
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onPress={() => onDiscard(entry.id)}
+              >
+                Discard {entry.label}
+              </Button>
+            ))}
+          </div>
+        }
+      />
+    </div>
+  )
+}
+
 function renderRuntimeBanners(options: {
   readonly spec: StackSpec
   readonly session: StackSession
@@ -1630,6 +1679,16 @@ function renderRuntimeBanners(options: {
       {renderOfflineSnapshotsBanner(snap.activeSnapshots, snap.busy, () =>
         session.refreshOfflineSnapshots(),
       )}
+      {renderOfflineQueueBanner({
+        entries: snap.offlineQueue,
+        busy: snap.busy,
+        onSync: () => {
+          void session.syncOfflineQueue()
+        },
+        onDiscard: (entryId) => {
+          void session.discardOfflineEntry(entryId, { expectedEnvelope: snap.executionEnvelope })
+        },
+      })}
       {renderPendingReconcileBanner({
         spec,
         onCopySupportBundle,

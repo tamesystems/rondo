@@ -5733,3 +5733,57 @@ describe('GC-10 OCap Realms, WYSIWYS Commitments & PEP/PDP Approvals', () => {
     expect(hostSrc).toContain('includeF00950: true')
   })
 })
+
+describe('GC-11 Single-Writer Durable Domain, Uptane/TUF Key States & IFC SecretBox', () => {
+  it('GC-11.1: wires single-writer scope coordinator admission, upcasters, and web offline queue UI', () => {
+    const dispatchSrc = readFileSync('packages/rondo-stacks/src/prepared-dispatch.ts', 'utf8')
+    expect(dispatchSrc).toContain('acquireDurableScopeAdmissionLock')
+
+    const mcjSrc = readFileSync('packages/rondo-stacks/src/mutation-checkpoint-journal.ts', 'utf8')
+    expect(mcjSrc).toContain('upcastDurableCheckpointPayload')
+    expect(mcjSrc).toContain('upcastDurableBulkLedgerPayload')
+
+    const rendererSrc = readFileSync('packages/rondo-stacks/src/StackRenderer.tsx', 'utf8')
+    expect(rendererSrc).toContain('renderOfflineQueueBanner')
+    expect(rendererSrc).toContain('snap.offlineQueue')
+  })
+
+  it('GC-11.2: enforces TUF key states, F55STACKS CAS conflicts, remix verifyOptions, and Mode B SRI', () => {
+    const signingSrc = readFileSync('packages/rondo-stacks/src/spec-signing.ts', 'utf8')
+    expect(signingSrc).toContain('verifyRootKeyRotation')
+    expect(signingSrc).toContain("entry.state === 'retired'")
+    expect(signingSrc).toContain("entry.state === 'compromised'")
+
+    const catalogSrc = readFileSync('packages/rondo-stacks/src/jde-catalog.ts', 'utf8')
+    expect(catalogSrc).toContain('extractCatalogCasConflictMessage')
+    expect(catalogSrc).toContain("verificationPurpose: 'rollback'")
+
+    const remixSrc = readFileSync('apps/studio/app/stacks/remix-loader.ts', 'utf8')
+    expect(remixSrc).toContain('trustManifestToVerifyOptions')
+
+    const zipSrc = readFileSync('packages/rondo-packager/src/browser-zip.ts', 'utf8')
+    expect(zipSrc).toContain('computeSubresourceIntegrity')
+  })
+
+  it('GC-11.3: enforces SecretBox IFC, AIS GET token header hygiene, OIDC sig-before-claims, and strong Portal secrets', () => {
+    const secretSrc = readFileSync('packages/rondo-stacks/src/secret-box.ts', 'utf8')
+    expect(secretSrc).toContain('createSecretBox')
+    expect(secretSrc).toContain('serializeSafe')
+    expect(secretSrc).toContain('checkNonInterference')
+
+    const bundleSrc = readFileSync('packages/rondo-stacks/src/support-bundle.ts', 'utf8')
+    expect(bundleSrc).toContain('serializeSafe')
+
+    const aisSrc = readFileSync('packages/jde-ais/src/ais-rest-client.ts', 'utf8')
+    expect(aisSrc).toContain("headers['jde-AIS-Auth']")
+
+    const oidcSrc = readFileSync('packages/jde-ais/src/oidc-verify.ts', 'utf8')
+    expect(oidcSrc.indexOf('verifySignatureAgainstJwks(')).toBeLessThan(
+      oidcSrc.lastIndexOf('validateIdTokenClaims('),
+    )
+
+    const portalSrc = readFileSync('packages/rondo-packager/src/portal-gateway.ts', 'utf8')
+    expect(portalSrc).toContain('assertStrongSigningSecret')
+    expect(portalSrc).toContain("'x-content-type-options': 'nosniff'")
+  })
+})

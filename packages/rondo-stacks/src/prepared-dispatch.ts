@@ -17,6 +17,7 @@ import {
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
 import { isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
+import { acquireDurableScopeAdmissionLock } from './durable-domain.ts'
 import type { DurableWriteIntent } from './durable-write-capability.ts'
 import {
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
@@ -355,14 +356,25 @@ export async function dispatchPreparedMutation<T>(
     )
   }
   const store = createStackMutationJournalStore(env)
+  const scope = { stackId: unit.specId, branchPlant: unit.branchPlant }
+  const isScriptCall = parseEffectScopeKey(unit.scopeKey)?.kind === 'script-call'
+  const excludedKeys = isScriptCall
+    ? [unit.scopeKey, mutationCheckpointScopeKey(scope)]
+    : unit.scopeKey
+  let capturedValue: T | undefined
+
+  const admissionLease = await acquireDurableScopeAdmissionLock(store, env, scope)
+  let leaseReleased = false
+  const releaseAdmission = () => {
+    if (!leaseReleased) {
+      leaseReleased = true
+      admissionLease.release()
+    }
+  }
   try {
-    const scope = { stackId: unit.specId, branchPlant: unit.branchPlant }
-    const isScriptCall = parseEffectScopeKey(unit.scopeKey)?.kind === 'script-call'
-    const excludedKeys = isScriptCall
-      ? [unit.scopeKey, mutationCheckpointScopeKey(scope)]
-      : unit.scopeKey
     const crossScopeBlocking = await findBlockingScopeClaimAsync(store, scope, excludedKeys)
     if (crossScopeBlocking !== undefined) {
+      releaseAdmission()
       const conflict = new AttemptConflictError(
         `Another tab or earlier action has an unresolved ${crossScopeBlocking.status} claim ("${crossScopeBlocking.scopeKey}") in this Stack. Refresh and reconcile before sending another write.`,
         {
@@ -374,18 +386,15 @@ export async function dispatchPreparedMutation<T>(
       )
       return { outcome: 'blocked', error: conflict, message: conflict.message }
     }
-  } catch (caught: unknown) {
-    return classifyPreClaimError(caught, env)
-  }
-  let capturedValue: T | undefined
-
-  try {
     const effectResult = await runDurableEffect<MutationCheckpointPayload, T>({
       store,
       scopeKey: unit.scopeKey,
       attemptId: unit.unitId,
       payload: preparedUnitToCheckpointPayload(unit),
-      admit: options.beforeSend,
+      admit: () => {
+        releaseAdmission()
+        return options.beforeSend !== undefined ? options.beforeSend() : true
+      },
       allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
       terminal: 'release',
       clock: env.now,
@@ -405,5 +414,7 @@ export async function dispatchPreparedMutation<T>(
     })
   } catch (caught: unknown) {
     return classifyPreClaimError(caught, env)
+  } finally {
+    releaseAdmission()
   }
 }

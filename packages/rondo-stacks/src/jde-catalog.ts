@@ -620,6 +620,46 @@ function buildPublishInputs(
   })
 }
 
+const CAS_CONFLICT_TOKENS: ReadonlySet<string> = new Set([
+  'CONFLICT',
+  'CAS_CONFLICT',
+  'EXPECTED_LIVE_SHA256_MISMATCH',
+])
+
+function isCatalogCasConflictRecord(rec: Readonly<Record<string, unknown>>): boolean {
+  if (rec['casConflict'] === true || rec['staleHead'] === true) {
+    return true
+  }
+  const status = typeof rec['casStatus'] === 'string' ? rec['casStatus'].toUpperCase() : ''
+  const code = typeof rec['errorCode'] === 'string' ? rec['errorCode'].toUpperCase() : ''
+  return CAS_CONFLICT_TOKENS.has(status) || CAS_CONFLICT_TOKENS.has(code)
+}
+
+function extractCatalogCasConflictMessage(reply: unknown): string | undefined {
+  if (typeof reply !== 'object' || reply === null || Array.isArray(reply)) {
+    return undefined
+  }
+  const rec = reply as Readonly<Record<string, unknown>>
+  if (!isCatalogCasConflictRecord(rec)) {
+    return undefined
+  }
+  const rawMessage = rec['message']
+  return typeof rawMessage === 'string' && rawMessage.trim() !== ''
+    ? rawMessage.trim()
+    : 'The live catalog head changed concurrently (EXPECTED_LIVE_SHA256 mismatch). Refresh the live revision and retry.'
+}
+
+function classifyCatalogDispatchReply(reply: unknown): {
+  readonly status: 'success' | 'failure' | 'unknown'
+  readonly message: string
+} {
+  const casConflict = extractCatalogCasConflictMessage(reply)
+  if (casConflict !== undefined) {
+    return { status: 'failure', message: casConflict }
+  }
+  return classifyJdeMutationOutcome(reply)
+}
+
 function resolvePublishOrch(options: PublishStackOptions, config: StackCatalogConfig): string {
   const custom = options.orchestrationName?.trim()
   if (custom) {
@@ -1087,7 +1127,7 @@ async function runDurableCatalogOrchestration(
             message: `Unexpected catalog write result kind "${executed.kind}".`,
           }
         }
-        const outcome = classifyJdeMutationOutcome(executed.reply)
+        const outcome = classifyCatalogDispatchReply(executed.reply)
         if (outcome.status === 'failure') {
           return { outcome: 'rejected', dispatch: 'sent', message: outcome.message }
         }
@@ -1327,6 +1367,7 @@ async function verifyRollbackTargetArchive(options: {
     ...(cleanEnv !== '' ? { environment: cleanEnv } : {}),
     requireSignature: nonProd ? (options.verifyOptions?.requireSignature ?? false) : true,
     ...options.verifyOptions,
+    verificationPurpose: 'rollback',
   }
   try {
     const raw = parseCatalogRevision(options.targetText, options.targetKey)

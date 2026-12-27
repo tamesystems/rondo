@@ -440,19 +440,92 @@ function splitCompactJws(idToken: string | undefined): readonly [string, string,
   return [parts[0], parts[1], parts[2]]
 }
 
-async function resolveSigningJwks(options: OidcIdTokenVerifyOptions): Promise<OidcJwkSet> {
+const JWKS_CACHE_TTL_MS = 300_000
+const JWKS_CACHE_MAX_ENTRIES = 32
+const jwksCache = new Map<string, { readonly jwks: OidcJwkSet; readonly expiresAt: number }>()
+
+function readCachedJwks(jwksUri: string, nowMs: number): OidcJwkSet | undefined {
+  const entry = jwksCache.get(jwksUri)
+  if (entry === undefined) {
+    return undefined
+  }
+  if (nowMs >= entry.expiresAt) {
+    jwksCache.delete(jwksUri)
+    return undefined
+  }
+  return entry.jwks
+}
+
+function writeCachedJwks(jwksUri: string, jwks: OidcJwkSet, nowMs: number): void {
+  if (jwksCache.size >= JWKS_CACHE_MAX_ENTRIES) {
+    const oldest = jwksCache.keys().next().value
+    if (oldest !== undefined) {
+      jwksCache.delete(oldest)
+    }
+  }
+  jwksCache.set(jwksUri, { jwks, expiresAt: nowMs + JWKS_CACHE_TTL_MS })
+}
+
+async function resolveSigningJwks(
+  options: OidcIdTokenVerifyOptions,
+  forceRefresh = false,
+): Promise<{ readonly jwks: OidcJwkSet; readonly fromCache: boolean }> {
   if (options.jwks !== undefined) {
-    return options.jwks
+    return { jwks: options.jwks, fromCache: false }
   }
   if (options.jwksUri !== undefined) {
-    return fetchOidcJwks(options.jwksUri, options)
+    const nowMs = (options.now ?? Date.now)()
+    const useCache = options.fetch === undefined
+    if (useCache && !forceRefresh) {
+      const cached = readCachedJwks(options.jwksUri, nowMs)
+      if (cached !== undefined) {
+        return { jwks: cached, fromCache: true }
+      }
+    }
+    const fetched = await fetchOidcJwks(options.jwksUri, options)
+    if (useCache) {
+      writeCachedJwks(options.jwksUri, fetched, nowMs)
+    }
+    return { jwks: fetched, fromCache: false }
   }
   authFail('OIDC JWKS URI or key set is required to verify ID tokens.', 'configuration')
 }
 
+async function verifySignatureAgainstJwks(options: {
+  readonly jwks: OidcJwkSet
+  readonly alg: string
+  readonly kid: string | undefined
+  readonly subtle: WebCryptoSubtleLike
+  readonly signingInput: Uint8Array
+  readonly signature: Uint8Array
+}): Promise<'verified' | 'no-key' | 'invalid-sig'> {
+  const candidates = options.jwks.keys.filter(
+    (key) =>
+      keyMatchesAlg(key, options.alg) && (options.kid === undefined || key.kid === options.kid),
+  )
+  if (candidates.length === 0) {
+    return 'no-key'
+  }
+  for (const key of candidates) {
+    if (
+      await verifySignatureWithKey(
+        options.subtle,
+        key,
+        options.alg,
+        options.signingInput,
+        options.signature,
+      )
+    ) {
+      return 'verified'
+    }
+  }
+  return 'invalid-sig'
+}
+
 /**
  * Cryptographically verifies an OIDC ID Token per OpenID Connect Core §3.1.3.7 and RFC 9700:
- * pinned asymmetric signature (`RS256`/`ES256`/`EdDSA`), no embedded keys, exact `iss`, `aud`/`azp`,
+ * pinned asymmetric signature (`RS256`/`ES256`/`EdDSA`) verified BEFORE claim validation,
+ * no embedded keys, JWKS caching + key-rotation refresh, exact `iss`, `aud`/`azp`,
  * `exp`/`nbf`, `sub`, and optional `nonce`.
  *
  * @public
@@ -462,25 +535,38 @@ export async function verifyOidcIdToken(
 ): Promise<VerifiedOidcIdentity> {
   const [headerPart, payloadPart, sigPart] = splitCompactJws(options.idToken)
   const { alg, kid } = validateJwtHeader(parseJwtSegmentJson(headerPart, 'header'))
-  const claims = parseJwtSegmentJson(payloadPart, 'payload')
   const signature = decodeBase64Url(sigPart)
   if (signature === undefined || signature.length === 0) {
     authFail('OIDC ID token signature is not valid base64url.')
   }
-  const verified = validateIdTokenClaims(claims, options, (options.now ?? Date.now)())
-  const jwks = await resolveSigningJwks(options)
-  const candidates = jwks.keys.filter(
-    (key) => keyMatchesAlg(key, alg) && (kid === undefined || key.kid === kid),
-  )
-  if (candidates.length === 0) {
-    authFail('No matching signing key was found in the OIDC provider JWKS.')
-  }
   const subtle = subtleCrypto()
   const signingInput = utf8Encode(`${headerPart}.${payloadPart}`)
-  for (const key of candidates) {
-    if (await verifySignatureWithKey(subtle, key, alg, signingInput, signature)) {
-      return verified
-    }
+  const initial = await resolveSigningJwks(options, false)
+  let sigResult = await verifySignatureAgainstJwks({
+    jwks: initial.jwks,
+    alg,
+    kid,
+    subtle,
+    signingInput,
+    signature,
+  })
+  if (sigResult !== 'verified' && initial.fromCache && options.jwksUri !== undefined) {
+    const refreshed = await resolveSigningJwks(options, true)
+    sigResult = await verifySignatureAgainstJwks({
+      jwks: refreshed.jwks,
+      alg,
+      kid,
+      subtle,
+      signingInput,
+      signature,
+    })
   }
-  authFail('OIDC ID token signature verification failed.')
+  if (sigResult === 'no-key') {
+    authFail('No matching signing key was found in the OIDC provider JWKS.')
+  }
+  if (sigResult !== 'verified') {
+    authFail('OIDC ID token signature verification failed.')
+  }
+  const claims = parseJwtSegmentJson(payloadPart, 'payload')
+  return validateIdTokenClaims(claims, options, (options.now ?? Date.now)())
 }

@@ -44,6 +44,27 @@ export interface SignedStackEnvelopeV2 {
   readonly spec: StackSpec
 }
 
+export type SigningKeyState = 'active' | 'retired' | 'compromised'
+
+export interface SigningKeyLifecycleEntry {
+  readonly state: SigningKeyState
+  readonly revokedAt?: string | undefined
+  readonly notAfter?: string | undefined
+}
+
+export type EnvelopeVerificationPurpose = 'publish' | 'verify' | 'rollback'
+
+export interface RootKeyRotationStatement {
+  readonly format: 'e1-root-key-rotation-v1'
+  readonly oldKeyId: string
+  readonly newKeyId: string
+  readonly newPublicKeyHex: string
+  readonly rotatedAt: string
+  readonly environment?: string | undefined
+  readonly oldKeySignature: string
+  readonly newKeySignature: string
+}
+
 export interface VerifyStackEnvelopeOptions {
   /** Bake-time pinned Ed25519 public keys keyed by `keyId` (64-char hex per 32-byte key). */
   readonly publicKeys?: Readonly<Record<string, string>> | undefined
@@ -57,6 +78,18 @@ export interface VerifyStackEnvelopeOptions {
   readonly keyNotAfter?: Readonly<Record<string, string>> | undefined
   /** Optional revoked key IDs; revoked keys fail closed immediately. */
   readonly revokedKeyIds?: readonly string[] | undefined
+  /**
+   * Optional Uptane/TUF key lifecycle states keyed by `keyId` (GC-11.2 / SOL-07):
+   * - `active`: valid for publish, verify, and rollback (subject to `notAfter`).
+   * - `retired`: valid for historical verify and rollback, forbidden for new publishes.
+   * - `compromised`: rejected unless backed by a verified pre-revocation `trustedTimestampAt`
+   *   strictly earlier than `revokedAt` (and never permitted for new publishes).
+   */
+  readonly keyStates?: Readonly<Record<string, SigningKeyLifecycleEntry>> | undefined
+  /** Operation context governing `retired` vs `active` key acceptance (defaults to `'verify'`). */
+  readonly verificationPurpose?: EnvelopeVerificationPurpose | undefined
+  /** Externally verified ISO-8601 UTC timestamp proving when the envelope existed prior to revocation. */
+  readonly trustedTimestampAt?: string | undefined
   /** Optional clock override (ms since epoch) used for deterministic expiry tests. */
   readonly now?: (() => number) | undefined
 }
@@ -251,6 +284,69 @@ function environmentBindingError(
   return `Signed Stack envelope environment "${actual || 'none'}" does not match expected environment "${expected}" for Stack "${title}" (v${raw.version}).`
 }
 
+function checkKeyExpiry(
+  keyId: string,
+  notAfter: string | undefined,
+  now: (() => number) | undefined,
+  title: string,
+  version: string,
+): string | undefined {
+  if (notAfter === undefined) {
+    return undefined
+  }
+  const expiryMs = Date.parse(notAfter)
+  const nowMs = now ? now() : Date.now()
+  if (!Number.isFinite(expiryMs) || nowMs > expiryMs) {
+    return `Signing key "${keyId}" expired at ${notAfter} and cannot verify Stack "${title}" (v${version}).`
+  }
+  return undefined
+}
+
+function checkCompromisedKeyState(
+  keyId: string,
+  entry: SigningKeyLifecycleEntry,
+  options: VerifyStackEnvelopeOptions,
+  title: string,
+  version: string,
+): string | undefined {
+  const purpose = options.verificationPurpose ?? 'verify'
+  if (purpose === 'publish') {
+    return `Signing key "${keyId}" is compromised and cannot sign Stack "${title}" (v${version}).`
+  }
+  const revokedMs = entry.revokedAt !== undefined ? Date.parse(entry.revokedAt) : Number.NaN
+  const trustedMs =
+    options.trustedTimestampAt !== undefined ? Date.parse(options.trustedTimestampAt) : Number.NaN
+  if (Number.isFinite(revokedMs) && Number.isFinite(trustedMs) && trustedMs < revokedMs) {
+    return undefined
+  }
+  return `Signing key "${keyId}" is compromised and cannot verify Stack "${title}" (v${version}) without a verified pre-revocation timestamp.`
+}
+
+function keyStateError(
+  keyId: string,
+  entry: SigningKeyLifecycleEntry,
+  options: VerifyStackEnvelopeOptions,
+  title: string,
+  version: string,
+): string | undefined {
+  const purpose = options.verificationPurpose ?? 'verify'
+  if (entry.state === 'retired') {
+    return purpose === 'publish'
+      ? `Signing key "${keyId}" is retired and cannot sign new publishes for Stack "${title}" (v${version}).`
+      : undefined
+  }
+  if (entry.state === 'compromised') {
+    return checkCompromisedKeyState(keyId, entry, options, title, version)
+  }
+  return checkKeyExpiry(
+    keyId,
+    entry.notAfter ?? options.keyNotAfter?.[keyId],
+    options.now,
+    title,
+    version,
+  )
+}
+
 function keyLifecycleError(
   keyId: string,
   options: VerifyStackEnvelopeOptions,
@@ -259,6 +355,10 @@ function keyLifecycleError(
 ): string | undefined {
   if (options.revokedKeyIds?.some((entry) => entry.trim() === keyId) === true) {
     return `Signing key "${keyId}" has been revoked and cannot verify Stack "${title}" (v${version}).`
+  }
+  const explicitState = options.keyStates?.[keyId]
+  if (explicitState !== undefined) {
+    return keyStateError(keyId, explicitState, options, title, version)
   }
   const notAfter = options.keyNotAfter?.[keyId]
   if (notAfter !== undefined) {
@@ -269,6 +369,141 @@ function keyLifecycleError(
     }
   }
   return undefined
+}
+
+function buildRootRotationMessage(fields: {
+  readonly oldKeyId: string
+  readonly newKeyId: string
+  readonly newPublicKeyHex: string
+  readonly rotatedAt: string
+  readonly environment?: string | undefined
+}): string {
+  return [
+    'e1-root-key-rotation-v1',
+    fields.oldKeyId,
+    fields.newKeyId,
+    fields.newPublicKeyHex.toLowerCase(),
+    fields.rotatedAt,
+    fields.environment ?? '',
+  ].join('\n')
+}
+
+/**
+ * Signs an Uptane/TUF threshold root key rotation statement using BOTH the outgoing active key
+ * and the incoming new key so rotation proves continuity and key possession.
+ */
+export function signRootKeyRotation(options: {
+  readonly oldKeyId: string
+  readonly oldPrivateKeyHex: string
+  readonly newKeyId: string
+  readonly newPrivateKeyHex: string
+  readonly rotatedAt?: string | undefined
+  readonly environment?: string | undefined
+}): RootKeyRotationStatement {
+  const oldKeyId = options.oldKeyId.trim()
+  const newKeyId = options.newKeyId.trim()
+  const oldPrivate = decodeHexBytes(options.oldPrivateKeyHex, 32)
+  const newPrivate = decodeHexBytes(options.newPrivateKeyHex, 32)
+  if (oldKeyId === '' || newKeyId === '' || oldKeyId === newKeyId) {
+    throw new Error('Root key rotation requires distinct non-empty oldKeyId and newKeyId.')
+  }
+  if (oldPrivate === undefined || newPrivate === undefined) {
+    throw new Error('Root key rotation requires valid 64-character hex Ed25519 private keys.')
+  }
+  const newPublicKeyHex = bytesToHex(ed.getPublicKey(newPrivate))
+  const rotatedAt = options.rotatedAt ?? new Date().toISOString()
+  const env = options.environment?.trim()
+  const msg = new TextEncoder().encode(
+    buildRootRotationMessage({
+      oldKeyId,
+      newKeyId,
+      newPublicKeyHex,
+      rotatedAt,
+      environment: env,
+    }),
+  )
+  return {
+    format: 'e1-root-key-rotation-v1',
+    oldKeyId,
+    newKeyId,
+    newPublicKeyHex,
+    rotatedAt,
+    ...(env ? { environment: env } : {}),
+    oldKeySignature: bytesToHex(ed.sign(msg, oldPrivate)),
+    newKeySignature: bytesToHex(ed.sign(msg, newPrivate)),
+  }
+}
+
+/**
+ * Verifies a dual-signed Uptane/TUF root key rotation statement against the pinned outgoing public
+ * key and incoming public key, returning updated `publicKeys` and `keyStates` (`oldKeyId -> retired`,
+ * `newKeyId -> active`).
+ */
+export function verifyRootKeyRotation(
+  statement: RootKeyRotationStatement,
+  pinnedPublicKeys: Readonly<Record<string, string>>,
+  existingKeyStates?: Readonly<Record<string, SigningKeyLifecycleEntry>>,
+):
+  | {
+      readonly ok: true
+      readonly publicKeys: Readonly<Record<string, string>>
+      readonly keyStates: Readonly<Record<string, SigningKeyLifecycleEntry>>
+    }
+  | { readonly ok: false; readonly error: string } {
+  if (statement.format !== 'e1-root-key-rotation-v1') {
+    return { ok: false, error: 'Unsupported root key rotation format.' }
+  }
+  const oldPubHex = pinnedPublicKeys[statement.oldKeyId]
+  if (oldPubHex === undefined) {
+    return { ok: false, error: `Unknown outgoing root key "${statement.oldKeyId}".` }
+  }
+  const priorState = existingKeyStates?.[statement.oldKeyId]?.state
+  if (priorState === 'compromised') {
+    return {
+      ok: false,
+      error: `Compromised key "${statement.oldKeyId}" cannot authorize a root key rotation.`,
+    }
+  }
+  const oldPub = decodeHexBytes(oldPubHex, 32)
+  const newPub = decodeHexBytes(statement.newPublicKeyHex, 32)
+  const oldSig = decodeHexBytes(statement.oldKeySignature, 64)
+  const newSig = decodeHexBytes(statement.newKeySignature, 64)
+  if (!oldPub || !newPub || !oldSig || !newSig) {
+    return {
+      ok: false,
+      error: 'Malformed Ed25519 key or signature in root key rotation statement.',
+    }
+  }
+  const msg = new TextEncoder().encode(
+    buildRootRotationMessage({
+      oldKeyId: statement.oldKeyId,
+      newKeyId: statement.newKeyId,
+      newPublicKeyHex: statement.newPublicKeyHex,
+      rotatedAt: statement.rotatedAt,
+      environment: statement.environment,
+    }),
+  )
+  const oldOk = ed.verify(oldSig, msg, oldPub, { zip215: false })
+  const newOk = ed.verify(newSig, msg, newPub, { zip215: false })
+  if (!oldOk || !newOk) {
+    return {
+      ok: false,
+      error:
+        'Root key rotation requires valid Ed25519 signatures from both outgoing and incoming keys.',
+    }
+  }
+  return {
+    ok: true,
+    publicKeys: {
+      ...pinnedPublicKeys,
+      [statement.newKeyId]: statement.newPublicKeyHex.toLowerCase(),
+    },
+    keyStates: {
+      ...existingKeyStates,
+      [statement.oldKeyId]: { state: 'retired' },
+      [statement.newKeyId]: { state: 'active' },
+    },
+  }
 }
 
 function verifyV2Ed25519Envelope(

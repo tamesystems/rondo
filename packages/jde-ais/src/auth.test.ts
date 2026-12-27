@@ -293,6 +293,7 @@ describe('session evidence', () => {
     'binds the next page to live %s credentials',
     async (mode) => {
       const urls: string[] = []
+      const seenHeaders: Readonly<Record<string, string>>[] = []
       const client = createAisRestClient({
         baseUrl: session.endpoint,
         auth:
@@ -306,8 +307,9 @@ describe('session evidence', () => {
                 role: 'OP',
                 deviceName: 'scanner',
               },
-        fetch: async (url) => {
+        fetch: async (url, init) => {
           urls.push(url)
+          seenHeaders.push((init?.headers ?? {}) as Record<string, string>)
           return jsonReply({})
         },
       })
@@ -318,8 +320,11 @@ describe('session evidence', () => {
       expect(Object.fromEntries(new URL(urls[0]!).searchParams)).toEqual({
         page: '2',
         deviceName: 'scanner',
-        ...(mode === 'token' ? { token: 'live' } : { environment: 'TEST', role: 'OP' }),
+        ...(mode === 'token' ? {} : { environment: 'TEST', role: 'OP' }),
       })
+      if (mode === 'token') {
+        expect(seenHeaders[0]?.['jde-AIS-Auth']).toBe('live')
+      }
     },
   )
 })

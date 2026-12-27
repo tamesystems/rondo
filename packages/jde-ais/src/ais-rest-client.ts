@@ -149,12 +149,18 @@ function attachAuthFields(payload: unknown, auth: AisRestAuth): unknown {
 
 function buildQueryParams(payload: unknown, auth: AisRestAuth): Record<string, string> {
   const params: Record<string, string> = {}
-  const fields = attachAuthFields(isPlainRecord(payload) ? payload : {}, auth)
-  if (isPlainRecord(fields)) {
-    for (const [key, val] of Object.entries(fields)) {
-      if (val !== undefined && val !== null) {
-        params[key] = typeof val === 'string' ? val : JSON.stringify(val)
-      }
+  // GC-11.3 (M8 / SOL-06): Never place AIS session tokens in GET URL query strings (proxy/browser logs).
+  const base = isPlainRecord(payload) ? payload : {}
+  const fields: Record<string, unknown> =
+    auth.mode === 'token'
+      ? { ...base, deviceName: auth.session.deviceName }
+      : (attachAuthFields(base, auth) as Record<string, unknown>)
+  for (const [key, val] of Object.entries(fields)) {
+    if (key.toLowerCase() === 'token') {
+      continue
+    }
+    if (val !== undefined && val !== null) {
+      params[key] = typeof val === 'string' ? val : JSON.stringify(val)
     }
   }
   return params
@@ -324,6 +330,9 @@ function buildJsonOrGetInit(
   signal: AbortSignalLike,
 ): { readonly url: string; readonly init: FetchInitLike } {
   if (method === 'GET') {
+    if (auth.mode === 'token' && auth.session.token.trim() !== '') {
+      headers['jde-AIS-Auth'] = auth.session.token
+    }
     return {
       url: appendQueryParams(url, buildQueryParams(payload, auth)),
       init: { method: 'GET', headers, cache: 'no-store', credentials: 'omit', signal },

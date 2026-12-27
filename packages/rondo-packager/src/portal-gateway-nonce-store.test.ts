@@ -10,7 +10,7 @@ import {
   signApprovalCallbackToken,
 } from './portal-gateway.ts'
 
-const TEST_SECRET = 'SUPER_SECRET_HMAC_KEY_NEVER_LOG'
+const TEST_SECRET = 'SUPER_SECRET_HMAC_KEY_NEVER_LOG_1'
 const BASE_MS = 1_700_000_000_000
 
 function tempDbPath(): { readonly dir: string; readonly path: string } {

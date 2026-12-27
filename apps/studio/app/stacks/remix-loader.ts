@@ -1,9 +1,14 @@
-import type { EnterpriseOne, StackTrustManifest } from '@tamesystems/rondo-host'
+import {
+  trustManifestToVerifyOptions,
+  type EnterpriseOne,
+  type StackTrustManifest,
+} from '@tamesystems/rondo-host'
 import {
   DEFAULT_STACK_CATALOG_CONFIG,
   diffStackSpecs,
   loadJdeStackCatalog,
   loadJdeStackSpecForCatalogEntry,
+  resolveHostTrustPolicy,
   type CatalogStackEntry,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
@@ -55,16 +60,17 @@ export async function loadPublishedStackForRemix(
     }
   }
   try {
+    const verifyOptions = resolveHostTrustPolicy(
+      env,
+      options.trustManifest !== undefined
+        ? { ...trustManifestToVerifyOptions(options.trustManifest), requireSignature: true }
+        : undefined,
+    )
     const spec = await loadJdeStackSpecForCatalogEntry(
       options.enterpriseOne.client,
       entry,
       DEFAULT_STACK_CATALOG_CONFIG,
-      {
-        environment: env,
-        ...(options.trustManifest !== undefined
-          ? { trustManifest: options.trustManifest, requireSignature: true }
-          : {}),
-      },
+      verifyOptions,
     )
     const diff =
       options.existingLocalSpec !== undefined

@@ -13,6 +13,7 @@ import {
 import { createIndexedDbJournalStore } from '@tamesystems/durable-effects/indexeddb'
 
 import type { BulkLedgerRecord, MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
+import { upcastDurableBulkLedgerPayload, upcastDurableCheckpointPayload } from './durable-domain.ts'
 import type { DurableWriteIntent } from './durable-write-capability.ts'
 import {
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
@@ -221,7 +222,9 @@ export function journalRecordToMutationCheckpoint(
     attemptId: record.attemptId,
     revision: record.revision,
   }
-  if (record.status === 'quarantined' || !isCheckpointPayload(record.payload)) {
+  const upcasted =
+    record.status === 'quarantined' ? undefined : upcastDurableCheckpointPayload(record.payload)
+  if (upcasted === undefined || !isCheckpointPayload(upcasted)) {
     return {
       specId,
       ...token,
@@ -238,13 +241,13 @@ export function journalRecordToMutationCheckpoint(
     }
   }
   return {
-    specId: record.payload.specId,
+    specId: upcasted.specId,
     ...token,
-    bindingKey: record.payload.bindingKey,
-    orchestration: record.payload.orchestration,
-    label: record.payload.label,
-    inputsSummary: record.payload.inputsSummary,
-    ...extractOptionalCheckpointFields(record.payload),
+    bindingKey: upcasted.bindingKey,
+    orchestration: upcasted.orchestration,
+    label: upcasted.label,
+    inputsSummary: upcasted.inputsSummary,
+    ...extractOptionalCheckpointFields(upcasted),
     status: record.status === 'pending' ? 'pending' : 'uncertain',
     message: record.message ?? 'Waiting for EnterpriseOne to confirm this update.',
     updatedAt: record.updatedAtMs,
@@ -281,7 +284,9 @@ export function journalRecordToBulkLedger(
     attemptId: record.attemptId,
     revision: record.revision,
   }
-  if (record.status === 'quarantined' || !isBulkLedgerPayload(record.payload)) {
+  const upcasted =
+    record.status === 'quarantined' ? undefined : upcastDurableBulkLedgerPayload(record.payload)
+  if (upcasted === undefined || !isBulkLedgerPayload(upcasted)) {
     return {
       ownerId: 'unknown',
       ...token,
@@ -300,15 +305,15 @@ export function journalRecordToBulkLedger(
     }
   }
   return {
-    ownerId: record.payload.ownerId,
+    ownerId: upcasted.ownerId,
     ...token,
-    ...extractOptionalBulkLedgerFields(record.payload),
-    specId: record.payload.specId,
-    label: record.payload.label,
-    total: record.payload.total,
-    completed: record.payload.completed,
-    succeeded: record.payload.succeeded,
-    failed: record.payload.failed,
+    ...extractOptionalBulkLedgerFields(upcasted),
+    specId: upcasted.specId,
+    label: upcasted.label,
+    total: upcasted.total,
+    completed: upcasted.completed,
+    succeeded: upcasted.succeeded,
+    failed: upcasted.failed,
     status: record.status === 'pending' ? 'pending' : 'uncertain',
     message: record.message ?? 'Batch stopped before EnterpriseOne confirmed every row.',
     updatedAt: record.updatedAtMs,

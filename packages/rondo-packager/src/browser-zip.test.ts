@@ -79,7 +79,9 @@ describe('isomorphic browser zip writer & Classic Page stack baker', () => {
     const headMatch = /<head>([\s\S]*?)<\/head>/i.exec(homeHtml)
     expect(headMatch).not.toBeNull()
     expect(headMatch?.[1]).toContain('<meta name="rondo-baked" content="1" />')
-    expect(headMatch?.[1]).toContain('<script src="./stack.js"></script>')
+    expect(headMatch?.[1]).toMatch(
+      /<script src="\.\/stack\.js" integrity="sha384-[A-Za-z0-9+/=]+"><\/script>/,
+    )
   })
 
   it('stamps explicit baked deployment intent meta tag alongside stack.js in renderBakedHomeHtml', () => {

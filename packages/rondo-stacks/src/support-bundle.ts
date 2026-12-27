@@ -1,11 +1,7 @@
-import {
-  isSensitiveFieldKey,
-  REDACTED_VALUE,
-  redactDiagnosticValue,
-  redactInlineSecrets,
-} from '@tamesystems/jde-wire'
+import { isSensitiveFieldKey, REDACTED_VALUE } from '@tamesystems/jde-wire'
 import type { EnterpriseUser } from '@tamesystems/rondo-host'
 
+import { serializeSafe } from './secret-box.ts'
 import type { StackSpec } from './spec.ts'
 import type { ActivityLogEntry, ExecutionNotice } from './stack-session.ts'
 
@@ -49,7 +45,7 @@ function summarizeActiveFilters(
       if (isSensitiveFieldKey(key)) {
         return `${key}=${JSON.stringify(REDACTED_VALUE)}`
       }
-      const redacted = redactDiagnosticValue(val, { knownSecrets })
+      const redacted = serializeSafe(val, { knownSecrets })
       return `${key}=${JSON.stringify(redacted)}`
     })
     .join(', ')
@@ -60,7 +56,7 @@ export function buildSupportBundle(options: SupportBundleOptions): string {
   const { spec, user, activeCardId, activity, notice, activeFilters, knownSecrets } = options
   const activeCard = spec.cards.find((c) => c.id === activeCardId)
   const ts = options.timestamp ?? new Date().toISOString()
-  const scrub = (text: string) => redactInlineSecrets(text, knownSecrets)
+  const scrub = (text: string) => String(serializeSafe(text, { knownSecrets }))
   const lines: string[] = [
     `# E1 Stack Support Bundle — ${scrub(spec.meta.title)}`,
     '',

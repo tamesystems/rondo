@@ -167,11 +167,41 @@ export interface BakedClassicPageOptions {
 }
 
 /** Renders a CSP-clean `home.html` that boots a single baked Stack via `./stack.js`. */
+function bytesToBase64(bytes: Uint8Array): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i] ?? 0
+    const b = bytes[i + 1] ?? 0
+    const c = bytes[i + 2] ?? 0
+    const triple = (a << 16) | (b << 8) | c
+    out += alphabet[(triple >> 18) & 0x3f]
+    out += alphabet[(triple >> 12) & 0x3f]
+    out += i + 1 < bytes.length ? alphabet[(triple >> 6) & 0x3f] : '='
+    out += i + 2 < bytes.length ? alphabet[triple & 0x3f] : '='
+  }
+  return out
+}
+
+/** Computes a W3C Subresource Integrity `sha384-...` digest using Web Crypto. */
+export async function computeSubresourceIntegrity(bytes: Uint8Array): Promise<string | undefined> {
+  const subtle = globalThis.crypto?.subtle
+  if (typeof subtle?.digest !== 'function') {
+    return undefined
+  }
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+  const hash = await subtle.digest('SHA-384', copy)
+  return `sha384-${bytesToBase64(new Uint8Array(hash))}`
+}
+
 export function renderBakedHomeHtml(options: {
   readonly title: string
   readonly version: string
   readonly entryScriptPath: string
   readonly trustManifest?: boolean | undefined
+  readonly stackIntegrity?: string | undefined
+  readonly entryScriptIntegrity?: string | undefined
 }): string {
   const title = escapeHtml(options.title)
   const version = escapeHtml(options.version)
@@ -180,6 +210,12 @@ export function renderBakedHomeHtml(options: {
       ? options.entryScriptPath
       : `./${options.entryScriptPath}`,
   )
+  const stackIntegrityAttr =
+    options.stackIntegrity !== undefined ? ` integrity="${escapeHtml(options.stackIntegrity)}"` : ''
+  const entryIntegrityAttr =
+    options.entryScriptIntegrity !== undefined
+      ? ` integrity="${escapeHtml(options.entryScriptIntegrity)}"`
+      : ''
   const html = `<!doctype html>
 <html lang="en">
   <head>
@@ -189,8 +225,8 @@ export function renderBakedHomeHtml(options: {
     <meta name="${BAKED_PAGE_META_NAME}" content="1" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <title>JDE ${title}</title>
-    <script src="./stack.js"></script>
-    <script type="module" src="${scriptSrc}"></script>
+    <script src="./stack.js"${stackIntegrityAttr}></script>
+    <script type="module" src="${scriptSrc}"${entryIntegrityAttr}></script>
   </head>
   <body style="margin: 0">
     <p id="stacks-boot" style="margin: 24px; font-family: system-ui, sans-serif">
@@ -203,16 +239,30 @@ export function renderBakedHomeHtml(options: {
   return options.trustManifest === true ? injectTrustManifestScriptTag(html) : html
 }
 
-/** Validates Oracle Classic Page upload rules and zips a baked standalone Stack archive. */
-export async function bakeStackClassicPageZip(
-  options: BakedClassicPageOptions,
-): Promise<{ readonly bytes: Uint8Array; readonly files: readonly string[] }> {
+/** Validates Oracle Classic Page upload rules and zips a baked standalone Stack archive with SRI hashes. */
+export async function bakeStackClassicPageZip(options: BakedClassicPageOptions): Promise<{
+  readonly bytes: Uint8Array
+  readonly files: readonly string[]
+  readonly stackIntegrity?: string | undefined
+  readonly entryScriptIntegrity?: string | undefined
+}> {
   const encoder = new TextEncoder()
   const trustManifest =
     options.trustManifest !== undefined ? parseStackTrustManifest(options.trustManifest) : undefined
   if (trustManifest !== undefined && !trustManifest.ok) {
     throw new Error(trustManifest.error)
   }
+  const stackBytes = encoder.encode(renderBakedStackScript(options.spec))
+  const normalizedEntryPath = options.entryScriptPath.replace(/^\.\//, '')
+  const entryAsset = options.extraAssets.find(
+    (entry) => entry.path.replace(/^\.\//, '') === normalizedEntryPath,
+  )
+  const [stackIntegrity, entryScriptIntegrity] = await Promise.all([
+    computeSubresourceIntegrity(stackBytes),
+    entryAsset !== undefined
+      ? computeSubresourceIntegrity(entryAsset.data)
+      : Promise.resolve(undefined),
+  ])
   const entries: BrowserZipEntry[] = [
     {
       path: 'home.html',
@@ -222,12 +272,14 @@ export async function bakeStackClassicPageZip(
           version: options.version,
           entryScriptPath: options.entryScriptPath,
           trustManifest: trustManifest?.ok === true,
+          stackIntegrity,
+          entryScriptIntegrity,
         }),
       ),
     },
     {
       path: 'stack.js',
-      data: encoder.encode(renderBakedStackScript(options.spec)),
+      data: stackBytes,
     },
     ...options.extraAssets.filter(
       (entry) => trustManifest?.ok !== true || entry.path !== CLASSIC_PAGE_TRUST_FILE,
@@ -247,7 +299,12 @@ export async function bakeStackClassicPageZip(
     throw new Error(`Classic Page package check failed: ${problems.join('; ')}`)
   }
   const bytes = await createBrowserZip(entries)
-  return { bytes, files }
+  return {
+    bytes,
+    files,
+    ...(stackIntegrity !== undefined ? { stackIntegrity } : {}),
+    ...(entryScriptIntegrity !== undefined ? { entryScriptIntegrity } : {}),
+  }
 }
 
 const ROOT_GENERATED_SCRIPTS: ReadonlySet<string> = new Set(['stack.js', CLASSIC_PAGE_TRUST_FILE])

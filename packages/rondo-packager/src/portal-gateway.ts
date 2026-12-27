@@ -134,6 +134,14 @@ export interface PortalGatewayOptions {
   readonly expectedAudience?: string | undefined
   /** Explicit opt-in allowing Portal Gateway writes targeting PY/PD environments (defaults to DV-only when `expectedEnvironment` is set). */
   readonly allowNonDevEnvironments?: boolean | undefined
+  /** Maximum request body size in bytes (default 65,536). Oversized payloads return 413. */
+  readonly maxBodyBytes?: number | undefined
+  /** Maximum allowed token TTL in milliseconds for signed invites/callbacks (default 7 days). */
+  readonly maxTokenTtlMs?: number | undefined
+  /** When true, kiosk invocations must carry a single-use `x-e1-kiosk-nonce` (or `body.nonce`) consumed via `nonceStore`. */
+  readonly requireKioskNonce?: boolean | undefined
+  /** Optional per-orchestration input key allowlist; unexpected keys fail closed with 400. */
+  readonly allowedInputKeys?: Readonly<Record<string, readonly string[]>> | undefined
   readonly now?: (() => number) | undefined
   readonly onAudit?: ((record: PortalAuditRecord) => void) | undefined
 }
@@ -143,7 +151,51 @@ export interface PortalGatewayHandler {
 }
 
 const PORTAL_GATEWAY_MAX_CLOCK_SKEW_MS = 300_000
+const PORTAL_MIN_SECRET_LENGTH = 32
+const PORTAL_DEFAULT_MAX_BODY_BYTES = 65_536
+const PORTAL_DEFAULT_MAX_TOKEN_TTL_MS = 7 * 24 * 3_600_000
+const PORTAL_KIOSK_NONCE_TTL_MS = 10 * 60_000
+const WEAK_SECRET_WORDS: ReadonlySet<string> = new Set([
+  'secret',
+  'password',
+  'changeme',
+  'test',
+  'default',
+  'dev',
+])
 const DEFAULT_NONCE_TABLE_NAME = 'portal_gateway_nonces'
+
+function assertStrongSigningSecret(secret: string): void {
+  const clean = secret.trim()
+  if (clean.length < PORTAL_MIN_SECRET_LENGTH) {
+    throw new Error(
+      `Portal gateway signingSecret must be at least ${PORTAL_MIN_SECRET_LENGTH} characters long.`,
+    )
+  }
+  const uniqueChars = new Set(clean).size
+  if (uniqueChars < 8 || WEAK_SECRET_WORDS.has(clean.toLowerCase())) {
+    throw new Error(
+      'Portal gateway signingSecret has insufficient entropy; provide a high-entropy 256-bit secret.',
+    )
+  }
+}
+
+function checkAllowedInputKeys(
+  rt: PortalRuntime,
+  orchestration: string,
+  inputs: Readonly<Record<string, unknown>>,
+): string | undefined {
+  const allowed = rt.options.allowedInputKeys?.[orchestration]
+  if (allowed === undefined) {
+    return undefined
+  }
+  const allowedSet = new Set(allowed)
+  const extra = Object.keys(inputs).filter((k) => !allowedSet.has(k))
+  if (extra.length > 0) {
+    return `Unexpected input field(s) for "${orchestration}": ${extra.join(', ')}.`
+  }
+  return undefined
+}
 const DEFAULT_PRUNE_BATCH_SIZE = 128
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000
 const SQLITE_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
@@ -299,6 +351,7 @@ export function createSqlitePortalNonceStore(
 }
 
 function signClaims(claims: PortalInviteClaims | ApprovalCallbackClaims, secret: string): string {
+  assertStrongSigningSecret(secret)
   const encoded = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url')
   const sig = createHmac('sha256', secret).update(encoded).digest('base64url')
   return `${encoded}.${sig}`
@@ -614,7 +667,13 @@ function headerValue(
 function jsonRes(status: number, payload: unknown, requestId: string): PortalGatewayResponse {
   return {
     status,
-    headers: { 'content-type': 'application/json', 'x-e1-request-id': requestId },
+    headers: {
+      'content-type': 'application/json',
+      'x-e1-request-id': requestId,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+    },
     body: JSON.stringify(payload),
   }
 }
@@ -655,26 +714,78 @@ interface PortalRuntime {
   ) => void
 }
 
-async function handleKioskRoute(
+async function enforceKioskNonce(options: {
+  readonly rt: PortalRuntime
+  readonly req: PortalGatewayRequest
+  readonly body: Record<string, unknown> | undefined
+  readonly badge: string
+  readonly orchestration: string
+  readonly requestId: string
+}): Promise<PortalGatewayResponse | undefined> {
+  const { rt, req, body, badge, orchestration, requestId } = options
+  const bodyNonce = typeof body?.['nonce'] === 'string' ? body['nonce'].trim() : ''
+  const kioskNonce = headerValue(req.headers, 'x-e1-kiosk-nonce') || bodyNonce
+  if (rt.options.requireKioskNonce === true && kioskNonce === '') {
+    rt.audit(requestId, 'kiosk', badge, orchestration, 400, 'Missing kiosk replay nonce')
+    return jsonRes(400, { error: 'Kiosk request requires a single-use nonce.' }, requestId)
+  }
+  if (kioskNonce === '') {
+    return undefined
+  }
+  const nowMs = rt.now()
+  const consumed = await rt.nonceStore.consume(
+    `kiosk:${kioskNonce}`,
+    nowMs + PORTAL_KIOSK_NONCE_TTL_MS,
+    nowMs,
+  )
+  if (!consumed) {
+    rt.audit(requestId, 'kiosk', badge, orchestration, 409, 'Kiosk nonce replay')
+    return jsonRes(409, { error: 'Kiosk request nonce has already been used.' }, requestId)
+  }
+  return undefined
+}
+
+function authenticateKioskHeaders(
   rt: PortalRuntime,
   req: PortalGatewayRequest,
   requestId: string,
-): Promise<PortalGatewayResponse> {
+):
+  | { readonly ok: true; readonly badge: string }
+  | { readonly ok: false; readonly response: PortalGatewayResponse } {
   const expectedKey = rt.options.kioskStationKey ?? ''
   const providedKey = headerValue(req.headers, 'x-e1-kiosk-key')
   const badge = headerValue(req.headers, 'x-e1-operator-badge')
   if (expectedKey === '' || !constantTimeEquals(providedKey, expectedKey)) {
     rt.audit(requestId, 'kiosk', badge || 'unknown', '', 401, 'Invalid kiosk key')
-    return jsonRes(401, { error: 'Unauthorized kiosk station.' }, requestId)
+    return {
+      ok: false,
+      response: jsonRes(401, { error: 'Unauthorized kiosk station.' }, requestId),
+    }
   }
   if (badge === '') {
     rt.audit(requestId, 'kiosk', 'missing-badge', '', 400, 'Missing operator badge')
-    return jsonRes(
-      400,
-      { error: 'Operator badge header (x-e1-operator-badge) is required.' },
-      requestId,
-    )
+    return {
+      ok: false,
+      response: jsonRes(
+        400,
+        { error: 'Operator badge header (x-e1-operator-badge) is required.' },
+        requestId,
+      ),
+    }
   }
+  return { ok: true, badge }
+}
+
+async function handleKioskRoute(
+  rt: PortalRuntime,
+  req: PortalGatewayRequest,
+  requestId: string,
+): Promise<PortalGatewayResponse> {
+  const auth = authenticateKioskHeaders(rt, req, requestId)
+  if (!auth.ok) {
+    return auth.response
+  }
+  const { badge } = auth
   const body = parseJsonBody(req.body)
   const orchestration =
     typeof body?.['orchestration'] === 'string' ? body['orchestration'].trim() : ''
@@ -687,6 +798,15 @@ async function handleKioskRoute(
     )
   }
   const inputs = isPlainMap(body?.['inputs']) ? body['inputs'] : {}
+  const inputKeyError = checkAllowedInputKeys(rt, orchestration, inputs)
+  if (inputKeyError !== undefined) {
+    rt.audit(requestId, 'kiosk', badge, orchestration, 400, inputKeyError)
+    return jsonRes(400, { error: inputKeyError }, requestId)
+  }
+  const nonceError = await enforceKioskNonce({ rt, req, body, badge, orchestration, requestId })
+  if (nonceError !== undefined) {
+    return nonceError
+  }
   const result = await rt.options.adapter.dispatchOrchestration(
     orchestration,
     { ...inputs, jde__operatorBadge: badge },
@@ -729,6 +849,30 @@ async function handleInviteSubmitRoute(
     )
   }
   const inputs = isPlainMap(body?.['inputs']) ? body['inputs'] : {}
+  const inputKeyError = checkAllowedInputKeys(rt, claims.allowedOrchestration, inputs)
+  if (inputKeyError !== undefined) {
+    rt.audit(
+      requestId,
+      'invite',
+      claims.recipientRef,
+      claims.allowedOrchestration,
+      400,
+      inputKeyError,
+    )
+    return jsonRes(400, { error: inputKeyError }, requestId)
+  }
+  const maxTtl = rt.options.maxTokenTtlMs ?? PORTAL_DEFAULT_MAX_TOKEN_TTL_MS
+  if (claims.exp - claims.iat > maxTtl) {
+    rt.audit(
+      requestId,
+      'invite',
+      claims.recipientRef,
+      claims.allowedOrchestration,
+      401,
+      'Token TTL exceeds gateway cap',
+    )
+    return jsonRes(401, { error: 'Invite token TTL exceeds maximum allowed duration.' }, requestId)
+  }
   const caveatError = verifyPortalCaveats(rt, claims, inputs)
   if (caveatError !== undefined) {
     rt.audit(
@@ -847,7 +991,9 @@ function resolvePortalNonceStore(options: PortalGatewayOptions): PortalNonceStor
 
 /** Creates a pure, mountable Rondo Portal Gateway handler for optional Kiosk, Invite, and Approval callbacks. */
 export function createPortalGatewayHandler(options: PortalGatewayOptions): PortalGatewayHandler {
+  assertStrongSigningSecret(options.signingSecret)
   const mount = (options.mountPath ?? '/api/portal').replace(/\/+$/, '')
+  const maxBodyBytes = options.maxBodyBytes ?? PORTAL_DEFAULT_MAX_BODY_BYTES
   const now = options.now ?? (() => Date.now())
   const nonceStore = resolvePortalNonceStore(options)
   const clockSkewMs = resolveClockSkewMs(options.clockSkewMs)
@@ -878,6 +1024,9 @@ export function createPortalGatewayHandler(options: PortalGatewayOptions): Porta
       const path = (req.url.split('?')[0] ?? '').replace(/\/+$/, '')
       if (req.method.toUpperCase() !== 'POST') {
         return jsonRes(405, { error: 'Method not allowed.' }, requestId)
+      }
+      if (req.body !== undefined && Buffer.byteLength(req.body, 'utf8') > maxBodyBytes) {
+        return jsonRes(413, { error: 'Request payload exceeds maximum allowed size.' }, requestId)
       }
       if (path === `${mount}/kiosk/invoke`) {
         return handleKioskRoute(rt, req, requestId)

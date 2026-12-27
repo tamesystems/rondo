@@ -516,6 +516,24 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/gc11-durable-tuf-ifc.test.ts",
+            "name": "GC-11.1: serializes concurrent cross-scope admissions in the same Stack scope with zero TOCTOU double-dispatch",
+            "entrypoint": "dispatchPreparedMutation",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc11-durable-tuf-ifc.test.ts",
+            "name": "GC-11.1: upcasts legacy v1 unresolved checkpoints & bulk ledgers cleanly while quarantining unsupported future writer protocols",
+            "entrypoint": "journalRecordToMutationCheckpoint",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc11-durable-tuf-ifc.test.ts",
+            "name": "GC-11.1: unifies post-reload Studio and Catalog unresolved claim listing and token-bound reconciliation",
+            "entrypoint": "reconcileUnifiedDurableClaim",
+            "forbidDevMock": true
+          },
+          {
             "file": "packages/rondo-stacks/src/pr3-4-indexeddb-blob-store.test.ts",
             "name": "AT2: recovers the exact blob after tab close and reopen"
           },
@@ -3011,6 +3029,18 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/gc11-durable-tuf-ifc.test.ts",
+            "name": "GC-11.2: distinguishes active, retired (rollback-valid, publish-denied), and compromised (pre-revocation timestamp only) keys + dual-signed rotation",
+            "entrypoint": "verifySignedStackEnvelope",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-packager/src/gc11-sri-portal-hardening.test.ts",
+            "name": "GC-11.2: stamps W3C SHA-384 Subresource Integrity hashes onto baked Mode B Classic Page scripts",
+            "entrypoint": "bakeStackClassicPageZip",
+            "forbidDevMock": true
+          },
+          {
             "file": "packages/rondo-contracts/src/matrix.test.ts",
             "name": "derives the environment axis from DEFAULT_ENVIRONMENT_PROFILES plus production unknown/missing entries"
           },
@@ -3158,6 +3188,12 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/gc11-durable-tuf-ifc.test.ts",
+            "name": "GC-11.2: fails closed when F55STACKS publish returns server-side CAS_CONFLICT",
+            "entrypoint": "publishJdeStackSpec",
+            "forbidDevMock": true
+          },
+          {
             "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
             "name": "requires an explicit release version instead of silently reusing 1.0.0"
           },
@@ -3222,6 +3258,36 @@
       "title": "Secrets stay where they belong",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-stacks/src/gc11-durable-tuf-ifc.test.ts",
+            "name": "GC-11.3: keeps SecretBox opaque to JSON/string coercion and unboxes only at allowlisted AuthSinks",
+            "entrypoint": "createSecretBox",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc11-durable-tuf-ifc.test.ts",
+            "name": "GC-11.3: satisfies formal Non-Interference across serializeSafe and buildSupportBundle (headers, URLs, SecretBox, knownSecrets)",
+            "entrypoint": "checkNonInterference",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-packager/src/gc11-sri-portal-hardening.test.ts",
+            "name": "GC-11.3: rejects weak signing secrets, oversized bodies, unexpected input keys, excessive TTL, and kiosk nonce replays with security headers",
+            "entrypoint": "createPortalGatewayHandler",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/jde-ais/src/gc11-auth-hardening.test.ts",
+            "name": "GC-11.3: sends AIS token in jde-AIS-Auth header on GET requests and never leaks token in the URL query string",
+            "entrypoint": "createAisRestClient",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/jde-ais/src/gc11-auth-hardening.test.ts",
+            "name": "GC-11.3: verifies OIDC JWS signature BEFORE evaluating untrusted claims",
+            "entrypoint": "verifyOidcIdToken",
+            "forbidDevMock": true
+          },
           {
             "file": "scripts/orch-cli.test.ts",
             "name": "redacts the password from a sign-in failure"

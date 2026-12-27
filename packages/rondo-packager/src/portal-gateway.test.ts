@@ -30,7 +30,7 @@ function createMapNonceStore(): PortalNonceStore & { readonly entries: Map<strin
   }
 }
 
-const TEST_SECRET = 'SUPER_SECRET_HMAC_KEY_NEVER_LOG'
+const TEST_SECRET = 'SUPER_SECRET_HMAC_KEY_NEVER_LOG_1'
 
 function tamperSignature(token: string): string {
   const [encoded, signature] = token.split('.')
@@ -164,7 +164,7 @@ describe('Mountable Rondo Portal Gateway (Kiosk, External Invite & Teams Approva
         ttlMs: 60_000,
         nowMs: clockMs,
       },
-      'SUPER_SECRET_HMAC_KEY_NEVER_LOG',
+      TEST_SECRET,
     )
 
     // Forged / tampered HMAC signature returns 401
@@ -208,7 +208,7 @@ describe('Mountable Rondo Portal Gateway (Kiosk, External Invite & Teams Approva
         ttlMs: 1_000,
         nowMs: clockMs,
       },
-      'SUPER_SECRET_HMAC_KEY_NEVER_LOG',
+      TEST_SECRET,
     )
     clockMs += 5_000
     expect(
@@ -232,7 +232,7 @@ describe('Mountable Rondo Portal Gateway (Kiosk, External Invite & Teams Approva
         inputs: { VoucherNumber: '550112' },
         nowMs: clockMs,
       },
-      'SUPER_SECRET_HMAC_KEY_NEVER_LOG',
+      TEST_SECRET,
     )
     const rejectTok = signApprovalCallbackToken(
       {
@@ -243,7 +243,7 @@ describe('Mountable Rondo Portal Gateway (Kiosk, External Invite & Teams Approva
         inputs: { VoucherNumber: '550112' },
         nowMs: clockMs,
       },
-      'SUPER_SECRET_HMAC_KEY_NEVER_LOG',
+      TEST_SECRET,
     )
     const card = buildTeamsApprovalCard({
       title: 'AP Voucher Exception #550112',
