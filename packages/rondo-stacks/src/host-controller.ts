@@ -432,11 +432,14 @@ function applyReauthOperatingContext(
 
 function normalizeHostRoleKey(e1: EnterpriseOne): string {
   const primary = (e1.user.role ?? '').trim().toUpperCase()
-  const extra = [...(e1.user.roles ?? [])]
-    .map((r) => r.trim().toUpperCase())
-    .filter((r) => r !== '')
-    .sort()
-    .join(',')
+  const extra =
+    e1.user.roles === undefined
+      ? '__unset__'
+      : [...e1.user.roles]
+          .map((r) => r.trim().toUpperCase())
+          .filter((r) => r !== '')
+          .sort()
+          .join(',')
   return `${primary}\0${extra}`
 }
 

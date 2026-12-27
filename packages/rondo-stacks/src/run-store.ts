@@ -342,6 +342,14 @@ export const recordOutputRepairAsync = (o: RecordOutputRepairOptions) =>
     await RP.persistOutputRepairOnceAsync(o.scope, o.runId, repair, st)
   })
 export async function finalizeCompletedRunAsync(s: S, id: string, env: Env) {
+  return finalizeCompletedRunForSpecAsync(s, id, env)
+}
+export async function finalizeCompletedRunForSpecAsync(
+  s: S,
+  id: string,
+  env: Env,
+  spec?: Spec.StackSpec,
+) {
   const [st, cur] = [storeOf(env), await projectLiveRunAsync(s, id, env)]
   if (cur === undefined) {
     return notFoundDone(s, id, 'completed', env, st)
@@ -352,11 +360,7 @@ export async function finalizeCompletedRunAsync(s: S, id: string, env: Env) {
   }
   const headRes = await RP.readRunHeadAsync(s, id, st)
   const head = headRes !== null && headRes !== 'corrupt' ? headRes.head : undefined
-  if (
-    cur.plan.steps.length === 0 ||
-    head?.stepsDigest === undefined ||
-    computeCanonicalDigest(cur.plan.steps) !== head.stepsDigest
-  ) {
+  if (isTruncatedOrMismatchedCompletedRun(cur.run, cur.plan, head, spec)) {
     const msg = `Refusing to finalize "${id}": persisted plan steps could not be verified against the run head digest.`
     throw conflict(msg, RP.runPlanScopeKey(s, id))
   }

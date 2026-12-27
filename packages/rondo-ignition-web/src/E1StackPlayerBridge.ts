@@ -399,6 +399,7 @@ export class E1StackPlayerBridge extends React.Component<
   #previousHeartbeat: HeartbeatSample | undefined
   #latestServerSnapshot: ParsedServerSnapshot | undefined
   #stationFenceGeneration: number | undefined
+  #lastStationKey: string | undefined
   #acquireStationFence: (() => Promise<number | undefined>) | undefined
   #clearStationFence: (() => void) | undefined
   #pendingTagWrites = new Map<string, PendingTagWrite>()
@@ -689,6 +690,11 @@ export class E1StackPlayerBridge extends React.Component<
     if (root === null) {
       return
     }
+    const nextStationKey = this.#currentStationKey()
+    if (this.#lastStationKey !== undefined && this.#lastStationKey !== nextStationKey) {
+      this.#stationFenceGeneration = undefined
+    }
+    this.#lastStationKey = nextStationKey
     this.#syncDelegateHandler()
     const emitEvent: IgnitionEventEmitter | undefined = this.props.componentEvents
       ? (eventName, payload) => {

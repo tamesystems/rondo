@@ -428,6 +428,7 @@ function assertIgnitionMutationGuards(
 
 async function ensureGatewayStationFence(
   base: IgnitionGatewayEnterpriseOne,
+  conn: HostConnections,
   onStationFenceAcquired?: (generation: number) => void,
 ): Promise<number | undefined> {
   const existing = base.getStationFenceGeneration?.()
@@ -438,6 +439,9 @@ async function ensureGatewayStationFence(
     return undefined
   }
   const acquired = await base.acquireStationFence()
+  if (conn.e1 !== base) {
+    return undefined
+  }
   onStationFenceAcquired?.(acquired.generation)
   return acquired.generation
 }
@@ -471,7 +475,7 @@ function wrapIgnitionFencedEnterpriseOne(
         : !isReadOnlyIgnitionServiceCall(call.target, call.payload)
     if (isMutation) {
       assertIgnitionMutationGuards(conn, getSnapshotGuardInput)
-      await ensureGatewayStationFence(base, onStationFenceAcquired)
+      await ensureGatewayStationFence(base, conn, onStationFenceAcquired)
     }
     return next()
   })
@@ -493,7 +497,7 @@ function wrapIgnitionFencedEnterpriseOne(
               options?.fence === undefined
             if (!isReadOnlyDownload) {
               assertIgnitionMutationGuards(conn, getSnapshotGuardInput)
-              await ensureGatewayStationFence(base, onStationFenceAcquired)
+              await ensureGatewayStationFence(base, conn, onStationFenceAcquired)
             }
             return baseInvokeWithFiles(orchestration, payload, files, options)
           },
@@ -654,10 +658,13 @@ function syncHostUserIfChanged(conn: HostConnections, nextUser: EnterpriseUser |
 
 function maybeEagerAcquireStationFence(
   activeBase: IgnitionGatewayEnterpriseOne,
+  conn: HostConnections,
   props: E1StackPlayerProps,
 ): void {
   if (activeBase.acquireStationFence !== undefined && !isPerspectiveTokenPending(props)) {
-    void ensureGatewayStationFence(activeBase, props.onStationFenceAcquired).catch(() => undefined)
+    void ensureGatewayStationFence(activeBase, conn, props.onStationFenceAcquired).catch(
+      () => undefined,
+    )
   }
 }
 
@@ -702,12 +709,12 @@ function ensureHostConnections(
     )
     const activeBase = conn.e1
     props.registerAcquireStationFence?.(() =>
-      ensureGatewayStationFence(activeBase, props.onStationFenceAcquired),
+      ensureGatewayStationFence(activeBase, conn, props.onStationFenceAcquired),
     )
     props.registerClearStationFence?.(() => {
       activeBase.setStationFenceGeneration?.(undefined)
     })
-    maybeEagerAcquireStationFence(activeBase, props)
+    maybeEagerAcquireStationFence(activeBase, conn, props)
   }
   return { e1: conn.fencedE1, runtimeEnv }
 }
@@ -831,7 +838,7 @@ function renderCatalogSelectorBar(options: {
 
 function submitInlineReauth(
   conn: HostConnections,
-  props: E1StackPlayerProps,
+  getLatestProps: () => E1StackPlayerProps,
   reauth: ReauthState,
   render: () => void,
 ): void {
@@ -854,7 +861,8 @@ function submitInlineReauth(
       reauth.password = ''
       reauth.busy = false
       conn.reauthOverrideActive = true
-      const effectiveRoles = effectiveHostRoles(conn, props.roles)
+      const latestProps = getLatestProps()
+      const effectiveRoles = effectiveHostRoles(conn, latestProps.roles)
       conn.lastAppliedHostRolesKey = propRolesFingerprint(effectiveRoles)
       conn.lastAppliedHostUserKey =
         conn.e1 !== undefined ? propUserFingerprint(conn.e1.user) : undefined
@@ -871,7 +879,7 @@ function submitInlineReauth(
       if (baseForController !== undefined) {
         conn.hostController?.completeReauth(
           wrapEffectiveHostEnterpriseOne(baseForController, effectiveRoles),
-          props.operatingContext,
+          latestProps.operatingContext,
         )
       }
       render()
@@ -1136,6 +1144,7 @@ interface HostContentOptions {
   readonly onSelectCatalog: (nextId: string) => void
   readonly onRefreshCatalog: () => void
   readonly onCardId: (stackId: string, cardId: string) => void
+  readonly getLatestProps: () => E1StackPlayerProps
   readonly render: () => void
 }
 
@@ -1158,6 +1167,7 @@ function renderIgnitionHostContent(options: HostContentOptions): RemixNode {
     onSelectCatalog,
     onRefreshCatalog,
     onCardId,
+    getLatestProps,
     render,
   } = options
   return (
@@ -1184,7 +1194,7 @@ function renderIgnitionHostContent(options: HostContentOptions): RemixNode {
         onCardId,
       })}
       {renderInlineReauthModal(reauth, render, () =>
-        submitInlineReauth(conn, props, reauth, render),
+        submitInlineReauth(conn, getLatestProps, reauth, render),
       )}
     </>
   )
@@ -1400,6 +1410,7 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
                 handle.props.emitEvent?.('onCardChanged', { stackId, cardId })
               }
             },
+            getLatestProps: () => handle.props.playerProps,
             render,
           })}
       </div>

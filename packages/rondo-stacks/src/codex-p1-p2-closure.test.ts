@@ -1955,7 +1955,137 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     ).rejects.toThrow(/steps could not be verified/i)
   })
 
-  it('Round 11 P0-1/P2-1: reviewed printLabel transaction discloses full ZPL and verifies commitment', async () => {
+  it('Round 12 P1-2 & P1-3: complete legacy plan without stepsDigest finalizes cleanly on StackSession resume, and hostController distinguishes roles undefined vs []', async () => {
+    const { persistNewRunPlanAsync } = await import('./run-store.ts')
+    const { buildPersistedRunPlan, runHeadScopeKey } = await import('./run-plan.ts')
+    const { buildTransactionExecutionEnvelope } = await import('./execution-envelope.ts')
+    const { getJournalIndexRecord, putJournalIndexRecord } =
+      await import('./mutation-checkpoint-journal.ts')
+    const store = createMemoryJournalStore({ durability: 'strict' })
+    const env = {
+      ...createMemoryStackRuntimeEnv('ais:https://dv.example.com', { effectMode: 'live' }),
+      journalStore: store,
+      now: () => 1_760_000_000_000,
+    }
+    const legacyInvoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
+    const legacySpec: StackSpec = {
+      version: 1,
+      meta: { id: 'r12-complete-legacy', title: 'R12 Complete Legacy' },
+      initialCard: 'main',
+      initialState: { orderNo: '5002' },
+      orchestrations: {
+        postOrder: {
+          mode: 'mutation',
+          name: 'ORCH_POST_ORDER',
+          label: 'Post Order',
+          inputFormat: 'inputs',
+          confirmMessage: 'Post order?',
+        },
+      },
+      transactions: {
+        postTx: {
+          label: 'Post Order TX',
+          confirmMessage: 'Confirm post?',
+          steps: [
+            {
+              id: 'step1',
+              label: 'Post Order',
+              kind: 'orchestration',
+              binding: 'postOrder',
+              inputs: { OrderNo: { $state: 'orderNo' } },
+            },
+          ],
+        },
+      },
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const legacyE1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920', role: 'BUYER' },
+      targetIdentity: 'ais:https://dv.example.com',
+      client: { invoke: legacyInvoke },
+    }
+    const legacyTx = legacySpec.transactions!['postTx']!
+    const legacyEnvl = buildSessionExecutionEnvelope({
+      spec: legacySpec,
+      enterpriseOne: legacyE1,
+      targetIdentity: 'ais:https://dv.example.com',
+    })
+    const legacyTxEnv = buildTransactionExecutionEnvelope({
+      envelope: legacyEnvl,
+      spec: legacySpec,
+      transactionId: 'postTx',
+      transaction: legacyTx,
+    })
+    const jStore = createStackMutationJournalStore(env)
+    const completeLegacyPlan = buildPersistedRunPlan({
+      runId: 'tx-complete-legacy',
+      transactionId: 'postTx',
+      initialStatus: 'running',
+      executionEnvelope: legacyTxEnv,
+      spec: legacySpec,
+      transaction: legacyTx,
+      evalContext: { state: { orderNo: '5002' }, user: legacyE1.user, roles: ['BUYER'] },
+      now: env.now(),
+    })
+    await persistNewRunPlanAsync(completeLegacyPlan, env)
+    const completeHeadKey = runHeadScopeKey(legacySpec.meta.id, 'tx-complete-legacy')
+    const completeSavedHead = await getJournalIndexRecord(jStore, completeHeadKey)
+    expect(completeSavedHead?.status).toBe('ok')
+    if (completeSavedHead?.status === 'ok') {
+      const { stepsDigest: _drop2, ...oldHead } = completeSavedHead.value as Record<string, unknown>
+      await putJournalIndexRecord({
+        store: jStore,
+        scopeKey: completeHeadKey,
+        payload: oldHead,
+        ifMatch: completeSavedHead.revision,
+      })
+    }
+    const legacySession = new StackSession(() => undefined, env)
+    legacySession.sync(legacySpec, legacyE1)
+    legacySession.startCurrentCard()
+    await vi.waitFor(() =>
+      expect(
+        legacySession.snapshot.journalRuns.find((r) => r.runId === 'tx-complete-legacy'),
+      ).toBeDefined(),
+    )
+    await legacySession.resumeJournalRun('tx-complete-legacy')
+    expect(legacySession.snapshot.pendingConfirm).toBeDefined()
+    legacySession.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() =>
+      expect(
+        legacySession.snapshot.journalRuns.find((r) => r.runId === 'tx-complete-legacy'),
+      ).toBeUndefined(),
+    )
+    expect(legacyInvoke).toHaveBeenCalledTimes(1)
+    expect(legacySession.snapshot.notice?.headline).not.toMatch(/could not resume/i)
+    legacySession.dispose()
+
+    // Round 12 P1-3: StackHostController distinguishes user.roles undefined -> [] (clears entitlements & bumps epoch)
+    const roleCtrl = createStackHostController({
+      mode: 'baked',
+      enterpriseOne: {
+        user: { userId: 'OP1', environment: 'JDV920', role: 'BUYER' },
+        client: { invoke: vi.fn(async () => ({})) },
+      },
+      operatingContext: { entitlements: ['PO_APPROVAL'] },
+    })
+    const epochBefore = roleCtrl.getSnapshot().scopeEpoch
+    expect(roleCtrl.getSnapshot().entitlementSnapshot?.entitlements).toEqual(['PO_APPROVAL'])
+    roleCtrl.completeReauth({
+      user: { userId: 'OP1', environment: 'JDV920', role: 'BUYER', roles: [] },
+      client: { invoke: vi.fn(async () => ({})) },
+    })
+    expect(roleCtrl.getSnapshot().scopeEpoch).toBeGreaterThan(epochBefore)
+    expect(roleCtrl.getSnapshot().entitlementSnapshot).toBeUndefined()
+    roleCtrl.dispose()
+  })
+
+  it('Round 11 & 12 P0-1/P2-1: reviewed printLabel discloses unredacted ZPL, verifies commitment, and refuses unreviewed dispatch', async () => {
+    const { buildPersistedRunPlan } = await import('./run-plan.ts')
+    const { persistNewRunPlanAsync } = await import('./run-store.ts')
+    const { buildTransactionExecutionEnvelope } = await import('./execution-envelope.ts')
+    const { executeJournalRun, attachHookEffectCommitmentVerifier } =
+      await import('./transaction-runner.ts')
     const legacyE1: EnterpriseOne = {
       user: { userId: 'OP1', environment: 'JDV920', role: 'BUYER' },
       targetIdentity: 'ais:https://dv.example.com',
@@ -1976,7 +2106,7 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
       version: 1,
       meta: { id: 'r11-reviewed-print', title: 'R11 Reviewed Print' },
       initialCard: 'main',
-      initialState: { lotNo: 'LOT-998877' },
+      initialState: { lotNo: 'token=LOT-998877' },
       orchestrations: {},
       transactions: {
         printTx: {
@@ -2003,7 +2133,7 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     const confirmFactsText = (printSession.snapshot.pendingConfirm?.facts ?? [])
       .map((f) => `${f.key}: ${f.value}`)
       .join('\n')
-    expect(confirmFactsText).toContain('LOT-998877')
+    expect(confirmFactsText).toContain('token=LOT-998877')
     expect(confirmFactsText).toContain('^PQ2')
     printSession.snapshot.pendingConfirm?.onConfirm()
     await vi.waitFor(() => {
@@ -2011,6 +2141,64 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     })
     expect(confirmFactsText).toContain(printedZpls[0]!)
     printSession.dispose()
+
+    // P2-1 negative check: if the dispatch commitment verifier rejects (e.g. unreviewed/drifted ZPL),
+    // executeJournalRun MUST NOT invoke labelPrinter.printZpl!
+    const printTx = printSpec.transactions!['printTx']!
+    const pEnvl = buildSessionExecutionEnvelope({
+      spec: printSpec,
+      enterpriseOne: legacyE1,
+      targetIdentity: 'ais:https://dv.example.com',
+    })
+    const pTxEnv = buildTransactionExecutionEnvelope({
+      envelope: pEnvl,
+      spec: printSpec,
+      transactionId: 'printTx',
+      transaction: printTx,
+    })
+    const unreviewedPlan = buildPersistedRunPlan({
+      runId: 'tx-unreviewed-print',
+      transactionId: 'printTx',
+      initialStatus: 'running',
+      executionEnvelope: pTxEnv,
+      spec: printSpec,
+      transaction: printTx,
+      evalContext: { state: { lotNo: 'token=LOT-998877' }, user: legacyE1.user, roles: ['BUYER'] },
+      now: printEnv.now(),
+    })
+    await persistNewRunPlanAsync(unreviewedPlan, printEnv)
+    const { projectLiveRunAsync } = await import('./run-store.ts')
+    const { resolveBlobStore } = await import('./blob-store.ts')
+    const projected = await projectLiveRunAsync(printSpec.meta.id, 'tx-unreviewed-print', printEnv)
+    const hooks = {
+      spec: printSpec,
+      transaction: printTx,
+      plan: unreviewedPlan,
+      e1: legacyE1,
+      env: printEnv,
+      blobStore: resolveBlobStore(printEnv),
+      getEvalContext: () => ({
+        state: { lotNo: 'token=LOT-998877' },
+        user: legacyE1.user,
+        roles: ['BUYER'],
+      }),
+      invokeQueryStep: vi.fn(async () => {
+        throw new Error('unused')
+      }),
+      invokeMutationStep: vi.fn(async () => {
+        throw new Error('unused')
+      }),
+      onApplyTargetState: () => undefined,
+      onRunUpdated: () => undefined,
+    }
+    attachHookEffectCommitmentVerifier(hooks, () => ({
+      ok: false,
+      reason: 'Print commitment missing or drifted.',
+    }))
+    const haltedPrint = await executeJournalRun(projected!.run, hooks)
+    expect(haltedPrint.status).toBe('paused_failed')
+    expect(haltedPrint.steps[0]?.message).toMatch(/print commitment missing or drifted/i)
+    expect(printedZpls).toHaveLength(1)
   })
 
   it('Round 11 P0-1 & P1-1 follow-on: media bytes integrity + attachmentIndex, full dialog disclosure (repeatingRows/6+ forEach/7+ steps), and review pause skips onFailure', async () => {
@@ -2103,12 +2291,18 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
       lineNo: `L${i + 1}`,
       qty: (i + 1) * 10,
     }))
+    const sixChildren = Array.from({ length: 6 }, (_, i) => ({
+      lineNo: `L${i + 1}`,
+      childSku: `CHILD-SKU-${i + 1}`,
+      childQty: i + 100,
+    }))
     const fullSpec: StackSpec = {
       version: 1,
       meta: { id: 'r11-full-disclosure', title: 'R11 Full Disclosure' },
       initialCard: 'main',
       initialState: {
         lines: sixLines,
+        childLines: sixChildren,
         repRows: [{ sku: 'SKU-REP-99', qty: 7 }],
         failedFlag: false,
       },
@@ -2147,8 +2341,13 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
               kind: 'forEach',
               rowsPath: 'lines',
               itemKeyFields: ['lineNo'],
-              binding: 'mStep',
+              binding: 'repStep',
               inputs: { lineNo: { $item: 'lineNo' }, qty: { $item: 'qty' } },
+              childRowsPath: 'childLines',
+              repeatingInputs: {
+                ChildSku: { $item: 'childSku' },
+                ChildQty: { $item: 'childQty' },
+              },
             },
             { id: 's3', label: 'S3', kind: 'orchestration', binding: 'mStep', inputs: { k: '3' } },
             { id: 's4', label: 'S4', kind: 'orchestration', binding: 'mStep', inputs: { k: '4' } },
@@ -2213,7 +2412,9 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
       .map((f) => `${f.key}: ${f.value}`)
       .join('\n')
     expect(factsText).toContain('SKU-REP-99')
-    expect(factsText).toContain('L6(lineNo=L6, qty=60)')
+    expect(factsText).toContain('L6(lineNo=L6, qty=60')
+    expect(factsText).toContain('CHILD-SKU-6')
+    expect(factsText).toContain('105')
     expect(factsText).toContain('SEVENTH-STEP-VISIBLE')
     bigSession.dismissConfirm()
 

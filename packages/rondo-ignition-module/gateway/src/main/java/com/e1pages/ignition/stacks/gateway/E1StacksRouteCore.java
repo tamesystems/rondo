@@ -1453,7 +1453,7 @@ public final class E1StacksRouteCore {
     if (contentType == null || contentType.isBlank()) {
       return "";
     }
-    String[] segments = contentType.split(";");
+    String[] segments = contentType.split(";", -1);
     if (segments.length == 0) {
       return "";
     }
@@ -1465,7 +1465,7 @@ public final class E1StacksRouteCore {
     for (int i = 1; i < segments.length; i++) {
       String trimmed = segments[i].trim();
       if (trimmed.isEmpty()) {
-        continue;
+        return "";
       }
       int eq = trimmed.indexOf('=');
       if (eq <= 0) {
@@ -1473,7 +1473,7 @@ public final class E1StacksRouteCore {
       }
       String paramName = trimmed.substring(0, eq).trim();
       if (!"boundary".equalsIgnoreCase(paramName)) {
-        continue;
+        return "";
       }
       if (!found.isEmpty()) {
         return "";
@@ -1532,7 +1532,7 @@ public final class E1StacksRouteCore {
     for (int i = 1; i < tokens.size(); i++) {
       String param = tokens.get(i);
       if (param.isEmpty()) {
-        continue;
+        return false;
       }
       int eq = param.indexOf('=');
       if (eq <= 0) {
@@ -1556,9 +1556,12 @@ public final class E1StacksRouteCore {
 
   private static boolean isAllowedRequestPartContentType(String headerValue) {
     if (headerValue == null || headerValue.isBlank()) {
-      return true;
+      return false;
     }
-    String[] segments = headerValue.split(";");
+    String[] segments = headerValue.split(";", -1);
+    if (segments.length == 0) {
+      return false;
+    }
     String media = segments[0].trim().toLowerCase(java.util.Locale.ROOT);
     if (!"application/json".equals(media) && !"text/plain".equals(media)) {
       return false;

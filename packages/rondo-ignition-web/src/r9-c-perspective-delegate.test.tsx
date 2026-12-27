@@ -322,10 +322,14 @@ describe('R9-C Perspective client ComponentStoreDelegate tag write results', () 
     }
   })
 
-  it('Round 11 P1-6: switching stationKey during in-flight fence acquisition rejects the stale write and preserves replacement station generation', async () => {
+  it('Round 11 & 12 P1-6: switching stationKey during in-flight fence acquisition rejects the stale write and never publishes old generation to replacement station', async () => {
     let releaseStationAFence: (() => void) | undefined
+    const acquiredGenerations: number[] = []
     const mounted = mountBridge({
       stationKey: 'line-01',
+      onStationFenceAcquired: (gen) => {
+        acquiredGenerations.push(gen)
+      },
       fetch: async (input) => {
         const url = input instanceof Request ? input.url : String(input)
         if (url.includes('/stations/line-01/fence')) {
@@ -364,15 +368,17 @@ describe('R9-C Perspective client ComponentStoreDelegate tag write results', () 
       // Switch station to line-02 while line-01 fence acquisition is still in flight
       ;(mounted.bridge.props.props as { stationKey: string }).stationKey = 'line-02'
       mounted.bridge.componentDidUpdate()
+      await vi.waitFor(() => expect(acquiredGenerations).toContain(2))
 
-      // Resolve line-01 fence acquisition late — MUST reject and MUST NOT overwrite line-02's generation
+      // Resolve line-01 fence acquisition late — MUST reject and MUST NOT publish 99 to onStationFenceAcquired
       releaseStationAFence?.()
       await expect(staleWrite).resolves.toMatchObject({
         status: 'rejected',
         message: expect.stringMatching(/station or perspective session changed/i),
       })
+      expect(acquiredGenerations).not.toContain(99)
 
-      // Write on line-02 acquires generation 2 (not stale 99 from line-01)
+      // Write on line-02 uses generation 2 (never overwritten by stale 99 from line-01)
       const freshWrite = mounted.bridge.writeTag('completeAck', true)
       await vi.waitFor(() => expect(mounted.sent.length).toBe(1))
       expect(mounted.sent[0]?.eventObject['stationFenceGeneration']).toBe(2)

@@ -1156,6 +1156,11 @@ export async function executeJournalRun(
       return run
     }
   }
-  const done = await RS.finalizeCompletedRunAsync(journalRunEffectScope(run), run.runId, hooks.env)
+  const done = await RS.finalizeCompletedRunForSpecAsync(
+    journalRunEffectScope(run),
+    run.runId,
+    hooks.env,
+    hooks.spec,
+  )
   return (hooks.onRunUpdated(done.run, done.activeRuns), done.run)
 }

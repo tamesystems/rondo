@@ -2370,6 +2370,10 @@ function formatPlannedStepInputsForConfirmation(inputs: Readonly<Record<string, 
   }
   return entries
     .map(([key, value]) => {
+      if (key === 'zpl' && typeof value === 'string') {
+        // Print confirmation must show the exact unredacted ZPL text sent to the printer.
+        return `${key}=${value}`
+      }
       if (isSensitiveFieldKey(key)) {
         return `${key}=${REDACTED_VALUE}`
       }
@@ -2383,6 +2387,7 @@ function summarizeForEachStepInputs(
   stagedForEachUnits?: readonly {
     readonly unitKey: string
     readonly resolvedInputs: Readonly<Record<string, unknown>>
+    readonly mappedPayload?: unknown
   }[],
 ): Readonly<Record<string, unknown>> {
   if (stagedForEachUnits === undefined || stagedForEachUnits.length === 0) {
@@ -2391,7 +2396,14 @@ function summarizeForEachStepInputs(
   return {
     units: stagedForEachUnits.length,
     unitPayloads: stagedForEachUnits
-      .map((u) => `${u.unitKey}(${formatPlannedStepInputsForConfirmation(u.resolvedInputs)})`)
+      .map((u) => {
+        const inputsPart = formatPlannedStepInputsForConfirmation(u.resolvedInputs)
+        if (u.mappedPayload !== undefined) {
+          const payloadPart = redactInlineSecrets(JSON.stringify(u.mappedPayload))
+          return `${u.unitKey}(${inputsPart ? `${inputsPart}, ` : ''}payload=${payloadPart})`
+        }
+        return `${u.unitKey}(${inputsPart})`
+      })
       .join('; '),
   }
 }
@@ -2404,6 +2416,7 @@ function summarizeStepResolvedInputs(
   stagedForEachUnits?: readonly {
     readonly unitKey: string
     readonly resolvedInputs: Readonly<Record<string, unknown>>
+    readonly mappedPayload?: unknown
   }[],
 ): Readonly<Record<string, unknown>> {
   switch (step.kind) {
@@ -2428,6 +2441,7 @@ function summarizePlannedTransactionStep(
   stagedForEachUnits?: readonly {
     readonly unitKey: string
     readonly resolvedInputs: Readonly<Record<string, unknown>>
+    readonly mappedPayload?: unknown
   }[],
 ) {
   const bindingKey = 'binding' in step ? step.binding : undefined
@@ -2694,12 +2708,14 @@ function resolveForEachPreviewUnits(options: {
     | readonly {
         readonly unitKey: string
         readonly resolvedInputs: Readonly<Record<string, unknown>>
+        readonly mappedPayload?: unknown
       }[]
     | undefined
 }):
   | readonly {
       readonly unitKey: string
       readonly resolvedInputs: Readonly<Record<string, unknown>>
+      readonly mappedPayload?: unknown
     }[]
   | undefined {
   if (options.stagedUnits !== undefined) {
