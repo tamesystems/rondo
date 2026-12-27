@@ -5814,3 +5814,19 @@ describe('GC-12 Unified Understand Engine, Epistemic Lattice & Live Compare', ()
     expect(cliSrc).toContain('applyOverlayPolicyToComparison')
   })
 })
+
+describe('GC-13 Evidence-Gated Wire Registry, 3-Way GitOps & M10 Transaction Bus', () => {
+  it('GC-13.1: audits DEFAULT_WIRE_EVIDENCE_REGISTRY with zero invalid or unverified receipts', async () => {
+    const { auditWireEvidenceRegistry, DEFAULT_WIRE_EVIDENCE_REGISTRY } =
+      await import('../packages/rondo-orchestrator/src/wire-evidence-registry.ts')
+    expect(auditWireEvidenceRegistry(DEFAULT_WIRE_EVIDENCE_REGISTRY)).toEqual([])
+  })
+
+  it('GC-13.3: enforces FlowCanvas closest([data-flow-node]) focus lookup and Quotient Lens extra preservation in FormRecorder', () => {
+    const canvasSrc = readFileSync('packages/rondo-orchestrator/src/FlowCanvas.tsx', 'utf8')
+    expect(canvasSrc).toContain("target.closest<HTMLElement>('[data-flow-node]')")
+
+    const recorderSrc = readFileSync('packages/rondo-orchestrator/src/form-recorder.ts', 'utf8')
+    expect(recorderSrc).toContain('preservedExtra')
+  })
+})

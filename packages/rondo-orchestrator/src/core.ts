@@ -1,6 +1,31 @@
 // Pure domain & wire entrypoint for @tamesystems/rondo-orchestrator/core (zero UI/Remix imports).
 
 export {
+  DEFAULT_WIRE_EVIDENCE_REGISTRY,
+  ORACLE_ONLY_OMW_ACTIONS,
+  auditWireEvidenceRegistry,
+  compareToolsVersions,
+  isWirePathEditable,
+  probeStudioCapabilities,
+  type StudioCapabilityReport,
+  type WirePathEditability,
+  type WirePathEvidenceReceipt,
+} from './wire-evidence-registry.ts'
+export {
+  absorbLiveStudioEdits,
+  applyThreeWayGitOpsPlan,
+  planThreeWayGitOpsMerge,
+  runContractSuiteWithProfile,
+  type ContractCiProfile,
+  type ContractProfileRunOptions,
+  type ContractProfileRunReport,
+  type GitOpsApplyJournal,
+  type GitOpsApplyResult,
+  type PlanThreeWayGitOpsOptions,
+  type ThreeWayGitOpsPlan,
+  type ThreeWayMergeConflict,
+} from './gitops-three-way.ts'
+export {
   UNSCANNED_EXTERNAL_CALLER_CLASSES,
   buildDefinitionDerivedReverseIndex,
   buildEpistemicCompleteness,

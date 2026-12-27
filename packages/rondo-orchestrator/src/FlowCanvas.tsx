@@ -2748,7 +2748,7 @@ function handleFlowCanvasKeyDown(context: FlowKeyContext): void {
     return
   }
   const nodeTarget =
-    target instanceof HTMLElement && target.hasAttribute('data-flow-node') ? target : null
+    target instanceof Element ? target.closest<HTMLElement>('[data-flow-node]') : null
   if (nodeTarget === null) {
     return
   }

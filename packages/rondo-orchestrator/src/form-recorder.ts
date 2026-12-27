@@ -571,18 +571,35 @@ function compiledValueForAction(rec: RecordedFormAction): string | undefined {
   return rec.rawValue ?? ''
 }
 
-/** Compiles a recorded FormRecorderSession into a lossless, parameterized `FormRequestDoc`. */
+/**
+ * Quotient Lens delta `put(view, concrete)` compiling a recorded `FormRecorderSession` back onto
+ * `baseDoc` while preserving unknown wire fields (`extra`) from matching original actions (M10 E3).
+ */
 export function compileRecordedSessionToFormRequest(
   baseDoc: FormRequestDoc,
   session: FormRecorderSession,
 ): FormRequestDoc {
-  const compiledActions: FormRequestAction[] = session.actions.map((rec) => ({
-    controlId: rec.controlId,
-    command: rec.command,
-    value: compiledValueForAction(rec),
-    ...(rec.label ? { title: rec.label } : {}),
-    extra: {},
-  }))
+  const existingPools = new Map<string, FormRequestAction[]>()
+  for (const existing of baseDoc.actions) {
+    const key = `${existing.controlId}|${existing.command}`
+    const pool = existingPools.get(key) ?? []
+    pool.push(existing)
+    existingPools.set(key, pool)
+  }
+
+  const compiledActions: FormRequestAction[] = session.actions.map((rec) => {
+    const key = `${rec.controlId}|${rec.command}`
+    const matched = existingPools.get(key)?.shift()
+    const preservedExtra =
+      matched !== undefined && matched.extra !== undefined ? { ...matched.extra } : {}
+    return {
+      controlId: rec.controlId,
+      command: rec.command,
+      value: compiledValueForAction(rec),
+      ...(rec.label ? { title: rec.label } : {}),
+      extra: preservedExtra,
+    }
+  })
 
   const returnControlIDs =
     session.returnControlIds.length > 0
