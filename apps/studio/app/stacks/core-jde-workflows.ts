@@ -41,12 +41,12 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
     },
     initialState: {
       branchPlant: '00030',
-      orderNumber: '',
+      orderNumber: '45001',
       orderType: 'OP',
       lineNumber: '1.000',
-      quantityReceived: '',
+      quantityReceived: '5',
       location: 'RCV-01',
-      lotSerial: '',
+      lotSerial: 'LOT-2601',
       openLines: [],
     },
     initialCard: 'main',
@@ -54,6 +54,14 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
       {
         id: 'main',
         title: 'Purchase Order Receiving (P4312)',
+        onEnter: [
+          {
+            type: 'callOrchestration',
+            binding: 'loadOpenPoLines',
+            inputs: { BranchPlant: '{{state.branchPlant}}' },
+            targetStateKey: 'openLines',
+          },
+        ],
         blocks: [
           {
             kind: 'form',
@@ -154,17 +162,26 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
     },
     initialState: {
       branchPlant: '00030',
-      orderNumber: '',
+      orderNumber: '88201',
       orderType: 'SO',
       lineNumber: '1.000',
-      quantityShipped: '',
-      trackingNumber: '',
+      quantityShipped: '12',
+      trackingNumber: '1Z999AA10123456784',
+      pickQueue: [],
     },
     initialCard: 'main',
     cards: [
       {
         id: 'main',
         title: 'Shipment Confirmation (P4205)',
+        onEnter: [
+          {
+            type: 'callOrchestration',
+            binding: 'loadPickQueue',
+            inputs: { BranchPlant: '{{state.branchPlant}}' },
+            targetStateKey: 'pickQueue',
+          },
+        ],
         blocks: [
           {
             kind: 'form',
@@ -275,18 +292,48 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
     },
     initialState: {
       branchPlant: '00030',
-      orderNumber: '',
+      orderNumber: '45099',
       orderType: 'OP',
       orderAmount: 5_000,
       decision: 'APPROVE',
-      approverRemark: '',
+      approverRemark: 'Verified budget and vendor pricing.',
+      pendingApprovals: [],
     },
     initialCard: 'main',
     cards: [
       {
         id: 'main',
         title: 'PO Approval Queue (P43081)',
+        onEnter: [
+          {
+            type: 'callOrchestration',
+            binding: 'loadPendingApprovals',
+            inputs: { BranchPlant: '{{state.branchPlant}}' },
+            targetStateKey: 'pendingApprovals',
+          },
+        ],
         blocks: [
+          {
+            kind: 'form',
+            id: 'po-approval-select-form',
+            fields: [
+              {
+                id: 'f-po-approve-num',
+                label: 'PO Number',
+                stateKey: 'orderNumber',
+                kind: 'text',
+                required: true,
+              },
+              {
+                id: 'f-po-approve-type',
+                label: 'Order Type',
+                stateKey: 'orderType',
+                kind: 'text',
+                required: true,
+              },
+            ],
+            actions: [],
+          },
           {
             kind: 'decisionBar',
             id: 'po-decision-bar',
@@ -331,16 +378,25 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
     },
     initialState: {
       branchPlant: '00030',
-      itemNumber: '',
+      itemNumber: 'PUMP-400',
       location: 'A-01-01',
-      quantityDelta: '',
+      quantityDelta: '-2',
       reasonCode: 'CYCLE_VAR',
+      balances: [],
     },
     initialCard: 'main',
     cards: [
       {
         id: 'main',
         title: 'Inventory Adjustment (P4114)',
+        onEnter: [
+          {
+            type: 'callOrchestration',
+            binding: 'loadBalances',
+            inputs: { BranchPlant: '{{state.branchPlant}}' },
+            targetStateKey: 'balances',
+          },
+        ],
         blocks: [
           {
             kind: 'form',
@@ -443,14 +499,23 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
       glDate: '2026-12-26',
       debitAccount: '1.1110.BEAR',
       creditAccount: '1.2110',
-      amount: '',
-      explanation: '',
+      amount: '4250.00',
+      explanation: 'Month-end inventory accrual',
+      batches: [],
     },
     initialCard: 'main',
     cards: [
       {
         id: 'main',
         title: 'G/L Journal Entry (P0911)',
+        onEnter: [
+          {
+            type: 'callOrchestration',
+            binding: 'loadBatches',
+            inputs: { BatchStatus: 'A' },
+            targetStateKey: 'batches',
+          },
+        ],
         blocks: [
           {
             kind: 'form',
@@ -546,12 +611,21 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
       reportName: 'R09801',
       version: 'ZJDE0001',
       jobQueue: 'QBATCH',
+      jobQueueRows: [],
     },
     initialCard: 'main',
     cards: [
       {
         id: 'main',
         title: 'Batch UBE Monitor (WSJ)',
+        onEnter: [
+          {
+            type: 'callOrchestration',
+            binding: 'loadJobQueue',
+            inputs: { ReportName: '{{state.reportName}}' },
+            targetStateKey: 'jobQueueRows',
+          },
+        ],
         blocks: [
           {
             kind: 'form',

@@ -46,6 +46,70 @@ export interface OverlayComparisonEvaluation {
   readonly hasUnexpectedDrift: boolean
 }
 
+function optionalNonEmptyString(
+  rec: Readonly<Record<string, unknown>>,
+  key: string,
+  index: number,
+): string | undefined {
+  const val = rec[key]
+  if (val === undefined) {
+    return undefined
+  }
+  if (typeof val !== 'string' || val.trim() === '') {
+    throw new Error(`Invalid OverlayPolicy rule[${index}].${key}: must be a non-empty string.`)
+  }
+  return val
+}
+
+function parseOverlayRule(item: unknown, index: number): OverlayPolicyRule {
+  if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+    throw new Error(`Invalid OverlayPolicy rule[${index}]: expected an object.`)
+  }
+  const r = item as Record<string, unknown>
+  const id = optionalNonEmptyString(r, 'id', index)
+  const reason = optionalNonEmptyString(r, 'reason', index)
+  if (id === undefined || reason === undefined) {
+    throw new Error(`Invalid OverlayPolicy rule[${index}]: "id" and "reason" are required.`)
+  }
+  const selectors = {
+    udoType: optionalNonEmptyString(r, 'udoType', index),
+    omwObjectNamePattern: optionalNonEmptyString(r, 'omwObjectNamePattern', index),
+    pathPattern: optionalNonEmptyString(r, 'pathPattern', index),
+    sourceValuePattern: optionalNonEmptyString(r, 'sourceValuePattern', index),
+    targetValuePattern: optionalNonEmptyString(r, 'targetValuePattern', index),
+  }
+  if (Object.values(selectors).every((v) => v === undefined)) {
+    throw new Error(
+      `Invalid OverlayPolicy rule[${index}] ("${id}"): must specify at least one selector pattern.`,
+    )
+  }
+  return { id, reason, ...selectors }
+}
+
+/**
+ * Fail-closed parser for `OverlayPolicy` JSON payloads (CLI `--overlay-policy` & MCP `overlayPolicy`).
+ * Rejects invalid versions, non-array rules, or wildcard/empty rules that would suppress all drift.
+ */
+export function parseOverlayPolicy(raw: unknown): OverlayPolicy {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('Invalid OverlayPolicy: expected a JSON object.')
+  }
+  const rec = raw as Record<string, unknown>
+  if (rec['version'] !== 1) {
+    throw new Error('Invalid OverlayPolicy: "version" must be 1.')
+  }
+  if (typeof rec['name'] !== 'string' || rec['name'].trim() === '') {
+    throw new Error('Invalid OverlayPolicy: "name" must be a non-empty string.')
+  }
+  if (!Array.isArray(rec['rules'])) {
+    throw new Error('Invalid OverlayPolicy: "rules" must be an array.')
+  }
+  const rules: OverlayPolicyRule[] = rec['rules'].map((item: unknown, index: number) =>
+    parseOverlayRule(item, index),
+  )
+  return { version: 1, name: rec['name'].trim(), rules }
+}
+
 function matchesPattern(value: unknown, pattern: string | undefined): boolean {
   if (pattern === undefined || pattern.trim() === '') {
     return true

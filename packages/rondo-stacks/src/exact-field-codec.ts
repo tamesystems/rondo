@@ -14,7 +14,7 @@ export type FieldState<T> =
   | { readonly kind: 'invalid'; readonly raw: string; readonly reason: string }
 
 const STRICT_EXACT_RE = /^([+-])?(?:(\d+)(?:\.(\d+))?|\.(\d+))$/
-const CURRENCY_EXACT_RE = /^([+-])?\$?\s*(?:(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?|\.(\d+))$/
+const CURRENCY_EXACT_RE = /^([+-])?[$€£¥]?\s*(?:(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?|\.(\d+))$/
 
 function pow10(exp: number): bigint {
   return exp <= 0 ? 1n : 10n ** BigInt(exp)
@@ -308,11 +308,16 @@ export function createExactDecimalFieldCodec(options?: {
   const currencySymbol = kind === 'currency' ? (options?.currencySymbol ?? '$') : undefined
   return {
     kind,
-    decode: (raw) =>
-      parseExactDecimal(raw, {
+    decode: (raw) => {
+      const stripped =
+        typeof raw === 'string' && currencySymbol !== undefined && currencySymbol !== ''
+          ? raw.replaceAll(currencySymbol, '')
+          : raw
+      return parseExactDecimal(stripped, {
         allowCurrencyAndCommas: true,
         ...(scale !== undefined ? { maxScale: scale } : {}),
-      }),
+      })
+    },
     formatDisplay: (state) => {
       if (state.kind === 'blank') {
         return ''

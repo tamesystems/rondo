@@ -348,11 +348,21 @@ async function runDurableTestPrint(
     clock: env.now,
     isRejectedError: hasNotSentEvidence,
     dispatch: (attempt) =>
-      executeIntent(attempt, { printer, expectedKind: 'print' }).then((out) =>
-        out.kind === 'print' && out.receipt.acknowledged
-          ? { outcome: 'confirmed' as const, output: true, message: 'Test label printed.' }
-          : { outcome: 'uncertain' as const, message: UNCONFIRMED_PRINT },
-      ),
+      executeIntent(attempt, { printer, expectedKind: 'print' }).then((out) => {
+        const detail = out.kind === 'print' ? out.receipt.detail?.trim() : undefined
+        return out.kind === 'print' && out.receipt.acknowledged
+          ? {
+              outcome: 'confirmed' as const,
+              output: true,
+              message: detail || 'Test label printed.',
+            }
+          : {
+              outcome: 'uncertain' as const,
+              message: detail
+                ? `${detail}. Check the printer before reprinting.`
+                : UNCONFIRMED_PRINT,
+            }
+      }),
   })
   if (res.outcome === 'confirmed') {
     return { status: { tone: 'success', text: 'Test label printed.' } }

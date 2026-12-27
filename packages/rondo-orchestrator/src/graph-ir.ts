@@ -86,3 +86,6 @@ export function isWirePathEditable(
   }
   return isStaticSchemaWirePathEditable(componentId, path)
 }
+
+/** Explicit non-shadowed alias for the unified boolean wire-path editability gate. */
+export const isGraphWirePathEditable = isWirePathEditable

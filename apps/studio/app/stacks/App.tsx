@@ -6,6 +6,8 @@ import {
   createHttpOrchestrationClient,
   findHost,
   wrapOrchestrationClient,
+  type AiCopilotProvider,
+  type DiscoveredOrchestration,
   type EnterpriseOne,
   type StackTrustManifest,
 } from '@tamesystems/rondo-host'
@@ -27,6 +29,7 @@ import {
   applyGeneratedCardToSpec,
   collectBlocksInTree,
   collectSpecReferencedRoles,
+  CORE_JDE_ORCHESTRATION_CONTRACTS,
   createMemoryTagBridge,
   createUniqueId,
   generateCardFromOrchestration,
@@ -985,6 +988,46 @@ function renderMissingStackState(options: ActiveViewOptions): RemixNode {
   )
 }
 
+function resolveStudioDiscoveredOrchestrations(
+  spec: StackSpec,
+): readonly DiscoveredOrchestration[] {
+  const byName = new Map<string, DiscoveredOrchestration>()
+  for (const contract of CORE_JDE_ORCHESTRATION_CONTRACTS) {
+    byName.set(contract.orchestrationName, {
+      name: contract.orchestrationName,
+      description: contract.label,
+      inputFormat: 'JDE Standard',
+      inputs: contract.inputs.map((i) => ({
+        name: i.name,
+        type: i.type,
+        required: i.required,
+      })),
+      outputs: contract.outputs.map((o) => ({ name: o.name, type: o.type })),
+    })
+  }
+  for (const binding of Object.values(spec.orchestrations)) {
+    if (!byName.has(binding.name)) {
+      byName.set(binding.name, {
+        name: binding.name,
+        description: binding.label ?? binding.name,
+        inputFormat: 'JDE Standard',
+        inputs: [],
+        outputs: [],
+      })
+    }
+  }
+  return [...byName.values()]
+}
+
+function readCorporateAllowedAiProviders(): readonly AiCopilotProvider[] | undefined {
+  const hostGlobal = globalThis as { readonly __RONDO_ALLOWED_AI_PROVIDERS__?: unknown }
+  const raw = hostGlobal.__RONDO_ALLOWED_AI_PROVIDERS__
+  if (!Array.isArray(raw)) {
+    return undefined
+  }
+  return raw.filter((v): v is AiCopilotProvider => typeof v === 'string')
+}
+
 function renderActiveStackBody(options: ActiveViewOptions, activeStack: StackSpec): RemixNode {
   if (options.mode === 'design') {
     return (
@@ -999,6 +1042,8 @@ function renderActiveStackBody(options: ActiveViewOptions, activeStack: StackSpe
         initialPanel={options.initialDesignPanel}
         initialFocusMode={options.initialDesignFocusMode}
         lastFailedTrace={options.traces.find((t) => t.status === 'error' || t.status === 'unknown')}
+        discoveredOrchestrations={resolveStudioDiscoveredOrchestrations(activeStack)}
+        allowedProviders={readCorporateAllowedAiProviders()}
         onOpenInOrchestrator={options.onOpenInOrchestrator}
         onChange={options.onUpdateInPlace}
         stackActions={options.stackActions}

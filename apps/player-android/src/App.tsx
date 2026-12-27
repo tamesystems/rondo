@@ -1163,15 +1163,27 @@ function useAndroidHostLifecycle(options: {
     setReauthBusy(true)
     setReauthError(undefined)
     try {
-      await authCoordinatorRef.current.handleHttp444(async () => {
-        const renewed = await task()
-        const prevEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
-        hostControllerRef.current?.completeReauth(renewed.enterpriseOne)
-        const nextEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
-        options.onSessionRenewed(renewed.enterpriseOne, renewed.session, nextEpoch !== prevEpoch)
-        setReauthReason(undefined)
-        return true
+      let taskError: unknown
+      const renewedOk = await authCoordinatorRef.current.handleHttp444(async () => {
+        try {
+          const renewed = await task()
+          const prevEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
+          hostControllerRef.current?.completeReauth(renewed.enterpriseOne)
+          const nextEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
+          options.onSessionRenewed(renewed.enterpriseOne, renewed.session, nextEpoch !== prevEpoch)
+          setReauthReason(undefined)
+          return true
+        } catch (err: unknown) {
+          taskError = err
+          throw err
+        }
       })
+      if (taskError !== undefined) {
+        throw taskError
+      }
+      if (!renewedOk) {
+        throw new Error('Unable to renew session.')
+      }
     } catch (caught: unknown) {
       setReauthError(caught instanceof Error ? caught.message : 'Unable to renew session.')
     } finally {

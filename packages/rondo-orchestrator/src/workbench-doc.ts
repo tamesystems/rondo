@@ -248,6 +248,7 @@ export interface ComponentWorkbenchDoc<
   readonly conflict: WorkbenchConflict | undefined
   readonly baseFingerprint: string
   readonly revision: number
+  readonly toolsVersion?: string | undefined
 }
 
 export interface ReadOnlyWorkbenchDoc<F extends ReadOnlyComponentFamily = ReadOnlyComponentFamily> {
@@ -508,8 +509,9 @@ export function openWorkbenchDoc(options: {
   readonly family: StudioComponentId
   readonly single: StudioSingleUdoResponse
   readonly savedDraft?: StoredPatchDraft | undefined
+  readonly toolsVersion?: string | undefined
 }): WorkbenchDoc {
-  const { family, single, savedDraft } = options
+  const { family, single, savedDraft, toolsVersion } = options
   const server = buildServerState(family, single)
 
   if (family === 'orchestration') {
@@ -566,6 +568,7 @@ export function openWorkbenchDoc(options: {
       conflict: initial.conflict,
       baseFingerprint: initial.baseFingerprint,
       revision: 0,
+      ...(toolsVersion !== undefined ? { toolsVersion } : {}),
     }
   }
 
@@ -885,12 +888,15 @@ function assertEditableComponentPatches(
     const dotPath = formatWirePath(patch.path)
     if (doc.family === 'connection') {
       if (
-        !isWirePathEditable('connection', dotPath) ||
+        !isWirePathEditable('connection', dotPath, doc.toolsVersion) ||
         (snapshot !== undefined && isConnectionSecretWirePath(snapshot, patch.path))
       ) {
         throw new Error(`Refused non-editable connection wire patch at "${dotPath}".`)
       }
-    } else if (isWirePathKnown(doc.family, dotPath) && !isWirePathEditable(doc.family, dotPath)) {
+    } else if (
+      isWirePathKnown(doc.family, dotPath) &&
+      !isWirePathEditable(doc.family, dotPath, doc.toolsVersion)
+    ) {
       throw new Error(`Refused non-editable ${doc.family} wire patch at "${dotPath}".`)
     }
   }

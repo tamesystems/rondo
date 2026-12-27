@@ -1,7 +1,9 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
 import {
+  AisAuthError,
   createIgnitionGatewayClient,
+  wrapOrchestrationClient,
   type EnterpriseUser,
   type IgnitionGatewayEnterpriseOne,
 } from '@tamesystems/rondo-host'
@@ -33,6 +35,7 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
+import type { StationFenceLease } from './gateway-cps-coordinator.ts'
 import {
   createIgnitionRuntimeEnv,
   createPerspectiveTagBridge,
@@ -82,6 +85,10 @@ export interface E1StackPlayerProps {
   readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
   /** Optional host-owned operating context (branchPlant, authorizedBranches, entitlements). */
   readonly operatingContext?: HostOperatingContext | undefined
+  /** Optional server-verified Gateway tag snapshot & heartbeat guard evaluated before mutations. */
+  readonly snapshotGuardInput?:
+    | (() => Parameters<PerspectiveTagBridge['verifySnapshot']>[0] | undefined)
+    | undefined
 }
 
 export interface IgnitionStackHostProps {
@@ -298,11 +305,79 @@ interface GatewayTrustState {
 
 interface HostConnections {
   key: string
+  sessionId: string
   e1: IgnitionGatewayEnterpriseOne | undefined
+  fencedE1: IgnitionGatewayEnterpriseOne | undefined
   runtimeEnv: IgnitionRuntimeEnv | undefined
+  activeFenceLease: StationFenceLease | undefined
+  mutationNames: ReadonlySet<string>
   tagBridge: PerspectiveTagBridge
   hostController: StackHostController | undefined
   trust: GatewayTrustState
+}
+
+function collectMutationNames(spec: StackSpec | undefined): ReadonlySet<string> {
+  return new Set(
+    Object.values(spec?.orchestrations ?? {})
+      .filter((b) => b.mode === 'mutation')
+      .map((b) => b.name),
+  )
+}
+
+function createInitialHostConnections(tagBridge: PerspectiveTagBridge): HostConnections {
+  return {
+    key: '',
+    sessionId: `ignition-session-${Date.now().toString(36)}`,
+    e1: undefined,
+    fencedE1: undefined,
+    runtimeEnv: undefined,
+    activeFenceLease: undefined,
+    mutationNames: new Set<string>(),
+    tagBridge,
+    hostController: undefined,
+    trust: {
+      loaded: false,
+      loading: false,
+      status: 'loading',
+      verifyOptions: undefined,
+      error: undefined,
+    },
+  }
+}
+
+function wrapIgnitionFencedEnterpriseOne(
+  base: IgnitionGatewayEnterpriseOne,
+  conn: HostConnections,
+  getSnapshotGuardInput: E1StackPlayerProps['snapshotGuardInput'],
+): IgnitionGatewayEnterpriseOne {
+  const client = wrapOrchestrationClient(base.client, async (call, next) => {
+    const isMutation =
+      call.kind === 'orchestration' &&
+      (conn.mutationNames.size === 0 || conn.mutationNames.has(call.target))
+    if (isMutation) {
+      const fence = conn.runtimeEnv?.stationFence
+      if (fence !== undefined) {
+        conn.activeFenceLease ??= fence.acquire(conn.sessionId, Date.now())
+        const check = fence.assertFenceToken(conn.activeFenceLease)
+        if (!check.ok) {
+          throw new AisAuthError('cancelled', check.message, { dispatch: 'not-sent' })
+        }
+      }
+      const guardInput = getSnapshotGuardInput?.()
+      if (guardInput !== undefined) {
+        const verified = conn.tagBridge.verifySnapshot(guardInput)
+        if (!verified.ok) {
+          throw new AisAuthError('cancelled', verified.message, { dispatch: 'not-sent' })
+        }
+      }
+    }
+    return next()
+  })
+  return {
+    ...base,
+    client,
+    setUser: (user) => base.setUser(user),
+  }
 }
 
 function connectionKeyFor(props: E1StackPlayerProps): string {
@@ -316,10 +391,11 @@ function ensureHostConnections(
   conn: HostConnections,
   props: E1StackPlayerProps,
   onSessionExpired: () => void,
-): { readonly e1: IgnitionGatewayEnterpriseOne; readonly runtimeEnv: StackRuntimeEnv } {
+): { readonly e1: IgnitionGatewayEnterpriseOne; readonly runtimeEnv: IgnitionRuntimeEnv } {
   const key = connectionKeyFor(props)
   const keyChanged = conn.key !== key
   if (conn.runtimeEnv === undefined || keyChanged) {
+    conn.runtimeEnv?.stationFence.disconnectSession(conn.sessionId)
     conn.key = key
     conn.runtimeEnv = createIgnitionRuntimeEnv({
       basePath: props.basePath,
@@ -329,9 +405,14 @@ function ensureHostConnections(
       tagBridge: conn.tagBridge,
       fetch: props.fetch,
     })
+    conn.activeFenceLease = conn.runtimeEnv.stationFence.acquire(conn.sessionId, Date.now())
+    conn.fencedE1 = undefined
   }
   if (props.enterpriseOne !== undefined) {
-    conn.e1 = props.enterpriseOne
+    if (conn.e1 !== props.enterpriseOne) {
+      conn.e1 = props.enterpriseOne
+      conn.fencedE1 = undefined
+    }
   } else if (conn.e1 === undefined || keyChanged) {
     conn.e1 = createIgnitionGatewayClient({
       basePath: props.basePath,
@@ -342,10 +423,12 @@ function ensureHostConnections(
       fetch: props.fetch,
       onSessionExpired,
     })
+    conn.fencedE1 = undefined
   } else if (props.user !== undefined) {
     conn.e1.setUser(props.user)
   }
-  return { e1: conn.e1, runtimeEnv: conn.runtimeEnv }
+  conn.fencedE1 ??= wrapIgnitionFencedEnterpriseOne(conn.e1, conn, props.snapshotGuardInput)
+  return { e1: conn.fencedE1, runtimeEnv: conn.runtimeEnv }
 }
 
 function fetchCatalogSpecEntry(
@@ -758,20 +841,7 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     }
     return writeTagHandler(tagKey, value)
   })
-  const conn: HostConnections = {
-    key: '',
-    e1: undefined,
-    runtimeEnv: undefined,
-    tagBridge,
-    hostController: undefined,
-    trust: {
-      loaded: false,
-      loading: false,
-      status: 'loading',
-      verifyOptions: undefined,
-      error: undefined,
-    },
-  }
+  const conn: HostConnections = createInitialHostConnections(tagBridge)
   const liveCatalog: LiveCatalogState = {
     loadedKey: '',
     loading: false,
@@ -838,6 +908,7 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
       )
     }
     const { spec, error } = resolveTrustedActiveSpec(trust, props, selectedCatalogId, liveCatalog)
+    conn.mutationNames = collectMutationNames(spec)
     const isDark = isDarkPerspectiveTheme(props.theme)
     const isHmi = (props.viewport ?? 'hmi') === 'hmi'
     const operatingContext = resolveHostOperatingContext(props)

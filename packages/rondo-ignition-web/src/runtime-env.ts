@@ -64,7 +64,7 @@ export interface PerspectiveTagBridge extends StackTagBridge {
 }
 
 export interface IgnitionRuntimeEnv extends StackRuntimeEnv {
-  readonly stationFence?: StationFenceCoordinator | undefined
+  readonly stationFence: StationFenceCoordinator
 }
 
 export type IgnitionTrustConfigResult =

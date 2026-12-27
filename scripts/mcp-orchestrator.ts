@@ -11,6 +11,7 @@ import {
   formatCncCompareReportMarkdown,
   parseComponentDocument,
   parseOrchestrationMetadata,
+  parseOverlayPolicy,
   simulateLogicExtension,
   STUDIO_COMPONENTS,
   synthesizeOrchestrationBlueprint,
@@ -55,14 +56,67 @@ export interface OrchestratorMcpResponse {
   readonly error?: { readonly code: number; readonly message: string } | undefined
 }
 
-function resolveOptionalOverlay(
-  comparison: Awaited<ReturnType<typeof compareEnvironmentClosure>>,
-  rawPolicy: unknown,
-) {
-  if (typeof rawPolicy !== 'object' || rawPolicy === null) {
+async function runMcpChainCompare(options: {
+  readonly studio: StudioConnection
+  readonly runtime: StudioRuntime
+  readonly redactor: Redactor
+  readonly root: string
+  readonly udoType: StudioUdoType
+  readonly chainEnvs: readonly string[]
+  readonly targetEndpoint: string | undefined
+  readonly maxDepth: number | undefined
+  readonly strictReadiness: boolean
+  readonly sample: boolean
+  readonly overlayPolicy: OverlayPolicy | undefined
+}) {
+  const targets: StudioConnection[] = []
+  try {
+    for (const env of options.chainEnvs) {
+      const conn = await openStudio({
+        sample: options.sample,
+        runtime: options.runtime,
+        redactor: options.redactor,
+        targetEnvironment: env,
+        targetEndpoint: options.targetEndpoint,
+      })
+      if (!options.sample) {
+        verifyLiveCompareConnection(options.studio, conn, env)
+      }
+      targets.push(conn)
+    }
+    const chain = await compareEnvironmentChain({
+      stages: [options.studio.client, ...targets.map((t) => t.client)],
+      rootUdoType: options.udoType,
+      rootOmwObjectName: options.root,
+      maxDepth: options.maxDepth,
+      strictReadiness: options.strictReadiness,
+    })
+    const stageOverlays =
+      options.overlayPolicy !== undefined
+        ? chain.hops.map((hop) => applyOverlayPolicyToComparison(hop, options.overlayPolicy))
+        : undefined
+    return {
+      payload: {
+        ...chain,
+        ...(stageOverlays !== undefined
+          ? {
+              stageOverlays,
+              hasUnexpectedDrift: stageOverlays.some((o) => o.hasUnexpectedDrift),
+            }
+          : {}),
+        targetConnections: targets.map((t) => t.connection),
+      },
+    }
+  } finally {
+    await Promise.all(targets.map((t) => t.disconnect().catch(() => undefined)))
+  }
+}
+
+function parseOptionalOverlayArg(rawPolicy: unknown): OverlayPolicy | undefined {
+  if (rawPolicy === undefined) {
     return undefined
   }
-  return applyOverlayPolicyToComparison(comparison, rawPolicy as OverlayPolicy)
+  return parseOverlayPolicy(rawPolicy)
 }
 
 const SAMPLE_PROPERTY = {
@@ -213,6 +267,11 @@ const TOOLS = [
           type: 'boolean',
           description:
             'When true, missing-in-target objects and unshared PD sources fail readyToPromote closed.',
+        },
+        overlayPolicy: {
+          type: 'object',
+          description:
+            'Optional version 1 OverlayPolicy ({ version: 1, name, rules }) classifying expected environment differences separately from unexpected drift.',
         },
         sample: SAMPLE_PROPERTY,
       },
@@ -485,39 +544,22 @@ const STUDIO_TOOLS: Readonly<Record<string, (call: StudioCall) => Promise<Studio
   async orch_compare_envs({ args, studio, runtime, redactor }) {
     const { root, udoType, targetEnv, targetEndpoint, maxDepth, strictReadiness, chainEnvs } =
       parseCompareArgs(args)
+    const parsedOverlayPolicy = parseOptionalOverlayArg(args['overlayPolicy'])
     const sample = studio.provenance === 'sample'
     if (chainEnvs.length > 0) {
-      const targets: StudioConnection[] = []
-      try {
-        for (const env of chainEnvs) {
-          const conn = await openStudio({
-            sample,
-            runtime,
-            redactor,
-            targetEnvironment: env,
-            targetEndpoint,
-          })
-          if (!sample) {
-            verifyLiveCompareConnection(studio, conn, env)
-          }
-          targets.push(conn)
-        }
-        const chain = await compareEnvironmentChain({
-          stages: [studio.client, ...targets.map((t) => t.client)],
-          rootUdoType: udoType,
-          rootOmwObjectName: root,
-          maxDepth,
-          strictReadiness,
-        })
-        return {
-          payload: {
-            ...chain,
-            targetConnections: targets.map((t) => t.connection),
-          },
-        }
-      } finally {
-        await Promise.all(targets.map((t) => t.disconnect().catch(() => undefined)))
-      }
+      return runMcpChainCompare({
+        studio,
+        runtime,
+        redactor,
+        root,
+        udoType,
+        chainEnvs,
+        targetEndpoint,
+        maxDepth,
+        strictReadiness,
+        sample,
+        overlayPolicy: parsedOverlayPolicy,
+      })
     }
     if (!sample) {
       if (studio.connection.environmentConfirmed !== true) {
@@ -553,7 +595,10 @@ const STUDIO_TOOLS: Readonly<Record<string, (call: StudioCall) => Promise<Studio
         maxDepth,
         strictReadiness,
       })
-      const overlay = resolveOptionalOverlay(comparison, args['overlayPolicy'])
+      const overlay =
+        parsedOverlayPolicy !== undefined
+          ? applyOverlayPolicyToComparison(comparison, parsedOverlayPolicy)
+          : undefined
       return {
         payload: {
           ...comparison,

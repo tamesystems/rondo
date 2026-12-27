@@ -5241,6 +5241,7 @@ export class StackSession {
       executionServer,
       reportName: action.reportName,
       reportVersion: action.reportVersion,
+      chunkedPdfOrchestration: action.chunkedPdfOrchestration,
     })
     if (!epochTicket.isCurrent()) {
       return false

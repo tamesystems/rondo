@@ -14,6 +14,7 @@ type PrintLabelAction = Extract<StackAction, { type: 'printLabel' }>
 
 interface PrintDispatchValue {
   readonly acknowledged: boolean
+  readonly detail?: string | undefined
 }
 
 const RESTRICTED_MODE_LABELS: Readonly<Record<Exclude<StackEffectMode, 'live'>, string>> = {
@@ -251,15 +252,21 @@ async function runSessionPrintZpl(
           })
           return {
             acknowledged: execution.kind === 'print' && execution.receipt.acknowledged,
+            detail: execution.kind === 'print' ? execution.receipt.detail : undefined,
           }
         },
         classify: (value) => {
           const acknowledged = value.acknowledged === true
           const destination = `Zebra printer${endpoint ? ` (${endpoint})` : ''}`
           const sent = `Sent ${copies} ${copyWord} to ${destination}.`
+          const confirmedDetail = value.detail ? `${sent} ${value.detail}.` : sent
+          const unconfirmedDetail =
+            value.detail && value.detail.trim() !== ''
+              ? `${sent} ${value.detail}.`
+              : `${sent} Printer acceptance is not confirmed.`
           return {
             status: acknowledged ? 'success' : 'unknown',
-            message: acknowledged ? sent : `${sent} Printer acceptance is not confirmed.`,
+            message: acknowledged ? confirmedDetail : unconfirmedDetail,
           }
         },
       })

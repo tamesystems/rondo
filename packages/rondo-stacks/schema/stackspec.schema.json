@@ -4807,6 +4807,9 @@
             "downloadPdf": {
               "type": "boolean"
             },
+            "chunkedPdfOrchestration": {
+              "type": "string"
+            },
             "confirm": {
               "type": "boolean"
             }

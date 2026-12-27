@@ -479,6 +479,77 @@ function extractMockInputRecord(payload: unknown): Record<string, unknown> {
   return rec
 }
 
+const CORE_CONTRACT_QUERY_ROWS: Readonly<Record<string, readonly Record<string, unknown>[]>> = {
+  ORCH_F4311_OPEN_PO_LINES: [
+    {
+      OrderNumber: '45001',
+      OrderType: 'OP',
+      BranchPlant: '00030',
+      LineNumber: '1.000',
+      ItemNumber: 'PUMP-400',
+      OpenQuantity: '25',
+      Location: 'RCV-01',
+    },
+    {
+      OrderNumber: '45001',
+      OrderType: 'OP',
+      BranchPlant: '00030',
+      LineNumber: '2.000',
+      ItemNumber: 'SEAL-210',
+      OpenQuantity: '100',
+      Location: 'RCV-02',
+    },
+  ],
+  ORCH_F4211_PICK_QUEUE: [
+    {
+      OrderNumber: '88201',
+      OrderType: 'SO',
+      BranchPlant: '00030',
+      LineNumber: '1.000',
+      ItemNumber: 'VALVE-90',
+      QuantityToShip: '12',
+      Location: 'STAGE-A',
+    },
+  ],
+  ORCH_F4209_PENDING_APPROVALS: [
+    {
+      OrderNumber: '45099',
+      OrderType: 'OP',
+      BranchPlant: '00030',
+      SupplierName: 'Midwest Industrial Supply',
+      OrderTotal: '18450.00',
+      Currency: 'USD',
+    },
+  ],
+  ORCH_F41021_ITEM_BALANCES: [
+    {
+      BranchPlant: '00030',
+      ItemNumber: 'PUMP-400',
+      Location: 'A-01-01',
+      LotSerial: 'LOT-2601',
+      QuantityOnHand: '42',
+    },
+  ],
+  ORCH_F0011_GL_BATCHES: [
+    {
+      BatchNumber: '74102',
+      BatchType: 'G',
+      Company: '00001',
+      BatchStatus: 'P',
+      TotalAmount: '4250.00',
+    },
+  ],
+  ORCH_F986110_JOB_QUEUE: [
+    {
+      JobNumber: '99104',
+      ReportName: 'R42565',
+      ReportVersion: 'ZJDE0001',
+      ExecutionServer: 'ENTSRV01',
+      JobStatus: 'D',
+    },
+  ],
+}
+
 function buildContractMockReply(orchestration: string, payload: unknown): unknown {
   const contract = getJdeOrchestrationContract(orchestration)
   if (contract === undefined) {
@@ -493,7 +564,7 @@ function buildContractMockReply(orchestration: string, payload: unknown): unknow
     }
   }
   if (contract.mode === 'query') {
-    const rows: Record<string, unknown>[] = []
+    const rows = (CORE_CONTRACT_QUERY_ROWS[orchestration] ?? []).map((r) => ({ ...r }))
     return { rows, rowset: rows, jde__status: 'SUCCESS' }
   }
   const out: Record<string, unknown> = {

@@ -1074,12 +1074,9 @@ function applyLoadedSingleUdo(
   single: StudioSingleUdoResponse,
   deps: readonly UdoDependencyRef[],
   savedDraft: StoredPatchDraft | undefined,
+  toolsVersion?: string,
 ): WorkbenchDoc {
-  const opened = openWorkbenchDoc({
-    family: item.componentId,
-    single,
-    savedDraft,
-  })
+  const opened = openWorkbenchDoc({ family: item.componentId, single, savedDraft, toolsVersion })
   if (st.pendingLiveAction) {
     dispatchChrome(st, { type: 'CLOSE_MODAL' })
     blockLiveRun(st)
@@ -1173,7 +1170,8 @@ async function finishLoadedSingleUdo(
   const savedDraft = res.status === 'ok' ? res.draft : undefined
   const cachedDeps =
     st.cache.get<DependencyRead>(depsKey(item.udoType, item.omwObjectName))?.items ?? []
-  const opened = applyLoadedSingleUdo(st, item, single, cachedDeps, savedDraft)
+  const liveTools = client.mode === 'live' ? st.versionInfo?.version : undefined
+  const opened = applyLoadedSingleUdo(st, item, single, cachedDeps, savedDraft, liveTools)
   const ticket = captureDocumentTicket(st)
   st.loadingItem = false
   hydrateExecutionRiskInBackground(st, client, opened, ticket, onRender)

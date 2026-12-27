@@ -54,6 +54,7 @@ export {
 } from './understand-engine.ts'
 export {
   applyOverlayPolicyToComparison,
+  parseOverlayPolicy,
   type ClassifiedEnvClosureEntry,
   type ClassifiedFieldDiff,
   type FieldDriftClassification,

@@ -349,7 +349,7 @@ export async function fetchSessionUbePdf(
   return downloadUbeReportPdf(e1.client, request)
 }
 
-const CLASSIC_PAGE_JSON_PROXY_RE = /only support json/i
+const CLASSIC_PAGE_JSON_PROXY_RE = /(?:only\s+support\s+json|json\s+requests\s+and\s+replies)/i
 
 function formatUbePdfError(caught: unknown): string {
   const msg = formatUbeStageError(caught)

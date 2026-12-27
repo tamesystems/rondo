@@ -410,6 +410,8 @@ export type StackAction =
       readonly label?: string | undefined
       readonly targetStateKey?: string | undefined
       readonly downloadPdf?: boolean | undefined
+      /** Optional Classic Page chunked base64 PDF orchestration fallback when JSON proxy rejects binary. */
+      readonly chunkedPdfOrchestration?: string | undefined
       readonly confirm?: boolean | undefined
     }
   | {

@@ -3,6 +3,7 @@ import { assertNever, jdeEquals, type EnterpriseUser } from '@tamesystems/rondo-
 import { classifyTemplateToken, TEMPLATE_TOKEN_RE } from './binding-refs.ts'
 import {
   addExactDecimals,
+  compareExactDecimals,
   formatExactDecimal,
   multiplyExactDecimals,
   parseExactDecimal,
@@ -161,24 +162,33 @@ function resolveTemplateToken(token: string, ctx: EvalContext): string {
   }
 }
 
+function applyOrderingOp(op: 'gt' | 'gte' | 'lt' | 'lte', cmp: number): boolean {
+  switch (op) {
+    case 'gt':
+      return cmp > 0
+    case 'gte':
+      return cmp >= 0
+    case 'lt':
+      return cmp < 0
+    case 'lte':
+      return cmp <= 0
+    default:
+      return assertNever(op)
+  }
+}
+
 function compareNumbers(op: 'gt' | 'gte' | 'lt' | 'lte', left: unknown, right: unknown): boolean {
+  const exactLeft = parseExactDecimal(left, { allowCurrencyAndCommas: true })
+  const exactRight = parseExactDecimal(right, { allowCurrencyAndCommas: true })
+  if (exactLeft.kind === 'valid' && exactRight.kind === 'valid') {
+    return applyOrderingOp(op, compareExactDecimals(exactLeft.value, exactRight.value))
+  }
   const a = parseDecimal(left, { allowCurrencyAndCommas: true })
   const b = parseDecimal(right, { allowCurrencyAndCommas: true })
   if (a.kind !== 'number' || b.kind !== 'number') {
     return false
   }
-  switch (op) {
-    case 'gt':
-      return a.value > b.value
-    case 'gte':
-      return a.value >= b.value
-    case 'lt':
-      return a.value < b.value
-    case 'lte':
-      return a.value <= b.value
-    default:
-      return assertNever(op)
-  }
+  return applyOrderingOp(op, a.value - b.value)
 }
 
 const MAX_DERIVED_DEPTH = 16

@@ -1131,6 +1131,7 @@ const stackAction = discriminated('type', [
         label: str,
         targetStateKey: str,
         downloadPdf: bool,
+        chunkedPdfOrchestration: str,
         confirm: bool,
       },
       ['reportName', 'reportVersion'],

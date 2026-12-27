@@ -496,9 +496,45 @@ export interface ContractPayloadValidationResult {
   readonly errors: readonly string[]
 }
 
+const CONTRACT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/
+const CONTRACT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+const isNumericContractValue = (value: unknown): boolean =>
+  (typeof value === 'number' && Number.isFinite(value)) ||
+  (typeof value === 'string' && CONTRACT_DECIMAL_RE.test(value.trim()))
+
+const CONTRACT_TYPE_CHECKS: Readonly<
+  Record<
+    JdeContractFieldType,
+    { readonly check: (value: unknown) => boolean; readonly expected: string }
+  >
+> = {
+  string: { check: (v) => typeof v === 'string', expected: 'a string' },
+  boolean: { check: (v) => typeof v === 'boolean', expected: 'a boolean' },
+  array: { check: (v) => Array.isArray(v), expected: 'an array' },
+  number: { check: isNumericContractValue, expected: 'a finite number' },
+  decimal: { check: isNumericContractValue, expected: 'an exact decimal' },
+  date: {
+    check: (v) => typeof v === 'string' && CONTRACT_DATE_RE.test(v.trim()),
+    expected: 'an ISO date (YYYY-MM-DD)',
+  },
+}
+
+function validateContractFieldType(
+  field: JdeContractFieldSpec,
+  value: unknown,
+  orchestrationName: string,
+): string | undefined {
+  const spec = CONTRACT_TYPE_CHECKS[field.type]
+  return spec.check(value)
+    ? undefined
+    : `Input "${field.name}" for "${orchestrationName}" must be ${spec.expected}.`
+}
+
 /**
  * Strict contract-registry payload validator for mocks and pre-dispatch tests:
- * rejects unknown/invented keys (zero silent reshaping!) and checks required inputs.
+ * rejects unknown/invented keys (zero silent reshaping!), missing/blank required inputs,
+ * and field type mismatches.
  */
 export function validateOrchestrationContractPayload(
   orchestrationName: string,
@@ -524,8 +560,17 @@ export function validateOrchestrationContractPayload(
   }
   for (const field of contract.inputs) {
     const val = payload[field.name]
-    if (field.required && (val === undefined || val === null || val === '')) {
-      errors.push(`Missing required input "${field.name}" for "${orchestrationName}".`)
+    const isMissing =
+      val === undefined || val === null || (typeof val === 'string' && val.trim() === '')
+    if (isMissing) {
+      if (field.required) {
+        errors.push(`Missing required input "${field.name}" for "${orchestrationName}".`)
+      }
+      continue
+    }
+    const typeError = validateContractFieldType(field, val, orchestrationName)
+    if (typeError !== undefined) {
+      errors.push(typeError)
     }
   }
   return { ok: errors.length === 0, errors }

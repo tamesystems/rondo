@@ -153,7 +153,7 @@ export function isCopilotProviderAllowed(
   provider: AiCopilotProvider,
   allowedProviders?: readonly AiCopilotProvider[],
 ): boolean {
-  if (allowedProviders === undefined || allowedProviders.length === 0) {
+  if (allowedProviders === undefined) {
     return true
   }
   return allowedProviders.includes(provider)

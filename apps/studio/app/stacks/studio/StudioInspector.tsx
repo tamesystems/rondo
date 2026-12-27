@@ -2,10 +2,12 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
+  applyLosslessSetPath,
   BEHAVIORAL_INSPECTOR_DESCRIPTORS,
   findBlockInTree,
   type ActionButtonSpec,
   type FormFieldSpec,
+  type OrchestrationBinding,
   type StackBlock,
   type StackCard,
   type StackPatch,
@@ -15,11 +17,14 @@ import {
   type TableColumnSpec,
 } from '@tamesystems/rondo-stacks'
 import {
+  Checkbox,
   color,
   Icon,
   muted,
   requestRender,
   SegmentedControl,
+  SelectField,
+  TextField,
   Tooltip,
   type IconName,
   typeScale,
@@ -563,6 +568,88 @@ function selectionKey(selection: StackSelection): string {
   return JSON.stringify(selection)
 }
 
+function renderBehavioralDescriptorsSection(
+  spec: StackSpec,
+  onPatch: (patch: StackPatch) => void,
+): RemixNode {
+  const queryKeys = Object.entries(spec.orchestrations)
+    .filter(([, b]) => b.mode === 'query')
+    .map(([k]) => k)
+  return (
+    <section
+      aria-label="Behavioral schema descriptors"
+      data-inspector-descriptors="true"
+      data-descriptor-count={String(BEHAVIORAL_INSPECTOR_DESCRIPTORS.length)}
+      mix={descriptorSummaryBox}
+    >
+      <span mix={descriptorSummaryTitle}>
+        Schema-driven behavioral fields ({BEHAVIORAL_INSPECTOR_DESCRIPTORS.length})
+      </span>
+      {Object.entries(spec.orchestrations).map(([bindingKey, binding]) => {
+        if (binding.mode !== 'mutation') {
+          return null
+        }
+        const patchBindingPath = (subPath: readonly (string | number)[], value: unknown) => {
+          const updated = applyLosslessSetPath(
+            binding as unknown as Record<string, unknown>,
+            subPath,
+            value,
+          )
+          onPatch({
+            op: 'setOrchestration',
+            key: bindingKey,
+            binding: updated as unknown as OrchestrationBinding,
+          })
+        }
+        return (
+          <div key={bindingKey} data-behavioral-binding={bindingKey} mix={descriptorBindingRow}>
+            <span mix={descriptorBindingLabel}>
+              Mutation: <code>{bindingKey}</code>
+            </span>
+            <Checkbox
+              checked={binding.offlineQueueable === true}
+              label="offlineQueueable"
+              onChange={(checked) => patchBindingPath(['offlineQueueable'], checked)}
+            />
+            <TextField
+              label="minAffectedRows"
+              value={String(binding.confirmationEvidence?.minAffectedRows ?? '')}
+              onChange={(raw) => {
+                const parsed = Number(raw)
+                if (Number.isSafeInteger(parsed) && parsed >= 1) {
+                  patchBindingPath(['confirmationEvidence', 'minAffectedRows'], parsed)
+                }
+              }}
+            />
+            {queryKeys.length > 0 ? (
+              <SelectField
+                label="reconcileBinding"
+                value={binding.reconcileBinding?.bindingKey ?? ''}
+                options={[
+                  { value: '', label: 'None' },
+                  ...queryKeys.map((qk) => ({ value: qk, label: qk })),
+                ]}
+                onChange={(nextKey) => {
+                  if (nextKey !== '') {
+                    patchBindingPath(['reconcileBinding', 'bindingKey'], nextKey)
+                  }
+                }}
+              />
+            ) : null}
+          </div>
+        )
+      })}
+      <ul mix={descriptorSummaryList}>
+        {BEHAVIORAL_INSPECTOR_DESCRIPTORS.map((desc) => (
+          <li key={desc.path} mix={descriptorSummaryItem}>
+            <strong>{desc.label}</strong> ({desc.tier}) — <code>{desc.path}</code>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 /** Contextual right-hand Inspector showing Setup & Advanced controls for the selected object. */
 export function StudioInspector(handle: Handle<StudioInspectorProps>) {
   let tab: InspectorTab = 'setup'
@@ -670,25 +757,7 @@ export function StudioInspector(handle: Handle<StudioInspectorProps>) {
         </div>
         <div mix={body}>
           {resolved.body}
-          {tab === 'advanced' ? (
-            <section
-              aria-label="Behavioral schema descriptors"
-              data-inspector-descriptors="true"
-              data-descriptor-count={String(BEHAVIORAL_INSPECTOR_DESCRIPTORS.length)}
-              mix={descriptorSummaryBox}
-            >
-              <span mix={descriptorSummaryTitle}>
-                Schema-driven behavioral fields ({BEHAVIORAL_INSPECTOR_DESCRIPTORS.length})
-              </span>
-              <ul mix={descriptorSummaryList}>
-                {BEHAVIORAL_INSPECTOR_DESCRIPTORS.map((desc) => (
-                  <li key={desc.path} mix={descriptorSummaryItem}>
-                    <strong>{desc.label}</strong> ({desc.tier}) — <code>{desc.path}</code>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
+          {tab === 'advanced' ? renderBehavioralDescriptorsSection(spec, onPatch) : null}
         </div>
       </aside>
     )
@@ -879,4 +948,19 @@ const emptyNote = css({
   margin: 0,
   fontSize: typeScale.sm,
   lineHeight: 1.5,
+})
+
+const descriptorBindingRow = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '8px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+})
+
+const descriptorBindingLabel = css({
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  color: color.text,
 })

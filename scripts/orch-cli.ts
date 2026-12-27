@@ -15,6 +15,7 @@ import {
   isWriteAllowedEnvironment,
   parseContractTestSuite,
   parseOrchestrationMetadata,
+  parseOverlayPolicy,
   planThreeWayGitOpsMerge,
   rehydrateUdoFromGitFiles,
   runContractSuiteWithProfile,
@@ -93,6 +94,9 @@ async function pullWorkspace(client: StudioReadClient, outDir: string): Promise<
     for (const item of items) {
       const single = await client.getSingleUdo(item.udoType, item.omwObjectName)
       udoCount += 1
+      const baseDest = join(outDir, '.rondo-base', `${componentId}--${item.omwObjectName}.json`)
+      mkdirSync(dirname(baseDest), { recursive: true })
+      writeFileSync(baseDest, `${JSON.stringify(single.metaData, null, 2)}\n`, 'utf8')
       for (const file of serializeUdoToGitFiles(componentId, single)) {
         const dest = join(outDir, file.path)
         mkdirSync(dirname(dest), { recursive: true })
@@ -188,9 +192,12 @@ async function runThreeWayDiffForRecords(
         rec.udo.omwObjectName,
       )
       const basePath = join(dir, '.rondo-base', `${rec.componentId}--${rec.udo.omwObjectName}.json`)
-      const baseMeta = existsSync(basePath)
-        ? (JSON.parse(readFileSync(basePath, 'utf8')) as Record<string, unknown>)
-        : remote.metaData
+      if (!existsSync(basePath)) {
+        throw new Error(
+          `Missing 3-way baseline "${basePath}". Run "orch pull" first to seed .rondo-base before using --three-way or --absorb.`,
+        )
+      }
+      const baseMeta = JSON.parse(readFileSync(basePath, 'utf8')) as Record<string, unknown>
       const plan = planThreeWayGitOpsMerge({
         base: baseMeta,
         desired: rec.udo.metaData,
@@ -286,15 +293,23 @@ interface ContractSuiteSummary {
   readonly skippedCount: number
 }
 
-function parseContractProfileFlag(raw: string): ContractCiProfile | undefined {
-  if (raw === '') {
+function parseContractProfileFlag(args: readonly string[]): ContractCiProfile | undefined {
+  const bareIndex = args.indexOf('--profile')
+  if (bareIndex !== -1) {
+    throw new Error(
+      'Use "--profile=<value>" (dry-run | fixture | live-read | live-write); bare "--profile" is not permitted.',
+    )
+  }
+  const flag = args.find((a) => a.startsWith('--profile='))
+  if (flag === undefined) {
     return undefined
   }
+  const raw = flag.slice('--profile='.length).trim()
   if (raw === 'dry-run' || raw === 'fixture' || raw === 'live-read' || raw === 'live-write') {
     return raw
   }
   throw new Error(
-    `Unknown contract profile "${raw}". Expected dry-run | fixture | live-read | live-write.`,
+    `Unknown or empty contract profile "${raw}". Expected dry-run | fixture | live-read | live-write.`,
   )
 }
 
@@ -307,6 +322,8 @@ function runProfiledContractSuite(
     readonly environment?: string | undefined
     readonly fixtureFingerprint?: string | undefined
     readonly ticketId?: string | undefined
+    readonly mustReadOnly?: boolean | undefined
+    readonly hasDurableJournal?: boolean | undefined
   },
 ): { readonly summary: ContractSuiteSummary; readonly lines: readonly string[] } {
   const profiled = runContractSuiteWithProfile({
@@ -317,7 +334,8 @@ function runProfiledContractSuite(
     fixtureFingerprint: profileArgs.fixtureFingerprint || undefined,
     environment: profileArgs.environment || undefined,
     ticketId: profileArgs.ticketId || undefined,
-    hasDurableJournal: Boolean(profileArgs.ticketId),
+    mustReadOnly: profileArgs.mustReadOnly,
+    hasDurableJournal: profileArgs.hasDurableJournal,
   })
   const blockedSuffix = profiled.blockedReason ? ` — ${profiled.blockedReason}` : ''
   const line = `${profiled.passed ? 'PASS' : 'FAIL'} [${profiled.profile}] ${suite.orchestrationName} (${suite.omwObjectName}): ${profiled.executedAssertions} executed, ${profiled.skippedAssertions} skipped${blockedSuffix}`
@@ -399,12 +417,14 @@ function runContractTestsCommand(
   if (suiteFiles.length === 0) {
     return failed(`No *.contract.test.json suites found under ${dir}.`)
   }
-  const profile = parseContractProfileFlag(parseFlag(args, '--profile=', '').trim())
+  const profile = parseContractProfileFlag(args)
   const profileArgs = {
     profile,
     environment: parseFlag(args, '--env=', '').trim(),
     fixtureFingerprint: parseFlag(args, '--fixture-fingerprint=', '').trim(),
     ticketId: parseFlag(args, '--ticket=', '').trim(),
+    mustReadOnly: args.includes('--must-read-only'),
+    hasDurableJournal: args.includes('--durable-journal'),
   }
   const byOmw = new Map(loadWorkspaceRecords(dir).map((r) => [r.udo.omwObjectName, r]))
   const lines: string[] = []
@@ -654,8 +674,69 @@ async function runImpactCommand(
 function loadOptionalOverlayPolicy(args: readonly string[]): OverlayPolicy | undefined {
   const overlayPolicyPath = parseFlag(args, '--overlay-policy=', '').trim()
   return overlayPolicyPath !== ''
-    ? (JSON.parse(readFileSync(resolve(overlayPolicyPath), 'utf8')) as OverlayPolicy)
+    ? parseOverlayPolicy(JSON.parse(readFileSync(resolve(overlayPolicyPath), 'utf8')))
     : undefined
+}
+
+async function runChainCompareCommand(options: {
+  readonly studio: StudioConnection
+  readonly args: readonly string[]
+  readonly runtime: StudioRuntime
+  readonly redactor: Redactor
+  readonly omwObjectName: string
+  readonly udoType: StudioUdoType
+  readonly maxDepth: number
+  readonly strictReadiness: boolean
+  readonly format: string
+  readonly targetEndpoint: string | undefined
+  readonly sample: boolean
+  readonly chainEnvs: readonly string[]
+}): Promise<CommandOutcome> {
+  const overlayPolicy = loadOptionalOverlayPolicy(options.args)
+  const failOnDrift = options.args.includes('--fail-on-drift')
+  const targets: StudioConnection[] = []
+  try {
+    for (const env of options.chainEnvs) {
+      targets.push(
+        await openStudio({
+          sample: options.sample,
+          runtime: options.runtime,
+          redactor: options.redactor,
+          targetEnvironment: env,
+          targetEndpoint: options.targetEndpoint,
+        }),
+      )
+    }
+    const chain = await compareEnvironmentChain({
+      stages: [options.studio.client, ...targets.map((t) => t.client)],
+      rootUdoType: options.udoType,
+      rootOmwObjectName: options.omwObjectName,
+      maxDepth: options.maxDepth,
+      strictReadiness: options.strictReadiness,
+    })
+    const stageOverlays =
+      overlayPolicy !== undefined
+        ? chain.hops.map((hop) => applyOverlayPolicyToComparison(hop, overlayPolicy))
+        : undefined
+    const hasUnexpectedDrift = stageOverlays?.some((o) => o.hasUnexpectedDrift) ?? false
+    const failedByDrift = failOnDrift && hasUnexpectedDrift
+    const driftSuffix = stageOverlays ? `, unexpectedDrift=${hasUnexpectedDrift}` : ''
+    return {
+      code: !chain.readyToPromote || failedByDrift ? 1 : 0,
+      lines:
+        options.format === 'md'
+          ? [chain.markdownReport]
+          : [
+              `Chain ${chain.stages.join(' → ')}: ${chain.matrix.length} object(s), ${chain.hazards.length} hazard(s), ready=${chain.readyToPromote}${driftSuffix}`,
+            ],
+      data: {
+        comparison: chain,
+        ...(stageOverlays !== undefined ? { stageOverlays, hasUnexpectedDrift } : {}),
+      },
+    }
+  } finally {
+    await Promise.all(targets.map((t) => t.disconnect().catch(() => undefined)))
+  }
 }
 
 async function runCompareCommand(
@@ -684,33 +765,20 @@ async function runCompareCommand(
       : []
 
   if (chainEnvs.length > 0) {
-    const targets: StudioConnection[] = []
-    try {
-      for (const env of chainEnvs) {
-        targets.push(
-          await openStudio({ sample, runtime, redactor, targetEnvironment: env, targetEndpoint }),
-        )
-      }
-      const chain = await compareEnvironmentChain({
-        stages: [studio.client, ...targets.map((t) => t.client)],
-        rootUdoType: udoType,
-        rootOmwObjectName: omwObjectName,
-        maxDepth,
-        strictReadiness,
-      })
-      return {
-        code: chain.readyToPromote ? 0 : 1,
-        lines:
-          format === 'md'
-            ? [chain.markdownReport]
-            : [
-                `Chain ${chain.stages.join(' → ')}: ${chain.matrix.length} object(s), ${chain.hazards.length} hazard(s), ready=${chain.readyToPromote}`,
-              ],
-        data: { comparison: chain },
-      }
-    } finally {
-      await Promise.all(targets.map((t) => t.disconnect().catch(() => undefined)))
-    }
+    return runChainCompareCommand({
+      studio,
+      args,
+      runtime,
+      redactor,
+      omwObjectName,
+      udoType,
+      maxDepth,
+      strictReadiness,
+      format,
+      targetEndpoint,
+      sample,
+      chainEnvs,
+    })
   }
 
   const targetEnv = parseFlag(args, '--target-env=', 'JPY920').trim()
