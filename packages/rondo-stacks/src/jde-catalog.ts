@@ -22,7 +22,8 @@ import {
   verifySessionExecutionEnvelope,
   type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
-import { hasLintErrors, lintStackSpecDeep, preflightStackSpecForPublishAsync } from './lint.ts'
+import { compileExecutablePlanAsync } from './compiled-plan.ts'
+import { hasLintErrors, lintStackSpecDeep } from './lint.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
@@ -1274,11 +1275,11 @@ export async function publishJdeStackSpec(
   options: PublishStackOptions,
   config: StackCatalogConfig = DEFAULT_STACK_CATALOG_CONFIG,
 ): Promise<PublishStackResult> {
-  const preflight = await preflightStackSpecForPublishAsync(spec)
-  if (!preflight.ok) {
-    throw new Error(preflight.message)
+  const compiled = await compileExecutablePlanAsync(spec)
+  if (!compiled.ok) {
+    throw new Error(compiled.message)
   }
-  const parsedSpec = preflight.spec
+  const parsedSpec = compiled.plan.spec
   const prepared = preparePublishRequest(parsedSpec, options)
   if (!prepared.ok) {
     return prepared.result

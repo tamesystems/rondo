@@ -26,6 +26,7 @@ declare const LIVE_GATEWAY_BRAND: unique symbol
 declare const READ_ONLY_HOST_BRAND: unique symbol
 
 const LIVE_GATEWAY_REGISTRY = new WeakSet<object>()
+const READ_ONLY_HOST_REGISTRY = new WeakSet<object>()
 const OFFLINE_MOCK_CLIENT_REGISTRY = new WeakSet<object>()
 
 export interface LiveEffectGateway {
@@ -167,24 +168,25 @@ export function assertRealmPermitsEffect(options: {
   })
 }
 
-/**
- * Wraps an `EnterpriseOne` handle into a frozen `ReadOnlyHost` membrane whose client permits ONLY
- * read-only orchestration queries and read-only AIS service calls. Any mutation dispatch, file
- * upload, or shell write attempt throws `JdeConfigurationError` (`dispatch: 'not-sent'`) with
- * zero calls to the underlying client.
- */
-export function createReadOnlyHostMembrane(
-  enterpriseOne: EnterpriseOne,
-  reason = 'Read-only membrane blocks state-changing EnterpriseOne operations.',
-): ReadOnlyHost {
-  const baseClient = enterpriseOne.client
-  const blocked = (op: string): never => {
-    throw new JdeConfigurationError(`${reason} Blocked "${op}"; nothing was sent.`, {
-      domainCode: 'EFFECT_MODE_BLOCKED',
-    })
-  }
+/** Runtime verification that `value` is a genuine `ReadOnlyHost` membrane or its wrapped `EnterpriseOne`. */
+export function isReadOnlyHost(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && READ_ONLY_HOST_REGISTRY.has(value)
+}
+
+export interface ReadOnlyHostMembraneOptions {
+  readonly reason?: string | undefined
+  readonly allowedReadOrchestrations?: ReadonlySet<string> | undefined
+}
+
+function buildReadOnlyClientMembrane(
+  baseClient: OrchestrationClient,
+  allowedReads: ReadonlySet<string> | undefined,
+  blocked: (op: string) => never,
+): OrchestrationClient {
   const hasCallAis = typeof baseClient.callAISService === 'function'
-  const readOnlyClient: OrchestrationClient = Object.freeze({
+  const baseDiscover = baseClient.discover?.bind(baseClient)
+  const baseCapabilities = baseClient.capabilities?.bind(baseClient)
+  return Object.freeze({
     ...(baseClient.supportsDispatchBarrier === true
       ? { supportsDispatchBarrier: true as const }
       : {}),
@@ -196,7 +198,10 @@ export function createReadOnlyHostMembrane(
       payload: OrchestrationPayload,
       dispatchOptions?: OrchestrationDispatchOptions,
     ) => {
-      if (dispatchOptions?.mode === 'mutation') {
+      if (
+        dispatchOptions?.mode !== 'read' ||
+        (allowedReads !== undefined && !allowedReads.has(orchestration))
+      ) {
         blocked(orchestration)
       }
       return baseClient.invoke(orchestration, payload, dispatchOptions)
@@ -206,23 +211,78 @@ export function createReadOnlyHostMembrane(
           callAISService: async (
             service: string,
             payload?: unknown,
-            options?: AISServiceOptions,
+            aisOptions?: AISServiceOptions,
           ) => {
-            if (!isReadOnlyAisServiceCall(service, payload)) {
+            const sendsFiles = aisOptions?.files !== undefined && aisOptions.files.length > 0
+            if (
+              aisOptions?.mode === 'mutation' ||
+              sendsFiles ||
+              !isReadOnlyAisServiceCall(service, payload)
+            ) {
               blocked(service)
             }
-            return baseClient.callAISService?.(service, payload, options)
+            return baseClient.callAISService?.(service, payload, aisOptions)
           },
         }
       : {}),
+    ...(baseDiscover !== undefined ? { discover: () => baseDiscover() } : {}),
+    ...(baseCapabilities !== undefined ? { capabilities: () => baseCapabilities() } : {}),
   })
+}
+
+/**
+ * Wraps an `EnterpriseOne` handle into a frozen `ReadOnlyHost` membrane whose client permits ONLY
+ * explicit read-only orchestration queries (`mode === 'read'`) and read-only AIS service calls.
+ * Any mutation dispatch, unmodeled invoke, file upload, or shell write capability is structurally
+ * absent or throws `JdeConfigurationError` (`dispatch: 'not-sent'`) with zero calls to the
+ * underlying client.
+ */
+export function createReadOnlyHostMembrane(
+  enterpriseOne: EnterpriseOne,
+  reasonOrOptions?: string | ReadOnlyHostMembraneOptions,
+): ReadOnlyHost {
+  const options: ReadOnlyHostMembraneOptions =
+    typeof reasonOrOptions === 'string' ? { reason: reasonOrOptions } : (reasonOrOptions ?? {})
+  const reason =
+    options.reason ?? 'Read-only membrane blocks state-changing EnterpriseOne operations.'
+  const blocked = (op: string): never => {
+    throw new JdeConfigurationError(`${reason} Blocked "${op}"; nothing was sent.`, {
+      domainCode: 'EFFECT_MODE_BLOCKED',
+    })
+  }
+  const readOnlyClient = buildReadOnlyClientMembrane(
+    enterpriseOne.client,
+    options.allowedReadOrchestrations,
+    blocked,
+  )
+  const readCafeOne = enterpriseOne.readCafeOneInterconnect?.bind(enterpriseOne)
+  const subscribeCafeOne = enterpriseOne.subscribeCafeOneInterconnect?.bind(enterpriseOne)
   const wrapped: EnterpriseOne = Object.freeze({
     user: Object.freeze({ ...enterpriseOne.user }),
     client: readOnlyClient,
+    ...(enterpriseOne.targetIdentity !== undefined
+      ? { targetIdentity: enterpriseOne.targetIdentity }
+      : {}),
+    ...(readCafeOne !== undefined
+      ? {
+          readCafeOneInterconnect: (keyOrId: string, byDescription?: boolean) =>
+            readCafeOne(keyOrId, byDescription),
+        }
+      : {}),
+    ...(subscribeCafeOne !== undefined
+      ? {
+          subscribeCafeOneInterconnect: (
+            listener: (params: Readonly<Record<string, string>>) => void,
+          ) => subscribeCafeOne(listener),
+        }
+      : {}),
   })
-  return Object.freeze({
+  const membrane = Object.freeze({
     isReadOnly: true as const,
     user: wrapped.user,
     enterpriseOne: wrapped,
   }) as unknown as ReadOnlyHost
+  READ_ONLY_HOST_REGISTRY.add(wrapped)
+  READ_ONLY_HOST_REGISTRY.add(membrane)
+  return membrane
 }

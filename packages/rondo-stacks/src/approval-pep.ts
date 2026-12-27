@@ -298,15 +298,54 @@ export function evaluateAndMintApprovalGrant(options: {
   return { ok: true, grant, decision: outcome }
 }
 
-/** Consumes a previously minted `ApprovalGrant`, verifying anti-forgery, single-use, payload hash, and envelope identity. */
+const DEFAULT_MAX_GRANT_AGE_MS = 5 * 60_000
+
+function checkGrantContext(options: {
+  readonly grant: ApprovalGrant
+  readonly policyId: string
+  readonly bindingKey: string
+  readonly payload: unknown
+  readonly envelope: SessionExecutionEnvelope
+  readonly expectedDecision?: ApprovalGrantDecision | undefined
+  readonly nowMs?: number | undefined
+  readonly maxAgeMs?: number | undefined
+}): string | undefined {
+  const { grant, policyId, bindingKey, payload, envelope } = options
+  if (grant.policyId !== policyId || grant.bindingKey !== bindingKey) {
+    return 'Approval grant does not match this approval policy or binding.'
+  }
+  if (options.expectedDecision !== undefined && grant.decision !== options.expectedDecision) {
+    return 'Approval grant decision does not match this action; re-authorize first.'
+  }
+  if (grant.approverUserId.trim().toUpperCase() !== envelope.userId.trim().toUpperCase()) {
+    return 'Approval grant approver does not match the active operator; re-authorize first.'
+  }
+  const nowMs = options.nowMs ?? Date.now()
+  const maxAgeMs = options.maxAgeMs ?? DEFAULT_MAX_GRANT_AGE_MS
+  if (nowMs - grant.issuedAt > maxAgeMs || grant.issuedAt - nowMs > maxAgeMs) {
+    return 'Approval grant expired before dispatch; re-authorize before sending.'
+  }
+  if (grant.canonicalPayloadHash !== computeApprovalPayloadHash(payload)) {
+    return 'Payload changed after approval was granted; re-authorize before sending.'
+  }
+  if (grant.envelopeIdentityKey !== sessionEnvelopeIdentityKey(envelope)) {
+    return 'Operator session context changed after approval was granted; re-authorize first.'
+  }
+  return undefined
+}
+
+/** Consumes a previously minted `ApprovalGrant`, verifying anti-forgery, single-use, payload hash, actor, expiry, and envelope identity. */
 export function consumeApprovalGrant(options: {
   readonly grant: ApprovalGrant
   readonly policyId: string
   readonly bindingKey: string
   readonly payload: unknown
   readonly envelope: SessionExecutionEnvelope
+  readonly expectedDecision?: ApprovalGrantDecision | undefined
+  readonly nowMs?: number | undefined
+  readonly maxAgeMs?: number | undefined
 }): ApprovalPepResult {
-  const { grant, policyId, bindingKey, payload, envelope } = options
+  const { grant } = options
   if (!isApprovalGrant(grant)) {
     return { allowed: false, reason: 'Approval grant is forged or invalid; write refused.' }
   }
@@ -316,24 +355,9 @@ export function consumeApprovalGrant(options: {
       reason: 'Approval grant was already used; re-authorize before retrying.',
     }
   }
-  if (grant.policyId !== policyId || grant.bindingKey !== bindingKey) {
-    return {
-      allowed: false,
-      reason: 'Approval grant does not match this approval policy or binding.',
-    }
-  }
-  const actualHash = computeApprovalPayloadHash(payload)
-  if (grant.canonicalPayloadHash !== actualHash) {
-    return {
-      allowed: false,
-      reason: 'Payload changed after approval was granted; re-authorize before sending.',
-    }
-  }
-  if (grant.envelopeIdentityKey !== sessionEnvelopeIdentityKey(envelope)) {
-    return {
-      allowed: false,
-      reason: 'Operator session context changed after approval was granted; re-authorize first.',
-    }
+  const contextErr = checkGrantContext(options)
+  if (contextErr !== undefined) {
+    return { allowed: false, reason: contextErr }
   }
   CONSUMED_APPROVAL_GRANTS.add(grant)
   return { allowed: true, grant }

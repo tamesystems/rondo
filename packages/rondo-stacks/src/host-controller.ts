@@ -177,7 +177,7 @@ export function isStackEntitled(
   const granted = new Set(
     (operatingContext?.entitlements ?? [])
       .map((entry) => entry.trim().toUpperCase())
-      .filter((entry) => entry !== ''),
+      .filter((entry) => entry !== '' && entry !== '*ALL'),
   )
   return required.some((entry) => granted.has(entry))
 }

@@ -16,6 +16,13 @@ import {
   type ReconcileEvidenceVerdict,
 } from './compare.ts'
 import { readPath } from './eval.ts'
+import {
+  buildEffectCommitment,
+  computeRoleSetHash,
+  computeSpecDigest,
+  type EffectCommitment,
+  type EffectCommitmentAuthority,
+} from './effect-commitment.ts'
 import type { SessionExecutionEnvelope } from './execution-envelope.ts'
 import type { HostOperatingContext } from './host-controller.ts'
 import type { TagQualityFault, TagSnapshot } from './ignition-tags.ts'
@@ -38,6 +45,7 @@ import {
   type BindingTouchesSpec,
   type MutationBinding,
   type QueryBinding,
+  type StackAction,
   type StackSpec,
   type TableBulkActionSpec,
 } from './spec.ts'
@@ -110,9 +118,106 @@ export interface PendingConfirmation {
   readonly bindingKey?: string | undefined
   readonly destination?: string | undefined
   readonly envelope?: SessionExecutionEnvelope | undefined
+  readonly commitment?: EffectCommitment | undefined
   readonly touches?: BindingTouchesSpec | undefined
   readonly facts?: readonly PendingConfirmationFact[] | undefined
   readonly onConfirm: () => void
+}
+
+export function buildSessionCurrentAuthority(options: {
+  readonly spec: StackSpec
+  readonly environment: string
+  readonly userId: string
+  readonly roles?: readonly string[] | undefined
+  readonly branchPlant?: string | undefined
+  readonly destination: string
+  readonly canonicalPayload: unknown
+}): EffectCommitmentAuthority {
+  return {
+    origin:
+      typeof globalThis.location?.origin === 'string' && globalThis.location.origin !== ''
+        ? globalThis.location.origin
+        : 'same-origin',
+    environment: options.environment,
+    userId: options.userId,
+    roleSetHash: computeRoleSetHash(options.roles),
+    branchPlant: options.branchPlant ?? '',
+    specDigest: computeSpecDigest(options.spec),
+    destination: options.destination,
+    canonicalPayload: options.canonicalPayload,
+  }
+}
+
+export function collectConfirmationFacts(
+  resolvedInputs: Readonly<Record<string, unknown>>,
+): readonly PendingConfirmationFact[] {
+  const facts: PendingConfirmationFact[] = []
+  for (const [key, value] of Object.entries(resolvedInputs)) {
+    if (facts.length >= 6) {
+      break
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim()
+      if (trimmed !== '') {
+        facts.push({ key, value: trimmed })
+      }
+    } else if (typeof value === 'number' || typeof value === 'boolean') {
+      facts.push({ key, value: String(value) })
+    }
+  }
+  return facts
+}
+
+export function maybeBuildConfirmationCommitment(options: {
+  readonly mode: 'query' | 'mutation'
+  readonly spec: StackSpec | undefined
+  readonly userId: string | undefined
+  readonly environment: string | undefined
+  readonly roles: readonly string[] | undefined
+  readonly fallbackRole: string | undefined
+  readonly branchPlant: string | undefined
+  readonly destination: string
+  readonly canonicalPayload: unknown
+  readonly title: string
+  readonly facts: readonly PendingConfirmationFact[]
+  readonly now: number
+}): EffectCommitment | undefined {
+  if (options.mode !== 'mutation' || options.spec === undefined || options.userId === undefined) {
+    return undefined
+  }
+  return buildSessionEffectCommitment({
+    spec: options.spec,
+    environment: options.environment ?? '',
+    userId: options.userId,
+    roles: options.roles ?? (options.fallbackRole ? [options.fallbackRole] : []),
+    branchPlant: options.branchPlant,
+    destination: options.destination,
+    canonicalPayload: options.canonicalPayload,
+    title: options.title,
+    facts: options.facts,
+    now: options.now,
+  })
+}
+
+export function buildSessionEffectCommitment(options: {
+  readonly spec: StackSpec
+  readonly environment: string
+  readonly userId: string
+  readonly roles?: readonly string[] | undefined
+  readonly branchPlant?: string | undefined
+  readonly destination: string
+  readonly canonicalPayload: unknown
+  readonly title: string
+  readonly facts?: readonly PendingConfirmationFact[] | undefined
+  readonly now?: number | undefined
+}): EffectCommitment {
+  const authority = buildSessionCurrentAuthority(options)
+  return buildEffectCommitment({
+    ...authority,
+    title: options.title,
+    facts: options.facts,
+    now: options.now,
+  })
 }
 
 export type ActionRunOutcome = 'completed' | 'halted' | 'suspended'
@@ -348,3 +453,34 @@ export interface SessionEpochTicket {
 }
 
 export const INITIAL_RECONCILE_CHECK: ReconcileCheckState = { phase: 'unchecked' }
+
+export function isUiStateAction(
+  action: StackAction,
+): action is Extract<
+  StackAction,
+  { type: 'setState' | 'collection' | 'resetState' | 'navigate' | 'closeDrawer' }
+> {
+  return (
+    action.type === 'setState' ||
+    action.type === 'collection' ||
+    action.type === 'resetState' ||
+    action.type === 'navigate' ||
+    action.type === 'closeDrawer'
+  )
+}
+
+export function isFlowControlAction(
+  action: StackAction,
+): action is Extract<
+  StackAction,
+  { type: 'scanMatch' | 'assert' | 'confirm' | 'feedback' | 'focusField' | 'if' }
+> {
+  return (
+    action.type === 'scanMatch' ||
+    action.type === 'assert' ||
+    action.type === 'confirm' ||
+    action.type === 'feedback' ||
+    action.type === 'focusField' ||
+    action.type === 'if'
+  )
+}

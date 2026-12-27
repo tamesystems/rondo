@@ -40,7 +40,7 @@ export function createSecretString(value: string): SecretString {
 const SAFE_EXACT_KEYS: ReadonlySet<string> = new Set(['tokenprojectname', 'tokenproject'])
 
 const SENSITIVE_FIELD_KEY_RE =
-  /(?:password|passwd|secret|pstoken|accesstoken|refreshtoken|idtoken|sessiontoken|authtoken|jdetoken|apikey|privatekey|signingkey|accesskey|clientsecret|authorization|setcookie|cookie|credential|bearer|privatepem|signingpem)$/i
+  /(?:password|passwd|secret|pstoken|accesstoken|refreshtoken|idtoken|sessiontoken|authtoken|jdetoken|jdeaisauth|apikey|privatekey|signingkey|accesskey|clientsecret|authorization|setcookie|cookie|credential|bearer|privatepem|signingpem)$/i
 
 const SENSITIVE_EXACT_KEY_RE = /^(?:token|pwd|pat|auth|jwt|key)$/i
 
@@ -48,7 +48,7 @@ const PEM_PRIVATE_KEY_RE =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g
 
 const AUTH_HEADER_RE =
-  /\b(Authorization|Proxy-Authorization|Cookie|Set-Cookie|X-API-Key)\s*:\s*[^\r\n;]+/gi
+  /\b(Authorization|Proxy-Authorization|jde-AIS-Auth|Cookie|Set-Cookie|X-API-Key)\s*:\s*[^\r\n;]+/gi
 
 const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi
 
@@ -63,10 +63,10 @@ const URL_QUERY_SECRET_RE =
   /([?&](?:token|ps_?token|access_?token|refresh_?token|id_?token|password|passwd|secret|api_?key|client_?secret|private_?key|authorization|code|rid)=)(?:\[REDACTED\]|[^&#\s"'`]+)/gi
 
 const QUOTED_SECRET_KV_RE =
-  /("(?:[^"\\]*(?:password|passwd|secret|ps_?token|access_?token|refresh_?token|id_?token|api_?key|private_?key|client_?secret|authorization|cookie|credential|token))"\s*:\s*")([^"\\]*)(")/gi
+  /("(?:[^"\\]*(?:password|passwd|secret|ps_?token|access_?token|refresh_?token|id_?token|jde-?ais-?auth|api_?key|private_?key|client_?secret|authorization|cookie|credential|token))"\s*:\s*")([^"\\]*)(")/gi
 
 const PLAIN_SECRET_KV_RE =
-  /\b(password|passwd|ps_?token|access_?token|refresh_?token|id_?token|session_?token|api_?key|client_?secret|private_?key|secret|token)(\s*[:=]\s*)(\[REDACTED\]|[^,\s;&"'`}\]]+)/gi
+  /\b(password|passwd|ps_?token|access_?token|refresh_?token|id_?token|session_?token|jde-?ais-?auth|api_?key|client_?secret|private_?key|secret|token)(\s*[:=]\s*)(\[REDACTED\]|[^,\s;&"'`}\]]+)/gi
 
 const REDACT_DEPTH_MAX = 24
 const KNOWN_SECRET_MIN_LEN = 6

@@ -1,5 +1,6 @@
 import {
   extractAisErrorMessage,
+  isSensitiveFieldKey,
   mapAisServiceUrl,
   type InputsPayload,
   type NameValue,
@@ -205,6 +206,9 @@ function collectQueryParams(payload: unknown): Record<string, string> {
     return params
   }
   for (const [key, value] of Object.entries(payload)) {
+    if (isSensitiveFieldKey(key)) {
+      continue
+    }
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
       params[key] = String(value)
     }

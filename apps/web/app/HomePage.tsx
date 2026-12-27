@@ -38,7 +38,7 @@ const HERO_VALUE =
   'Start read-only in minutes across all 19 Orchestrator UDO families, with no extra servers and no custom base code.'
 
 const PLATFORM_FIT =
-  'JD Edwards EnterpriseOne 9.2 · Tools 9.2.6+ · AIS and Orchestrator active · MIT open source'
+  'JD Edwards EnterpriseOne 9.2 · Tools 9.2.26+ · AIS and Orchestrator active · MIT open source'
 
 const UNDERSTAND: readonly Fact[] = [
   {

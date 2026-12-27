@@ -1,7 +1,7 @@
 import { isSensitiveFieldKey, REDACTED_VALUE } from '@tamesystems/jde-wire'
 import type { EnterpriseUser } from '@tamesystems/rondo-host'
 
-import { serializeSafe } from './secret-box.ts'
+import { createSecretBox, serializeSafe, unboxSecret, type SecretBox } from './secret-box.ts'
 import type { StackSpec } from './spec.ts'
 import type { ActivityLogEntry, ExecutionNotice } from './stack-session.ts'
 
@@ -17,6 +17,38 @@ export interface SupportBundleOptions {
   readonly timestamp?: string | undefined
   /** Optional active session secrets to sweep verbatim from every rendered field. */
   readonly knownSecrets?: readonly string[] | undefined
+  /** Optional boxed session secrets (IFC SecretBox) swept verbatim during bundle generation. */
+  readonly boxedSecrets?: readonly SecretBox[] | undefined
+}
+
+/** Collects sensitive-keyed string values from runtime state into opaque `SecretBox`es for sweeping. */
+export function collectRuntimeSecretBoxes(
+  state: Readonly<Record<string, unknown>> | undefined,
+): readonly SecretBox[] {
+  if (state === undefined) {
+    return []
+  }
+  const boxes: SecretBox[] = []
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 6 || value === null || typeof value !== 'object') {
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        visit(item, depth + 1)
+      }
+      return
+    }
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      if (isSensitiveFieldKey(key) && typeof nested === 'string' && nested.trim().length >= 6) {
+        boxes.push(createSecretBox(nested.trim(), key))
+      } else {
+        visit(nested, depth + 1)
+      }
+    }
+  }
+  visit(state, 0)
+  return boxes
 }
 
 function summarizeActiveFilters(
@@ -53,7 +85,9 @@ function summarizeActiveFilters(
 
 /** Generates a paste-ready ServiceNow / Jira diagnostic report from the live Stack session. */
 export function buildSupportBundle(options: SupportBundleOptions): string {
-  const { spec, user, activeCardId, activity, notice, activeFilters, knownSecrets } = options
+  const { spec, user, activeCardId, activity, notice, activeFilters } = options
+  const unboxed = (options.boxedSecrets ?? []).map((box) => unboxSecret(box, 'ais-auth-header'))
+  const knownSecrets = [...(options.knownSecrets ?? []), ...unboxed]
   const activeCard = spec.cards.find((c) => c.id === activeCardId)
   const ts = options.timestamp ?? new Date().toISOString()
   const scrub = (text: string) => String(serializeSafe(text, { knownSecrets }))

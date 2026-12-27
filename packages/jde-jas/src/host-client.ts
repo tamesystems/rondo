@@ -47,23 +47,49 @@ import {
 // helpers directly so pages stay standalone without loading `e1pagehelper.js`, requiring same-origin
 // hosting with the JAS server. Verified against Tools 9.2.26.2.
 
+function isStrictPlainObject(value: object): value is Record<string, unknown> {
+  if (Object.prototype.toString.call(value) !== '[object Object]') {
+    return false
+  }
+  const proto: unknown = Object.getPrototypeOf(value)
+  if (proto === null || proto === Object.prototype) {
+    return true
+  }
+  // Cross-frame plain objects have a foreign Object.prototype whose constructor is named 'Object'
+  // and whose own prototype is null.
+  return (
+    typeof proto === 'object' &&
+    Object.getPrototypeOf(proto) === null &&
+    (proto as { readonly constructor?: { readonly name?: unknown } }).constructor?.name === 'Object'
+  )
+}
+
 /** Deeply clones plain object/array payloads because `top.AISProxy.callService` mutates `input` in place. */
-function clonePayloadValue(value: unknown, seen: WeakSet<object>): unknown {
+function clonePayloadValue(value: unknown, seen: WeakMap<object, unknown>): unknown {
   if (value === null || typeof value !== 'object') {
     return value
   }
   if (seen.has(value)) {
-    return value
+    return seen.get(value)
   }
   if (Array.isArray(value)) {
-    seen.add(value)
-    return value.map((item) => clonePayloadValue(item, seen))
+    const out: unknown[] = []
+    seen.set(value, out)
+    for (const item of value) {
+      out.push(clonePayloadValue(item, seen))
+    }
+    return out
   }
-  if (isPlainRecord(value)) {
-    seen.add(value)
+  if (isStrictPlainObject(value)) {
     const out: Record<string, unknown> = {}
+    seen.set(value, out)
     for (const [key, nested] of Object.entries(value)) {
-      out[key] = clonePayloadValue(nested, seen)
+      Object.defineProperty(out, key, {
+        value: clonePayloadValue(nested, seen),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      })
     }
     return out
   }
@@ -71,7 +97,7 @@ function clonePayloadValue(value: unknown, seen: WeakSet<object>): unknown {
 }
 
 function clonePayload<T>(payload: T): T {
-  return clonePayloadValue(payload, new WeakSet()) as T
+  return clonePayloadValue(payload, new WeakMap()) as T
 }
 
 interface ResolvedServiceCall {

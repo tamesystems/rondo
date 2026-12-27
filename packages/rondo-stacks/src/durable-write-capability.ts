@@ -1410,12 +1410,15 @@ export async function executeIntent(
   }
   if (transports.destinationPolicy !== undefined) {
     assertDestinationAllowsWrite(
-      transports.e1?.user.environment,
+      transports.e1?.user.environment ?? transports.currentAuthority?.environment,
       transports.destinationPolicy,
       describeIntentTarget(intent),
     )
   }
-  if (transports.commitment !== undefined) {
+  const verifyLiveCommitment = (): void => {
+    if (transports.commitment === undefined) {
+      return
+    }
     if (transports.currentAuthority === undefined) {
       throw new JdeConfigurationError(
         'Refusing write dispatch: currentAuthority is required when verifying an EffectCommitment.',
@@ -1423,7 +1426,23 @@ export async function executeIntent(
       )
     }
     verifyEffectCommitment(transports.commitment, transports.currentAuthority)
+    if (transports.e1 !== undefined) {
+      verifyEffectCommitment(transports.commitment, {
+        ...transports.currentAuthority,
+        userId: transports.e1.user.userId,
+        environment: transports.e1.user.environment ?? '',
+        destination:
+          intent.kind === 'orchestration'
+            ? intent.orchestration
+            : transports.currentAuthority.destination,
+        canonicalPayload:
+          intent.kind === 'orchestration'
+            ? intent.payload
+            : transports.currentAuthority.canonicalPayload,
+      })
+    }
   }
+  verifyLiveCommitment()
   if (transports.expectedKind !== undefined && intent.kind !== transports.expectedKind) {
     throw new JdeConfigurationError(
       `Refusing to execute durable write: ClaimedAttempt is bound to "${intent.kind}", not "${transports.expectedKind}".`,
@@ -1432,9 +1451,7 @@ export async function executeIntent(
   assertExpectedOrchestration(intent, transports.expectedOrchestration)
   const prepared = prepareIntentExecution(intent, transports)
   return dispatchPreparedIntent(attempt, prepared, () => {
-    if (transports.commitment !== undefined && transports.currentAuthority !== undefined) {
-      verifyEffectCommitment(transports.commitment, transports.currentAuthority)
-    }
+    verifyLiveCommitment()
     transports.onHandoffCommitted?.()
   })
 }

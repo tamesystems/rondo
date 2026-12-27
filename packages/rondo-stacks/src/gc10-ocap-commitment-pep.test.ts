@@ -169,10 +169,18 @@ describe('GC-10.1: OCap RehearsalRealm vs LiveRealm & ReadOnlyHost membrane', ()
     const membrane = createReadOnlyHostMembrane(baseE1)
     expect(membrane.isReadOnly).toBe(true)
 
-    const readReply = await membrane.enterpriseOne.client.invoke('ORCH_READ', { inputs: [] })
+    const readReply = await membrane.enterpriseOne.client.invoke(
+      'ORCH_READ',
+      { inputs: [] },
+      { mode: 'read' },
+    )
     expect(readReply).toEqual({ rows: [{ id: 1 }] })
     expect(invokeSpy).toHaveBeenCalledTimes(1)
 
+    // Omitting dispatchOptions.mode MUST fail closed (no bypass!)
+    await expect(
+      membrane.enterpriseOne.client.invoke('ORCH_UNMODELED', { inputs: [] }),
+    ).rejects.toBeInstanceOf(JdeConfigurationError)
     await expect(
       membrane.enterpriseOne.client.invoke('ORCH_WRITE', { inputs: [] }, { mode: 'mutation' }),
     ).rejects.toBeInstanceOf(JdeConfigurationError)

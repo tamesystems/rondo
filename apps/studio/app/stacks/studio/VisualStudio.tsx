@@ -75,6 +75,7 @@ import {
   applyStackPatch,
   buildStackCatalogPrompt,
   createMetadataCacheStore,
+  createReadOnlyHostMembrane,
   createStudioJdeMetadataFacade,
   detectReplyShape,
   evaluateExpr,
@@ -788,13 +789,9 @@ function previewBlockedReply(target: string): Record<string, unknown> {
 
 function previewQueryOrchestrationNames(spec: StackSpec): ReadonlySet<string> {
   const bindings = Object.values(spec.orchestrations)
-  const mutationNames = new Set(
-    bindings.filter((binding) => binding.mode === 'mutation').map((binding) => binding.name),
-  )
+  const mutations = new Set(bindings.filter((b) => b.mode === 'mutation').map((b) => b.name))
   return new Set(
-    bindings
-      .filter((binding) => binding.mode === 'query' && !mutationNames.has(binding.name))
-      .map((binding) => binding.name),
+    bindings.filter((b) => b.mode === 'query' && !mutations.has(b.name)).map((b) => b.name),
   )
 }
 
@@ -1445,7 +1442,10 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
   const renderSurface = (candidateSpec: StackSpec) =>
     renderVisualStudioCanvasSurface({
       spec: candidateSpec,
-      enterpriseOne: opts.enterpriseOne,
+      enterpriseOne: createReadOnlyHostMembrane(opts.enterpriseOne, {
+        reason:
+          'Studio Design canvas runs in a ReadOnlyHost membrane and cannot dispatch live writes.',
+      }).enterpriseOne,
       effectMode,
       viewport: rendererViewport,
       editor,

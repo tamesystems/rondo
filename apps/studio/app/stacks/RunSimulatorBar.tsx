@@ -9,6 +9,7 @@ import {
 import {
   analyzeStackDataFlow,
   classifyJdeOutcome,
+  createReadOnlyHostMembrane,
   detectReplyShape,
   explainJdeCallFailure,
   isOfflineMockEnterpriseOne,
@@ -283,8 +284,16 @@ export function wrapSimulatedEnterpriseOne(
       isCustomRoleFilter(sim.roles))
   const host = simulationHost(base.client, sim.network)
   const bindingLabels = new Map(Object.values(bindings ?? {}).map((b) => [b.name, b.label]))
+  // When overriding user/environment/roles against a live host, strip all shell/write capabilities
+  // via the OCap ReadOnlyHost membrane so shell actions (openE1App, sendE1Email, etc.) are absent.
+  const baseHost: EnterpriseOne = hasIdentityOverride
+    ? createReadOnlyHostMembrane(base, {
+        reason:
+          'Simulator identity/role overrides run in RehearsalRealm and cannot dispatch live writes.',
+      }).enterpriseOne
+    : base
   return {
-    ...base,
+    ...baseHost,
     user,
     ...(hasSimCafeOne
       ? {

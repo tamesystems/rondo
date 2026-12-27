@@ -7,8 +7,10 @@ import {
   type ClaimedAttempt,
   type JournalRecord,
 } from '@tamesystems/durable-effects'
+import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
+import { enforceSessionApprovalPep } from './approval-pep.ts'
 import { releaseBlobOwnerBestEffort } from './blob-store.ts'
 import {
   WriterMayBeLiveError,
@@ -16,6 +18,7 @@ import {
   type MutationCheckpointToken,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
+import { classifyThrown } from './classify.ts'
 import { extractRowsForCompare } from './compare.ts'
 import { evaluateText } from './eval.ts'
 import {
@@ -325,10 +328,41 @@ function buildTransactionHooks(
           | ReturnType<typeof buildOrchestrationPayload>
           | undefined,
       }),
-    invokeMutationStep: (binding: MutationBinding, attempt: ClaimedAttempt) =>
-      host.withCloseGuard(true, () =>
+    invokeMutationStep: async (binding: MutationBinding, attempt: ClaimedAttempt) => {
+      const bindingEntry = Object.entries(spec.orchestrations).find(
+        ([, candidate]) => candidate === binding,
+      )
+      const bindingKey = bindingEntry?.[0] ?? binding.name
+      const activeEnv = ticket.envelope
+      if (activeEnv !== undefined) {
+        const rawPayload = (attempt.payload as { readonly resolvedInputs?: unknown } | null)
+          ?.resolvedInputs
+        const resolvedInputs =
+          typeof rawPayload === 'object' && rawPayload !== null && !Array.isArray(rawPayload)
+            ? (rawPayload as Readonly<Record<string, unknown>>)
+            : {}
+        const pep = enforceSessionApprovalPep({
+          spec,
+          bindingKey,
+          resolvedInputs,
+          ctx: RP.buildFrozenEvalContext(plan, {}, spec),
+          envelope: activeEnv,
+          nowMs: host.env.now(),
+        })
+        if (!pep.allowed) {
+          const error = new JdeConfigurationError(pep.reason, { domainCode: 'APPROVAL_DENIED' })
+          return {
+            kind: 'thrown' as const,
+            mode: 'mutation' as const,
+            error,
+            thrown: classifyThrown(error),
+          }
+        }
+      }
+      return host.withCloseGuard(true, () =>
         invokeMutation(e1, binding, attempt, { effectMode: host.env.effectMode }),
-      ),
+      )
+    },
     onApplyTargetState: (stateKey: string, value: unknown) => {
       ticket.commit(() => {
         host.setStateRecord({ ...host.getState(), [stateKey]: value })
@@ -1520,6 +1554,19 @@ export async function syncSessionOfflineQueue(
                 }
               }
               const startedAt = host.env.now()
+              if (binding.mode === 'mutation' && ticketEnvelope !== undefined) {
+                const pep = enforceSessionApprovalPep({
+                  spec: ticketSpec,
+                  bindingKey: entry.bindingKey,
+                  resolvedInputs: entry.resolvedInputs,
+                  ctx: host.context(),
+                  envelope: ticketEnvelope,
+                  nowMs: startedAt,
+                })
+                if (!pep.allowed) {
+                  return { status: 'failure', message: pep.reason }
+                }
+              }
               const invoked =
                 binding.mode === 'mutation'
                   ? await invokeMutation(ticketE1, binding, attempt, {

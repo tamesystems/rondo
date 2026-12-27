@@ -83,6 +83,7 @@ export {
   formatRehearsalBlockedMessage,
   isLiveEffectGateway,
   isOfflineMockEnterpriseOne,
+  isReadOnlyHost,
   markOfflineMockEnterpriseOne,
   type EffectRealm,
   type LiveEffectGateway,
@@ -1074,7 +1075,11 @@ export {
   type SpreadsheetStackOptions,
   type StarterStackOptions,
 } from './starter.ts'
-export { buildSupportBundle, type SupportBundleOptions } from './support-bundle.ts'
+export {
+  buildSupportBundle,
+  collectRuntimeSecretBoxes,
+  type SupportBundleOptions,
+} from './support-bundle.ts'
 export {
   canTransitionSessionFsm,
   isSessionBusyPhase,

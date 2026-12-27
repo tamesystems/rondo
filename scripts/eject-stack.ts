@@ -5,11 +5,12 @@ import { parse as parseYaml } from 'yaml'
 
 import {
   ADDRESS_BOOK_STACK,
+  compileExecutablePlanAsync,
   hasLintErrors,
   HELD_ORDERS_STACK,
   lintStackSpec,
   parseStackSpec,
-  preflightStackSpecForPublishAsync,
+  validateHermeticEjectPackageJson,
   type StackSpec,
 } from '../packages/rondo-stacks/src/core.ts'
 
@@ -594,6 +595,15 @@ function writeEjectedClassicPage(
   const baseConfig = standalone
     ? standaloneConfigFiles(slug, spec.meta.title, versionDefine, resolve('.'))
     : configFiles(slug, spec.meta.title, versionDefine)
+  if (standalone) {
+    const parsedPkg = JSON.parse(baseConfig['package.json'] ?? '{}') as Record<string, unknown>
+    const hermetic = validateHermeticEjectPackageJson(parsedPkg)
+    if (!hermetic.ok) {
+      throw new Error(
+        `Standalone eject package.json is not hermetic: ${hermetic.leakedSpecifiers.join('; ')}`,
+      )
+    }
+  }
   const files = { ...baseConfig, ...appFiles(slug, spec, versionDefine) }
   const written: string[] = []
   for (const [relativePath, content] of Object.entries(files)) {
@@ -803,12 +813,13 @@ async function main(): Promise<void> {
     process.stderr.write(`${parsed}\n`)
     process.exit(1)
   }
-  const spec = loadSpec(parsed.source)
-  const preflight = await preflightStackSpecForPublishAsync(spec)
-  if (!preflight.ok) {
-    process.stderr.write(`${preflight.message}\n`)
+  const rawSpec = loadSpec(parsed.source)
+  const compiled = await compileExecutablePlanAsync(rawSpec)
+  if (!compiled.ok) {
+    process.stderr.write(`${compiled.message}\n`)
     process.exit(1)
   }
+  const spec = compiled.plan.spec
   const target = parsed.target ?? 'e1'
   const root = resolve('.')
   const written = ejectStack({

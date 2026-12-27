@@ -242,10 +242,15 @@ import type {
 import { pasteTargetRow } from './table-row-model.ts'
 import { collectTableValidationErrors, readAllowedUrlParams } from './table-utils.ts'
 import {
+  buildSessionCurrentAuthority,
+  collectConfirmationFacts,
   countRenderedRows,
   INITIAL_RECONCILE_CHECK,
+  isFlowControlAction,
+  isUiStateAction,
   isValidReconcileVerdict,
   matchesReadback,
+  maybeBuildConfirmationCommitment,
   ReactiveQueryFailureError,
   type AcknowledgeReconcileOptions,
   type AcknowledgeRecoveredBulkOptions,
@@ -725,6 +730,7 @@ export class StackSession {
     readonly actionLabel: string
     readonly bindingKey?: string | undefined
     readonly destination?: string | undefined
+    readonly commitment?: PendingConfirmation['commitment']
     readonly touches?: BindingTouchesSpec | undefined
     readonly facts?: readonly PendingConfirmationFact[] | undefined
     readonly run: () => Promise<boolean | void>
@@ -746,6 +752,7 @@ export class StackSession {
       ...(options.bindingKey !== undefined ? { bindingKey: options.bindingKey } : {}),
       ...(options.destination !== undefined ? { destination: options.destination } : {}),
       ...(envelope !== undefined ? { envelope } : {}),
+      ...(options.commitment !== undefined ? { commitment: options.commitment } : {}),
       ...(options.touches !== undefined ? { touches: options.touches } : {}),
       ...(options.facts !== undefined && options.facts.length > 0 ? { facts: options.facts } : {}),
       onConfirm: () => {
@@ -4395,6 +4402,7 @@ export class StackSession {
     dispatchedSpecId: string,
     startedAt: number,
     item?: Record<string, unknown>,
+    commitment?: PendingConfirmation['commitment'],
   ): Promise<{
     readonly ok: boolean
     readonly outcomeStatus: JdeOutcomeStatus
@@ -4412,6 +4420,18 @@ export class StackSession {
     if (unit === undefined) {
       return { ok: false, outcomeStatus: 'failure', stale: false }
     }
+    const currentAuthority =
+      commitment && this.#spec
+        ? buildSessionCurrentAuthority({
+            spec: this.#spec,
+            environment: e1.user.environment ?? '',
+            userId: e1.user.userId,
+            roles: this.#activeRoles ?? (e1.user.role ? [e1.user.role] : []),
+            branchPlant: ticket.branchPlant,
+            destination: binding.name,
+            canonicalPayload: prepared.payload,
+          })
+        : undefined
     const result = await dispatchPreparedMutation<InvokeBindingReplied>({
       unit,
       env: this.#env,
@@ -4421,6 +4441,8 @@ export class StackSession {
         this.#withCloseGuard(true, async () => {
           const invoked = await invokeMutation(e1, binding, attempt, {
             effectMode: this.#env.effectMode,
+            commitment,
+            currentAuthority,
           })
           if (invoked.kind === 'thrown') {
             throw invoked.error
@@ -4723,6 +4745,7 @@ export class StackSession {
       readonly payload: ReturnType<typeof buildOrchestrationPayload>
       readonly inputsSummary: string
     }>,
+    commitment?: PendingConfirmation['commitment'],
   ): Promise<boolean> {
     const env = preparedArg ?? this.#prepareCallInput(action, binding, item)
     if (env === undefined) {
@@ -4770,6 +4793,7 @@ export class StackSession {
               dispatchedSpecId,
               startedAt,
               item,
+              commitment,
             )
           }
           case 'query':
@@ -4792,26 +4816,6 @@ export class StackSession {
     return this.#afterCallFinished(outcome.ok, outcome.outcomeStatus, binding, action, item)
   }
 
-  #collectConfirmationFacts(
-    resolvedInputs: Readonly<Record<string, unknown>>,
-  ): readonly PendingConfirmationFact[] {
-    const facts: PendingConfirmationFact[] = []
-    for (const [key, value] of Object.entries(resolvedInputs)) {
-      if (facts.length >= 6) {
-        break
-      }
-      if (typeof value === 'string') {
-        const trimmed = value.trim()
-        if (trimmed !== '') {
-          facts.push({ key, value: trimmed })
-        }
-      } else if (typeof value === 'number' || typeof value === 'boolean') {
-        facts.push({ key, value: String(value) })
-      }
-    }
-    return facts
-  }
-
   #requestConfirmation(
     action: CallAction,
     binding: OrchestrationBinding,
@@ -4822,17 +4826,34 @@ export class StackSession {
     if (prepared === undefined) {
       return
     }
+    const title = binding.confirmTitle ?? `Confirm ${binding.label}?`
+    const facts = collectConfirmationFacts(prepared.evaluatedPayload.resolvedInputs)
+    const commitment = maybeBuildConfirmationCommitment({
+      mode: binding.mode,
+      spec: this.#spec,
+      userId: this.#e1?.user.userId,
+      environment: this.#e1?.user.environment,
+      roles: this.#activeRoles,
+      fallbackRole: this.#e1?.user.role,
+      branchPlant: this.#branchPlant,
+      destination: binding.name,
+      canonicalPayload: prepared.evaluatedPayload.payload,
+      title,
+      facts,
+      now: this.#env.now(),
+    })
     this.#promptConfirm({
-      title: binding.confirmTitle ?? `Confirm ${binding.label}?`,
+      title,
       message:
         binding.confirmMessage ??
         `Run ${binding.name} in JD Edwards EnterpriseOne as ${this.#e1?.user.userId ?? ''}?`,
       actionLabel: binding.confirmActionLabel ?? binding.label,
       bindingKey: action.binding,
+      commitment,
       touches: binding.touches,
-      facts: this.#collectConfirmationFacts(prepared.evaluatedPayload.resolvedInputs),
+      facts,
       confirmToken: prepared.confirmToken,
-      run: () => this.#executeCall(action, binding, item, prepared),
+      run: () => this.#executeCall(action, binding, item, prepared, commitment),
       remaining,
       item,
     })
@@ -5782,21 +5803,6 @@ export class StackSession {
     return true
   }
 
-  #isUiStateAction(
-    action: StackAction,
-  ): action is Extract<
-    StackAction,
-    { type: 'setState' | 'collection' | 'resetState' | 'navigate' | 'closeDrawer' }
-  > {
-    return (
-      action.type === 'setState' ||
-      action.type === 'collection' ||
-      action.type === 'resetState' ||
-      action.type === 'navigate' ||
-      action.type === 'closeDrawer'
-    )
-  }
-
   #runUiStateAction(
     spec: StackSpec,
     action: Extract<
@@ -5970,22 +5976,6 @@ export class StackSession {
     this.#emitFeedback(action.tone, message, speak)
     this.#onChange()
     return true
-  }
-
-  #isFlowControlAction(
-    action: StackAction,
-  ): action is Extract<
-    StackAction,
-    { type: 'scanMatch' | 'assert' | 'confirm' | 'feedback' | 'focusField' | 'if' }
-  > {
-    return (
-      action.type === 'scanMatch' ||
-      action.type === 'assert' ||
-      action.type === 'confirm' ||
-      action.type === 'feedback' ||
-      action.type === 'focusField' ||
-      action.type === 'if'
-    )
   }
 
   async #runFlowControlAction(
@@ -6193,10 +6183,10 @@ export class StackSession {
     if (this.#isShellHostAction(action)) {
       return this.#runShellHostAction(action, item)
     }
-    if (this.#isUiStateAction(action)) {
+    if (isUiStateAction(action)) {
       return this.#runUiStateAction(spec, action, item)
     }
-    if (this.#isFlowControlAction(action)) {
+    if (isFlowControlAction(action)) {
       return this.#runFlowControlAction(action, remaining, item)
     }
     switch (action.type) {

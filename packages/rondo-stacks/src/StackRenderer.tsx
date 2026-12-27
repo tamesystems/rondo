@@ -97,7 +97,7 @@ import {
   type ReconcileCheckState,
 } from './stack-session.ts'
 import { renderStackBlock, type StackCanvasEditor } from './StackBlocks.tsx'
-import { buildSupportBundle } from './support-bundle.ts'
+import { buildSupportBundle, collectRuntimeSecretBoxes } from './support-bundle.ts'
 
 export interface StackRendererProps {
   readonly spec: StackSpec
@@ -468,6 +468,26 @@ function renderConfirmTouches(touches: readonly string[]): RemixNode {
   )
 }
 
+function renderConfirmContextMeta(pending: PendingConfirmation, ctx: EvalContext): RemixNode {
+  const display = pending.commitment?.display
+  const loadedRoles = (ctx.roles ?? []).join(', ')
+  return (
+    <div
+      role="group"
+      aria-label="Target environment and user"
+      data-commitment-digest={pending.commitment?.digest}
+      mix={operatingContextMeta}
+    >
+      {renderContextMetaItem(
+        'Environment',
+        display?.environment ?? ctx.user.environment?.trim() ?? '',
+      )}
+      {renderContextMetaItem('User', display?.userId ?? ctx.user.userId.trim())}
+      {renderContextMetaItem('Role', ctx.user.role?.trim() || loadedRoles)}
+    </div>
+  )
+}
+
 function renderConfirmModal(
   spec: StackSpec,
   pending: PendingConfirmation | undefined,
@@ -478,9 +498,6 @@ function renderConfirmModal(
   if (pending === undefined) {
     return null
   }
-  const { environment, userId, role } = ctx.user
-  // A sign-in with no role names every effective role the user acts under.
-  const loadedRoles = (ctx.roles ?? []).join(', ')
   const touches = listBindingTouches(pending.touches)
   return (
     <ModalDialog
@@ -503,11 +520,7 @@ function renderConfirmModal(
           <Banner tone="warning" headline={offlineNote} />
         </section>
       ) : null}
-      <div role="group" aria-label="Target environment and user" mix={operatingContextMeta}>
-        {renderContextMetaItem('Environment', environment?.trim() ?? '')}
-        {renderContextMetaItem('User', userId.trim())}
-        {renderContextMetaItem('Role', role?.trim() || loadedRoles)}
-      </div>
+      {renderConfirmContextMeta(pending, ctx)}
       {renderConfirmDestinationMeta(spec, pending)}
       {renderConfirmTouches(touches)}
       {renderConfirmFacts(spec, pending)}
@@ -2401,6 +2414,7 @@ function renderRuntimeOverlays(options: {
             activity: snap.activity,
             notice: snap.notice,
             activeFilters: collectActiveFilterState(snap.state),
+            boxedSecrets: collectRuntimeSecretBoxes(snap.state),
           })
           void navigator.clipboard?.writeText(report)
         },
@@ -2905,6 +2919,7 @@ function renderStackBody(options: {
       activity: snap.activity,
       notice: snap.notice,
       activeFilters: collectActiveFilterState(snap.state),
+      boxedSecrets: collectRuntimeSecretBoxes(snap.state),
     })
     void navigator.clipboard?.writeText(report)
   }

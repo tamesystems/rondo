@@ -1,5 +1,6 @@
 import {
   buildAisOrchestrationUrl,
+  isSensitiveFieldKey,
   JdeError,
   mapAisServiceUrl,
   parseAisEndpoint,
@@ -156,7 +157,7 @@ function buildQueryParams(payload: unknown, auth: AisRestAuth): Record<string, s
       ? { ...base, deviceName: auth.session.deviceName }
       : (attachAuthFields(base, auth) as Record<string, unknown>)
   for (const [key, val] of Object.entries(fields)) {
-    if (key.toLowerCase() === 'token') {
+    if (isSensitiveFieldKey(key)) {
       continue
     }
     if (val !== undefined && val !== null) {

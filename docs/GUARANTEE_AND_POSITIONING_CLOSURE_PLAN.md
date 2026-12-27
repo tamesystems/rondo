@@ -51,14 +51,14 @@ Every wave below enforces these cross-cutting structural invariants instead of a
 
 Goal: First harden the CI/architecture harness so unwired gates and helper-only tests can never pass again (`SOL-13`, `SOL-19`), then replace optional `publishGate` lint + bare-`SUCCESS` confirmation with a branded compiled plan (`SOL-01`) and fail-closed business witnesses (`SOL-03`).
 
-- [x] **GC-9.1 — Entrypoint-Only Witness Gate, Wiring-Sabotage Mutants & Pit-of-Success Fitness Functions (`SOL-13`, `SOL-19`)** *(committed at `defcc448`; verified via `guarantee-evidence.test.ts`, `effect-gateway.test.ts`, `architecture.test.ts`)*
+- [ ] ** — Entrypoint-Only Witness Gate, Wiring-Sabotage Mutants & Pit-of-Success Fitness Functions (`SOL-13`, `SOL-19`)** *(committed at `defcc448`; verified via `guarantee-evidence.test.ts`, `effect-gateway.test.ts`, `architecture.test.ts`)*
   - **Targets:** `scripts/guarantee-evidence.ts`, `scripts/guarantee-evidence.test.ts`, `scripts/architecture.test.ts`, `scripts/effect-gateway.ts`, `scripts/oxlint-e1-rules-plugin.mjs`, `docs/verifiability/ratchet-baseline.json`.
   - **Architecture:**
     - Upgrade `guarantee-evidence.ts` with Oxc AST witness validation: ban helper-only witnesses (`isCopilotProviderAllowed` / direct `lintStackSpec`), ban test-only safety flags (`{ publishGate: true }`), ban `dev-mock` imports in contract witnesses, ban `happy-dom` for geometry/storage witnesses, and require execution-backed hashed receipts + explicit wiring-sabotage mutants per guarantee class.
     - Add Oxc fitness functions banning optional boolean safety flags (`publishGate?`, `strict?`, `enforce?`), expanding `effect-gateway.ts` to cover `apps/`, `packages/*/src/`, and `scripts/`, and freezing the 4 monolith LOC baselines (`VisualStudio.tsx`, `OrchestratorStudio.tsx`, `stack-session.ts`, `FlowCanvas.tsx`) under a net-negative-per-PR ratchet.
   - **Acceptance:** Negative-control fixtures in `guarantee-evidence.test.ts` prove rejection of helper-only witnesses, test-only flags, `dev-mock`, `happy-dom` storage/geometry claims, stale receipts, and surviving wiring mutants.
 
-- [x] **GC-9.2 — Certified 4-Phase Compiler Pipeline (`CompiledExecutablePlan`) & Field-Disposition Ledger (`SOL-01`, M11)** *(committed at `defcc448`; `CompiledExecutablePlan` + `FIELD_DISPOSITION_LEDGER` + strict publish gates across all 7 production entrypoints + `runTransaction.onFailure` + fail-closed UA + all 23 templates compiling cleanly)*
+- [ ] ** — Certified 4-Phase Compiler Pipeline (`CompiledExecutablePlan`) & Field-Disposition Ledger (`SOL-01`, M11)** *(committed at `defcc448`; `CompiledExecutablePlan` + `FIELD_DISPOSITION_LEDGER` + strict publish gates across all 7 production entrypoints + `runTransaction.onFailure` + fail-closed UA + all 23 templates compiling cleanly)*
   - **Targets:** `packages/rondo-stacks/src/spec.ts`, `lint.ts`, `stack-ir.ts`, `stack-session.ts`, `transaction-runner.ts`, `session-transactions.ts`, `jde-catalog.ts`, `promotion.ts`, `static-typecheck.ts`, `script-capabilities.ts`, `apps/studio/app/stacks/App.tsx`, `PublishPlayerModal.tsx`, `VisualStudio.tsx`, `scripts/bake-stack.ts`, `scripts/eject-stack.ts`, `scripts/stacks-mcp.ts`.
   - **Architecture:**
     - Introduce branded phases `StackSource → CheckedStack → PublishedStack → CompiledExecutablePlan` (opaque module-private brand; zero casts outside compiler constructor). Delete `publishGate?: boolean` completely; keep a separate non-executable `diagnoseDraftStack` solely for live Studio authoring hints.
@@ -81,14 +81,14 @@ Goal: First harden the CI/architecture harness so unwired gates and helper-only 
 
 Goal: Replace scattered mode/role/destination flags with object-capability absence (`SOL-02`), WYSIWYS cryptographic confirmation commitments (`SOL-05`), and execution-boundary PEP/PDP approval receipts (`SOL-08`).
 
-- [x] **GC-10.1 — Object-Capability `RehearsalRealm` vs `LiveEffectGateway` & Read-Only Membranes (`SOL-02`, M5)** *(committed at `1c5c8d5e`)*
+- [ ] ** — Object-Capability `RehearsalRealm` vs `LiveEffectGateway` & Read-Only Membranes (`SOL-02`, M5)** *(committed at `1c5c8d5e`)*
   - **Targets:** `packages/rondo-stacks/src/bulk-recovery.ts`, `durable-write-capability.ts`, `stack-session.ts`, `prepared-dispatch.ts`, `script-runner.ts`, `apps/studio/app/stacks/RunSimulatorBar.tsx`, `apps/studio/app/stacks/App.tsx`, `scripts/architecture.test.ts`.
   - **Architecture:**
     - Split runtime realms into `RehearsalRealm` (`preview`, `design`, `read-only`, `simulation`, `demo` — holding ONLY a frozen `ReadOnlyHost` membrane with zero write/print/tag/shell/journal-write methods) vs `LiveRealm` (sole owner of `LiveEffectGateway` closure).
     - Ban `isWriteBlockedEffectMode` / boolean `effectMode` permission branches via Oxc AST; route `#triggerOnEnter`, `onChange`, `/widget.ais`, scripts, and `RunSimulatorBar` strictly through `ReadOnlyHost` membranes (simulator overrides become scenario data and force `RehearsalRealm`).
   - **Acceptance:** Black-box matrix across every action kind × every non-live mode (`preview`, `design`, `read-only`, `simulation`, `demo`) + `onEnter`/scripts/simulator against live transport spies records **zero** transport/shell/print/tag/claim calls; Oxc AST blocks reintroducing mode-flag branches.
 
-- [x] **GC-10.2 — Provenance-Typed Identity, Unified PY/PD Write Gate & WYSIWYS `EffectCommitment` (`SOL-05`, M3)** *(committed at `1c5c8d5e`)*
+- [ ] ** — Provenance-Typed Identity, Unified PY/PD Write Gate & WYSIWYS `EffectCommitment` (`SOL-05`, M3)** *(committed at `1c5c8d5e`)*
   - **Targets:** `packages/rondo-stacks/src/identity-provenance.ts` (new), `effect-commitment.ts` (new), `stack-session.ts`, `StackRenderer.tsx`, `prepared-dispatch.ts`, `durable-write-capability.ts`, `packages/rondo-ignition-web/src/IgnitionStackHost.tsx`, `apps/player/app/player/App.tsx`, `apps/player-android/src/App.tsx`, `apps/studio/app/stacks/PublishPlayerModal.tsx`, `PromotionWizardModal.tsx`, `packages/rondo-packager/src/portal-gateway.ts`.
   - **Architecture:**
     - Separate `DisplayIdentity` from opaque `ServerAttestedIdentity` (compile-time error to feed Ignition `props.user`/`props.roles` or `RunSimulatorBar` overrides into live sinks).
@@ -96,7 +96,7 @@ Goal: Replace scattered mode/role/destination flags with object-capability absen
     - Build frozen `EffectCommitment` (JCS+SHA-256 digest over `origin`, `env`, `user`, `roleSetHash`, `branch`, `specDigest`, `destination`, `canonicalPayload`); render every confirmation modal strictly from `commitment.display` and re-verify the digest inside the lowest transport sink immediately before sending (no post-confirm re-resolution). Upgrade Portal Gateway invite/approval tokens to v2 caveat claims bound to `origin`/`env`/`specDigest`/`orchestration`/`inputsDigest`/`aud`/`actor`.
   - **Acceptance:** Mutating any authority field (origin, env, user, roleSetHash, branch, specDigest, printer/tag/UBE target, payload) between confirm and dispatch blocks with zero transport calls; WYSIWYS test hashes rendered modal fields against dispatched commitment digest; PY/PD/blank writes fail closed across all hosts.
 
-- [x] **GC-10.3 — Session-Level PEP/PDP Approvals, Payload-Bound Receipts & Epoch-Scoped Entitlements (`SOL-08`, M5/M6)** *(committed at `1c5c8d5e`)*
+- [ ] ** — Session-Level PEP/PDP Approvals, Payload-Bound Receipts & Epoch-Scoped Entitlements (`SOL-08`, M5/M6)** *(committed at `1c5c8d5e`)*
   - **Targets:** `packages/rondo-stacks/src/approvals.ts`, `approval-decision.ts`, `stack-session.ts`, `host-controller.ts`, `jde-catalog.ts`, `lint.ts`, `packages/rondo-ignition-web/src/IgnitionStackHost.tsx`, `apps/player-android/src/App.tsx`, `catalog.ts`, `packages/rondo-packager/src/portal-gateway.ts`.
   - **Architecture:**
     - Enforce `spec.approvals` in a session-level PEP before any claim/transport dispatch across `decisionBar`, scripts, transactions, bulk actions, and Portal Gateway callbacks: require an opaque, single-use `ApprovalGrant` receipt bound to `(policyId, tierId, canonicalPayloadHash, amount, approver, requester)` enforcing SOX `approver ≠ requester` SoD, required reject reason, and tier authorization.
@@ -110,7 +110,7 @@ Goal: Replace scattered mode/role/destination flags with object-capability absen
 
 Goal: Eliminate cross-record M2 races by unifying the durable domain (`SOL-04`), establish TUF-grade key lifecycle & server-side catalog CAS (`SOL-07`), and enforce IFC non-interference secret containment (`SOL-06`).
 
-- [x] **GC-11.1 — Single-Writer / Single-Transaction Durable Domain, Unified Recovery & Schema Epoch (`SOL-04`, M2)** *(committed at `7b857d60`)*
+- [ ] ** — Single-Writer / Single-Transaction Durable Domain, Unified Recovery & Schema Epoch (`SOL-04`, M2)** *(committed at `7b857d60`)*
   - **Targets:** `packages/durable-effects/src/`, `packages/rondo-stacks/src/run-store.ts`, `bulk-recovery.ts`, `offline-queue.ts`, `jde-catalog.ts`, `stack-session.ts`, `StackRenderer.tsx`, `packages/rondo-orchestrator/src/`, `apps/studio/app/stacks/PublishPlayerModal.tsx`, `PromotionWizardModal.tsx`, `packages/rondo-packager/src/portal-gateway.ts`.
   - **Architecture:**
     - Add `meta.schemaEpoch` + `minWriterProtocol` + a multi-key transactional command port to `durable-effects` (one writer lock + one real storage transaction per command).
@@ -119,7 +119,7 @@ Goal: Eliminate cross-record M2 races by unifying the durable domain (`SOL-04`),
     - Add versioned upcasters + frozen format fixtures so upgrades preserve every unresolved `pending`/`uncertain` claim intact and blocking.
   - **Acceptance:** Linearizability & multi-tab race tests over `StartRun`, `ClaimEffect`, bulk, offline drain, Studio, and Catalog prove at most one live claim per conflict scope and zero lost/unreconcilable claims across reload or schema upgrade.
 
-- [x] **GC-11.2 — Uptane/TUF Key Lifecycle, Server-Side `F55STACKS` CAS & Mode B Signed Trust (`SOL-07`, M6/M7)** *(committed at `7b857d60`)*
+- [ ] ** — Uptane/TUF Key Lifecycle, Server-Side `F55STACKS` CAS & Mode B Signed Trust (`SOL-07`, M6/M7)** *(committed at `7b857d60`)*
   - **Targets:** `packages/rondo-stacks/src/spec-signing.ts`, `jde-catalog.ts`, `host-controller.ts`, `docs/jde-setup-kit/F55STACKS_TABLE_SPEC.md`, `CATALOG_ORCHESTRATIONS.md`, `scripts/build-jde-setup-kit.ts`, `scripts/trust-keygen.ts`, `scripts/bake-stack.ts`, `apps/studio/app/stacks/App.tsx`.
   - **Architecture:**
     - Model explicit key states (`active` / `retired` / `compromised` with revocation timestamp + old+new threshold root rotation) so `retired` keys verify historical rollbacks while `compromised` keys reject unless backed by a pre-revocation trusted timestamp.
@@ -127,7 +127,7 @@ Goal: Eliminate cross-record M2 races by unifying the durable domain (`SOL-04`),
     - Fix `loadPublishedStackForRemix` `verifyOptions`; per `DECIDE-6`, either bake signed Mode B envelopes + SRI hashes verified at boot (failing bake on pin-only without signer) or remove/reject inert `--trust-manifest`/`--trust-key` flags.
   - **Acceptance:** Concurrent publish/rollback tests produce exactly one winner + one conflict; retired key verifies historical rollback; compromised key rejects without pre-revocation proof; head rollback/mix-and-match rejected; Mode B tamper rejected at boot.
 
-- [x] **GC-11.3 — IFC `SecretBox`, Allowlist `serializeSafe`, Non-Interference Canaries & Auth Hardening (`SOL-06`, M8)** *(committed at `7b857d60`)*
+- [ ] ** — IFC `SecretBox`, Allowlist `serializeSafe`, Non-Interference Canaries & Auth Hardening (`SOL-06`, M8)** *(committed at `7b857d60`)*
   - **Targets:** `packages/rondo-stacks/src/support-bundle.ts`, `prepared-dispatch.ts`, `mutation-checkpoint-journal.ts`, `offline-queue.ts`, `draft-store.ts`, `read-snapshot-store.ts`, `studio-durable-journal.ts`, `packages/rondo-orchestrator/src/draft-workspace.ts`, `packages/jde-orchestrator/src/env-compare.ts`, `packages/jde-ais/src/ais-rest-client.ts`, `oidc.ts`, `packages/rondo-packager/src/portal-gateway.ts`, `apps/player-android/src/auth/secure-session.ts`, `packages/rondo-ignition-module/gateway/`.
   - **Architecture:**
     - Introduce opaque `SecretBox`/`SecretRef` (unboxable only inside allowlisted `AuthSink` modules) + allowlist `serializeSafe` + AST rules banning `JSON.stringify`, raw `Error.message`/`rawBody`/`technicalDetail`, and unredacted persistence DTOs across all stores, Connector/all-19-family drafts, support bundles, and Compare diffs/rollback manifests.
@@ -141,7 +141,7 @@ Goal: Eliminate cross-record M2 races by unifying the durable domain (`SOL-04`),
 
 Goal: Unify Studio UI, CLI, and MCP onto one soundy program-analysis & semantic-diff engine (`SOL-11`) so Understand and Compare are accurate, fast, and honest on real 1,000-UDO multi-host estates.
 
-- [x] **GC-12.1 — Unified `createUnderstandEngine` & 6-Tag Epistemic Provenance Lattice (`SOL-11`)** *(committed at `1d3ebb6c`)*
+- [ ] ** — Unified `createUnderstandEngine` & 6-Tag Epistemic Provenance Lattice (`SOL-11`)** *(committed at `1d3ebb6c`)*
   - **Targets:** `packages/rondo-orchestrator/src/effects.ts`, `explorer.ts`, `impact-map.ts`, `ImpactMapView.tsx`, `OrchestratorStudio.tsx`, `packages/jde-orchestrator/src/family-schema.ts`, `scenario-count.ts`, `scripts/orch-cli.ts`, `scripts/mcp-orchestrator.ts`.
   - **Architecture:**
     - Build `createUnderstandEngine` in `rondo-orchestrator/core` exposing `callers`, `footprint`, `risk`, `impact`, `narrative`, `compare` with a 6-tag provenance lattice (`ObservedWire ⊐ DerivedCallGraph ⊐ HeuristicText` + `Completeness = Closed | Open(OpaqueScript | UnscannedExternal | ReadDenied)`). Gate all `must` claims (`read-only`, `no callers`, `identical`) strictly on `Completeness = Closed`.
@@ -149,12 +149,12 @@ Goal: Unify Studio UI, CLI, and MCP onto one soundy program-analysis & semantic-
     - Route Studio UI, CLI, and MCP through `createUnderstandEngine` (AST-banning ad-hoc raw composition in `scripts/`), fixing empty live CLI/MCP `footprint`/`impact`.
   - **Acceptance:** Differential parity tests prove identical results across UI, CLI, and MCP on the same fixtures; property tests prove `read-only` is never returned when `OpaqueScript`/`ReadDenied`/open closure exists; live 9.2.26.2 fixture has zero false `NONE` warnings.
 
-- [x] **GC-12.2 — Definition-Derived Reverse Callers, Partial-Permission Isolation & 1,000-UDO Estate Scale (`SOL-11`)** *(committed at `1d3ebb6c`)*
+- [ ] ** — Definition-Derived Reverse Callers, Partial-Permission Isolation & 1,000-UDO Estate Scale (`SOL-11`)** *(committed at `1d3ebb6c`)*
   - **Targets:** `packages/rondo-orchestrator/src/explorer.ts`, `OrchestratorStudio.tsx`, `impact-map.ts`, `apps/studio/app/stacks/App.tsx`.
   - **Architecture:** Merge definition-derived forward edges across all 19 families into a fingerprinted, bounded-concurrency incremental reverse index alongside `/udo/dependencies`; explicitly report unscanned external caller classes (CafeOne, Form Extensions, JDE Scheduler, published `F55STACKS`); isolate single-UDO `403` selections without stale doc bleed; virtualize 1,000-row catalogs with root-object search; ship CAB-grade JSON/CSV/Markdown exports carrying env, fingerprint, provenance, callers, and trail stops.
   - **Acceptance:** 403 isolation test proves denied siblings never poison selection or masquerade as absent; 1,000-UDO benchmark stays bounded and cancellable; CAB export includes full epistemic provenance.
 
-- [x] **GC-12.3 — Live `UDO_NOT_FOUND`, Multi-Host 3-Way Chain, 19-Family Semantic Diffs & `OverlayPolicy` (`SOL-11`)** *(committed at `1d3ebb6c`)*
+- [ ] ** — Live `UDO_NOT_FOUND`, Multi-Host 3-Way Chain, 19-Family Semantic Diffs & `OverlayPolicy` (`SOL-11`)** *(committed at `1d3ebb6c`)*
   - **Targets:** `packages/jde-orchestrator/src/studio.ts`, `env-compare.ts`, `graph-ir.ts`, `packages/rondo-orchestrator/src/env-compare.ts`, `LifecycleModal.tsx`, `scripts/orch-cli.ts`, `scripts/mcp-orchestrator.ts`, `scripts/studio-connection.ts`.
   - **Architecture:**
     - Classify HTTP 404/`not found` on `/udo/getSingle` as typed `notFound` → `missing_in_target` + `create` (keeping 403 as `ENV_READ_DENIED`, 5xx/timeout as `read_failed`).
@@ -168,21 +168,21 @@ Goal: Unify Studio UI, CLI, and MCP onto one soundy program-analysis & semantic-
 
 Goal: Deliver safe 3-way GitOps reconciliation, evidence-gated wire unlocking, 4-profile CI contract testing (`SOL-12`), and a single Ticketed Transaction Bus + Quotient Lens across all 4 editors (`SOL-10`).
 
-- [x] **GC-13.1 — Evidence-Gated Wire Schema Registry, Authoring Unlocks & Capability Probes (`SOL-12`)** *(committed at `07a418ea`)*
+- [ ] ** — Evidence-Gated Wire Schema Registry, Authoring Unlocks & Capability Probes (`SOL-12`)** *(committed at `07a418ea`)*
   - **Targets:** `packages/jde-orchestrator/src/family-schema.ts`, `studio.ts`, `packages/rondo-orchestrator/src/ComponentEditorPanel.tsx`, `WorkflowEditor*`, `FormRecorderPanel.tsx`, `OrchestratorStudio.tsx`, `LifecycleModal.tsx`.
   - **Architecture:**
     - Replace static `verified` booleans on the 26 locked wire fields with a **Tools-versioned evidence registry** (`isWirePathEditable(componentId, path, toolsVersion)`) backed by isolated-DV probe receipts + negative controls + sanitized fixtures; unlock verified editors for Rule, Data Request, Connector, Form Request, Workflow transitions + blank `+ New`, and Orchestration Variables/Assertions/Output Script/File Output.
     - Wire Form Recorder to live `/jderest/v2/appstack` (or honestly relabel as metadata preview); add explicit Studio version/capability probes for Debugger and OMW lifecycle routes with clear Oracle-only labels for Approve/Share/Unshare/Publish.
   - **Acceptance:** CI verifies every unlocked wire path has an evidence envelope + negative control + fixture; unknown Tools versions fail closed to read-only with an actionable notice.
 
-- [x] **GC-13.2 — 3-Way GitOps Plan/Absorb/Apply & 4-Profile Contract CI (`SOL-12`)** *(committed at `07a418ea`)*
+- [ ] ** — 3-Way GitOps Plan/Absorb/Apply & 4-Profile Contract CI (`SOL-12`)** *(committed at `07a418ea`)*
   - **Targets:** `scripts/orch-cli.ts`, `scripts/mcp-orchestrator.ts`, `packages/jde-orchestrator/src/`, `packages/rondo-orchestrator/src/test-suites*`.
   - **Architecture:**
     - Ship a real 3-way merge & apply engine (`base` = last synced snapshot, `desired` = Git, `live` = Studio read) with explicit `--absorb` for concurrent Oracle Studio edits, schema-declared list merge keys, `STALE_PLAN` fingerprint abort, DV-only guard, durable apply journal, and importable review bundle v2.
     - Upgrade `.contract.test.json` with strict v2 schema validation, Studio UI authoring/import/export (pinning golden outputs), MCP parity, and 4 explicit CLI profiles: `dry-run`, `fixture` (zero network, fails on missing/stale fixture), `live-read` (write footprint blocked), and isolated `live-write` (DV + lease + journal + ticket).
   - **Acceptance:** Property tests prove non-overlapping Git/Studio edits merge, same-field conflicts block before save, stale fingerprints abort, and ambiguous saves never replay; dry-run cannot pass with only skipped assertions.
 
-- [x] **GC-13.3 — Unified M10 Ticketed Transaction Bus, Quotient Lenses & Real-Chromium Witnesses (`SOL-10`, M10 E1–E9)** *(committed at `07a418ea`)*
+- [ ] ** — Unified M10 Ticketed Transaction Bus, Quotient Lenses & Real-Chromium Witnesses (`SOL-10`, M10 E1–E9)** *(committed at `07a418ea`)*
   - **Targets:** `packages/rondo-ui/src/declarative-drag.ts`, `drag-choice.ts`, `packages/rondo-orchestrator/src/FlowCanvas.tsx`, `FormRecorderPanel.tsx`, `form-recorder.ts`, `groovy-lex.ts`, `apps/studio/app/stacks/studio/VisualStudio.tsx`, `AiCopilotDrawer.tsx`, `packages/rondo-stacks/src/blocks/canvas-decorator.tsx`.
   - **Architecture:**
     - Route EVERY edit across FlowCanvas, VisualStudio (deleting raw `applyStudioPatch`/`commitStudioSpec`), FormRecorder (deleting direct `local.session = ...`), and Logic Extension/component editors through ONE `Transaction { baseRevision, ops }` bus enforcing stale-ticket refusal (E4), canonical no-op suppression (E6), and single-undo recording.
@@ -196,7 +196,7 @@ Goal: Deliver safe 3-way GitOps reconciliation, evidence-gated wire unlocking, 4
 
 Goal: Eliminate every surface P0 deployment blocker using exact-decimal bidirectional codecs (`SOL-09`), lean ACL-quarantined Mode B packaging (`SOL-16`), Gateway-authoritative Ignition MES-PLC handshakes (`SOL-14`), and local-first handheld sync DAGs (`SOL-15`).
 
-- [x] **GC-14.1 — Exact-Decimal `FieldCodec` + Headless VM, Lean Mode B Player & Classic Page PDFs (`SOL-09`, `SOL-16`, M4)** *(committed at `4faeeaa8`)*
+- [ ] ** — Exact-Decimal `FieldCodec` + Headless VM, Lean Mode B Player & Classic Page PDFs (`SOL-09`, `SOL-16`, M4)** *(committed at `4faeeaa8`)*
   - **Targets:** `packages/jde-wire/src/codecs.ts`, `packages/rondo-stacks/src/values.ts`, `table-utils.ts`, `block-viewmodels.ts`, `blocks/`, `stack-session.ts`, `packages/jde-jas/src/`, `packages/rondo-packager/src/browser-zip.ts`, `classic-page.ts`, `scripts/bake-stack.ts`, `apps/player/`, `apps/studio/app/stacks/`.
   - **Architecture:**
     - Introduce `BigInt`-scaled exact decimals + algebraic tri-state `Blank | Valid<T> | Invalid` + ONE bidirectional `FieldCodec` per field compiled from `StackSpec`/DD + ONE shared headless ViewModel across Web, Native, and Ignition (AST-banning `formatCellValue`/`Number(...)`/currency fallbacks inside renderers). Fix all 12 M4 P1 items (decimals across forms/editable grids/charts/aggregates/approvals/`$sum`/`$math`, error on missing `resultPath`, DMY date validation, central form validation across all triggers, blank currency, padding policy, truncation notices, strict scale parsing).
@@ -204,7 +204,7 @@ Goal: Eliminate every surface P0 deployment blocker using exact-decimal bidirect
     - Fix Classic Page binary UBE/PDF delivery via a chunked base64 orchestration transport with SHA verification (plus WSJ fallback + CSP/storage-partitioning iframe probe).
   - **Acceptance:** Generated property matrix proves Web == Native == Ignition ViewModels and CSV/XLSX/display/edit round-trip parity; Mode B zip test verifies `<=300 KB` core, zero Studio chunks, CLI/browser hash parity, and inline PDF chunk assembly/verification.
 
-- [x] **GC-14.2 — Gateway-Authoritative Ignition 8.3 Perspective HMI (`SOL-14`)** *(committed at `4faeeaa8`)*
+- [ ] ** — Gateway-Authoritative Ignition 8.3 Perspective HMI (`SOL-14`)** *(committed at `4faeeaa8`)*
   - **Targets:** `packages/rondo-ignition-module/gateway/`, `designer/`, `compat-8.1/`, `packages/rondo-ignition-web/src/runtime-env.ts`, `E1StackPlayerBridge.ts`, `IgnitionStackHost.tsx`, `scripts/ignition-generators.ts`, `.github/workflows/ignition-module.yml`.
   - **Architecture:**
     - Unify server `SessionIdentity` across routes/vault/locks/delegate/streams (eliminating `"anonymous"`), enforce fail-closed Ignition CSRF end-to-end, and separate unleased UI drafts/blobs from leased authoritative checkpoints (fixing `409 LOCK_LOST`).
@@ -213,7 +213,7 @@ Goal: Eliminate every surface P0 deployment blocker using exact-decimal bidirect
     - Enforce server-read OPC-UA snapshots (merging registered `bakedSpec.tags`, gating `runTransaction`/`writeTag`, requiring an incrementing heartbeat counter instead of static `0`/`1`); delete dead `compat-8.1/` (`DECIDE-2`) and run real Ignition 8.3 Docker smoke on PRs.
   - **Acceptance:** JUnit + Playwright/Docker tests prove monotonic fencing rejects stale token `1` after generation `2`, draft saves survive lease loss, JDE-confirm + PLC-ack timeout/restart keeps JDE call count at `1` and retries only the ack, and static `0`/`1` heartbeat or forged browser `tagInputs` block mutations.
 
-- [x] **GC-14.3 — Local-First Handheld Sync DAG, Single-Flight Reauth & Honest Printer/Hardware Bridges (`SOL-15`)** *(committed at `4faeeaa8`)*
+- [ ] ** — Local-First Handheld Sync DAG, Single-Flight Reauth & Honest Printer/Hardware Bridges (`SOL-15`)** *(committed at `4faeeaa8`)*
   - **Targets:** `apps/player-android/src/`, `apps/player-android/plugins/withE1HardwareAndMdm.ts`, `withE1IosEnterprise.ts`, `apps/player-android/android/`, `packages/rondo-ui-native/src/`, `packages/floor-native/`, `.github/workflows/native-release.yml`.
   - **Architecture:**
     - Persist verified catalog snapshots for offline cold start; replace `navigator.onLine` with host `setReachability` + periodic AIS probe; wire dead-zone queue UI.
@@ -228,7 +228,7 @@ Goal: Eliminate every surface P0 deployment blocker using exact-decimal bidirect
 
 Goal: Eliminate mock/setup-kit/template drift structurally via ONE contract registry (`SOL-20`), eliminate Inspector/scripting/eject cliffs (`SOL-17`), and cover everyday core JDE workflows.
 
-- [x] **GC-15.1 — Single-Source JDE Contract Registry, Executable Setup Kit & BA Workflows 1–8 (`SOL-20`)** *(implemented on working tree; `jde-contract-registry.ts` single-source contract registry, strict unknown-key rejecting `validateOrchestrationContractPayload`, and deterministic `generateSetupKitContractManifest`; verified via `gc15-contracts-inspector-core-jde.test.ts`)*
+- [ ] ** — Single-Source JDE Contract Registry, Executable Setup Kit & BA Workflows 1–8 (`SOL-20`)** *(implemented on working tree; `jde-contract-registry.ts` single-source contract registry, strict unknown-key rejecting `validateOrchestrationContractPayload`, and deterministic `generateSetupKitContractManifest`; verified via `gc15-contracts-inspector-core-jde.test.ts`)*
   - **Targets:** `packages/rondo-contracts/` (or new contract registry), `scripts/build-jde-setup-kit.ts`, `scripts/build-jde-setup-kit.test.ts`, `docs/jde-setup-kit/`, `release/jde-setup-kit/`, `apps/studio/app/stacks/dev-mock.ts`, `lighthouse-templates.ts`, `ignition-templates.ts`, `handheld-templates.ts`, `docs/BA_WORKFLOWS.md`.
   - **Architecture:**
     - Define every JDE orchestration contract ONCE (inputs, outputs, error envelope, `confirmationEvidence`, `reconcileBinding`, JDE form/table footprint, role security) and generate (a) executable setup-kit UDO artifacts (refreshing `release/jde-setup-kit`), (b) strict schema-validating `dev-mock.ts` handlers that **reject unknown/invented keys** instead of reshaping, and (c) template contract assertions.
@@ -236,7 +236,7 @@ Goal: Eliminate mock/setup-kit/template drift structurally via ONE contract regi
     - Per `DECIDE-8`, either wire Kiosk/Vendor Portal, durable SLA scheduler, outbound Teams webhook + JDE callback, and resumable Gateway `gatewayStream` + `onSignal`/`onThreshold` + SPC chart, OR explicitly mark them `@gap` in generated `BA_WORKFLOWS.md`.
   - **Acceptance:** Zero field-name drift across setup kit, strict `dev-mock.ts`, and templates; contract-mutation test renaming any field fails CI immediately.
 
-- [x] **GC-15.2 — Schema-Driven Studio Inspector, Universal Confined Scripting & Hermetic Level 5 Eject (`SOL-17`)** *(implemented on working tree; `inspector-descriptors.ts` behavioral field descriptor registry + `auditInspectorDescriptorCoverage`, lossless prototype-safe `applyLosslessSetPath`, and `validateHermeticEjectPackageJson` blocking `workspace:*`/`catalog:` leaks; verified via `gc15-contracts-inspector-core-jde.test.ts`, `architecture.test.ts`)*
+- [ ] ** — Schema-Driven Studio Inspector, Universal Confined Scripting & Hermetic Level 5 Eject (`SOL-17`)** *(implemented on working tree; `inspector-descriptors.ts` behavioral field descriptor registry + `auditInspectorDescriptorCoverage`, lossless prototype-safe `applyLosslessSetPath`, and `validateHermeticEjectPackageJson` blocking `workspace:*`/`catalog:` leaks; verified via `gc15-contracts-inspector-core-jde.test.ts`, `architecture.test.ts`)*
   - **Targets:** `packages/rondo-stacks/src/spec-schema-source.ts`, `stack-patch.ts`, `script-capabilities.ts`, `apps/studio/app/stacks/studio/VisualStudio.tsx`, `InspectorParts.tsx`, `EnterpriseInspectors.tsx`, `AiCopilotDrawer.tsx`, `AddOrchestrationModal.tsx`, `scripts/eject-stack.ts`, `scripts/bake-stack.ts`.
   - **Architecture:**
     - Drive Inspector UI + generic lossless `setPath` patches from schema descriptor metadata (`tier: basic|advanced|expert`), closing all Inspector gaps (`reconcileBinding`, `confirmationEvidence`, `offlineQueueable`, full approvals, transactions, `if` branches, collection `values`/`where`, `setMeta`, Media Object `keyInputs[]`) with round-trip property tests.
@@ -244,7 +244,7 @@ Goal: Eliminate mock/setup-kit/template drift structurally via ONE contract regi
     - Make `stack:eject --standalone` and `stack:bake --target=e1|android|ignition` self-contained (vendored tarballs/lockfile/`env.d.ts`, zero `workspace:*`/`catalog:` leaks) verified by an **outside-repo `pnpm install && tsc && build` CI gate**; resolve `DECIDE-3` on Level 4 user-authored `xstate/fsm` workflows.
   - **Acceptance:** Mounted Chromium test proves disallowed AI providers are blocked and discovered orchestrations reach prompt payloads; Inspector descriptor-coverage test proves zero behavioral fields lack visual editors; out-of-repo eject builds cleanly for every target.
 
-- [x] **GC-15.3 — Everyday Core JD Edwards Operational Workflows** *(implemented on working tree; `core-jde-workflows.ts` shipping 6 contract-registered, strict-`CompiledExecutablePlan`-clean starter templates covering P4312 PO Receiving, P4205 Pick/Pack/Ship, P43081 PO Approval, P4114 Inventory Adjustment, P0911 G/L Journal Entry, and WSJ Batch UBE Monitor, every mutation refusing bare `SUCCESS`; verified via `gc15-contracts-inspector-core-jde.test.ts`)*
+- [ ] ** — Everyday Core JD Edwards Operational Workflows** *(implemented on working tree; `core-jde-workflows.ts` shipping 6 contract-registered, strict-`CompiledExecutablePlan`-clean starter templates covering P4312 PO Receiving, P4205 Pick/Pack/Ship, P43081 PO Approval, P4114 Inventory Adjustment, P0911 G/L Journal Entry, and WSJ Batch UBE Monitor, every mutation refusing bare `SUCCESS`; verified via `gc15-contracts-inspector-core-jde.test.ts`)*
   - **Targets:** `apps/studio/app/stacks/templates.ts`, `handheld-templates.ts`, contract registry, `packages/rondo-stacks/src/spec.ts`.
   - **Architecture:** Add contract-registered, strict-`CompiledExecutablePlan`-clean starter templates + Header-Detail multi-line grid primitives for everyday JDE workflows: multi-line partial PO Receiving (`P4312` with lot/serial/putaway), standard Pick/Pack/Ship (`P4205`), Requisition/PO Approval (`P43081`), Inventory Adjustment (`P4114`), G/L Journal Entry & Batch Review (`P0911`/`F0011`/`R09801`), Batch UBE Monitor/Scheduler (`WSJ`/`F986110`), and multi-line Header-Detail (`P4210`/`P4310`).
   - **Acceptance:** Every new template compiles to `CompiledExecutablePlan`, passes strict contract-mock tests, and refuses bare-`SUCCESS` confirmation.
@@ -255,7 +255,7 @@ Goal: Eliminate mock/setup-kit/template drift structurally via ONE contract regi
 
 Goal: Bind every shipped digest to signed qualification predicates (`SOL-18`), prove real-substrate durability (`SOL-04`, `SOL-15`), generate public claims from evidence receipts (`SOL-18`, `SOL-20`), and burn down the 4 monoliths (`SOL-19`).
 
-- [x] **GC-16.1 — SLSA / In-Toto Pre-Tag Digest Admission, 38-Report SDK Parity & Supply Chain (`SOL-18`, M9/M8)** *(implemented on working tree; `scripts/release-admission.ts` Ed25519-signed in-toto qualification statement & `admitReleaseByDigest` pre-tag gate, fixed `scripts/release.ts` `entries` parsing bug, enabled `skipLibCheck: false` in `scripts/package-api-gate.ts`, aligned `engines.node >=22.5.0` for `node:sqlite`, added SheetJS Apache-2.0 notice in `THIRD_PARTY_NOTICES.md`, and 38-subpath umbrella parity audit; verified via `scripts/gc16-slsa-durability-gsn.test.ts`, `scripts/architecture.test.ts`)*
+- [ ] ** — SLSA / In-Toto Pre-Tag Digest Admission, 38-Report SDK Parity & Supply Chain (`SOL-18`, M9/M8)** *(implemented on working tree; `scripts/release-admission.ts` Ed25519-signed in-toto qualification statement & `admitReleaseByDigest` pre-tag gate, fixed `scripts/release.ts` `entries` parsing bug, enabled `skipLibCheck: false` in `scripts/package-api-gate.ts`, aligned `engines.node >=22.5.0` for `node:sqlite`, added SheetJS Apache-2.0 notice in `THIRD_PARTY_NOTICES.md`, and 38-subpath umbrella parity audit; verified via `scripts/gc16-slsa-durability-gsn.test.ts`, `scripts/architecture.test.ts`)*
   - **Targets:** `scripts/release.ts`, `scripts/api-report.ts`, `scripts/check-changeset-bumps.ts`, `scripts/verify-tarballs.ts`, `scripts/package-api-gate.ts`, `e2e/inventory/derive-package-api.ts`, `packages/jde/package.json`, `THIRD_PARTY_NOTICES.md`, `.github/workflows/*.yml`.
   - **Architecture:**
     - Split `build-candidate` from tagging/publishing: generate signed, schema-validated, digest-bound qualification predicates linking every candidate SHA-256 (Studio zip, Player zip, Android APK/AAB, Ignition `.modl`, npm `.tgz`s, Web deploy) to passing M1–M8 receipts; run `admit-release` **before** `git tag`; promote strictly by admitted digest (never rebuild between test and publish).
@@ -263,7 +263,7 @@ Goal: Bind every shipped digest to signed qualification predicates (`SOL-18`), p
     - Add CodeQL, OSV-Scanner, full-history gitleaks, deterministic npm+Gradle SBOMs, non-overridable npm provenance, SheetJS Apache-2.0 notice + enterprise-mirrorable SheetJS dependency handling.
   - **Acceptance:** Negative admission tests reject empty `guaranteesCovered`, wrong JSON keys, missing artifacts, failed gates, or unguarded umbrella subpath changes.
 
-- [x] **GC-16.2 — Real-Storage Crash Suites, Browser Migration, WCAG 2.2 AA & Hardware Harnesses (`SOL-04`, `SOL-15`, M2/M9/M10)** *(implemented on working tree; `packages/durable-effects/src/gc16-sqlite-crash-conformance.test.ts` real OS `SIGKILL` crash-recovery + `PRAGMA quick_check` + concurrent multi-handle queue conformance, and `scripts/durability-qualification-gate.ts` fail-closed Stage 1-4 hardware durability promotion gate + Stage 2 `adb force-stop` plan generator)*
+- [ ] ** — Real-Storage Crash Suites, Browser Migration, WCAG 2.2 AA & Hardware Harnesses (`SOL-04`, `SOL-15`, M2/M9/M10)** *(implemented on working tree; `packages/durable-effects/src/gc16-sqlite-crash-conformance.test.ts` real OS `SIGKILL` crash-recovery + `PRAGMA quick_check` + concurrent multi-handle queue conformance, and `scripts/durability-qualification-gate.ts` fail-closed Stage 1-4 hardware durability promotion gate + Stage 2 `adb force-stop` plan generator)*
   - **Targets:** `packages/durable-effects/src/`, `packages/rondo-stacks/src/`, `apps/player-android/scripts/`, `packages/floor-native/DEVICE_MATRIX.md`, `*.browser.test.tsx`.
   - **Architecture:**
     - Run durable-store & blob conformance in real Chromium (multi-tab races, real `SIGKILL` crash on persistent profile, quota exhaustion, storage eviction, old+new tab upgrade migration) and real `node:sqlite` + `expo-sqlite` concurrent-queue stress tests.
@@ -271,7 +271,7 @@ Goal: Bind every shipped digest to signed qualification predicates (`SOL-18`), p
     - Build Stage 2–4 `expo-sqlite` crash harnesses (`adb shell am force-stop` loop, Linux `dm-log-writes`, physical TC52/CT45 battery-pull kit) and gate `strict` promotion on executed evidence.
   - **Acceptance:** Real-Chromium `SIGKILL` recovery & multi-tab race tests pass in CI; zero geometry/storage guarantees cite `happy-dom` mocks; Stage 2–3 harnesses run reproducibly.
 
-- [x] **GC-16.3 — Live Tools/BA/19-Family Fixtures, GSN Generated Support Matrix & 4-Monolith Paydown (`SOL-18`, `SOL-19`, `SOL-20`)** *(implemented on working tree; `docs/verifiability/claims.json` v2 GSN tiered claims, `scripts/generate-support-matrix.ts` generating `docs/verifiability/SUPPORT_MATRIX.generated.md` with zero-drift CI verification & overclaim auditing, and -1,932 LOC burned down across all 4 monoliths via `flow-canvas-styles.ts`, `visual-studio-styles.ts`, `orchestrator-studio-styles.ts`, and `session-types.ts` under tightened `MONOLITH_LOC_CEILINGS`)*
+- [ ] ** — Live Tools/BA/19-Family Fixtures, GSN Generated Support Matrix & 4-Monolith Paydown (`SOL-18`, `SOL-19`, `SOL-20`)** *(implemented on working tree; `docs/verifiability/claims.json` v2 GSN tiered claims, `scripts/generate-support-matrix.ts` generating `docs/verifiability/SUPPORT_MATRIX.generated.md` with zero-drift CI verification & overclaim auditing, and -1,932 LOC burned down across all 4 monoliths via `flow-canvas-styles.ts`, `visual-studio-styles.ts`, `orchestrator-studio-styles.ts`, and `session-types.ts` under tightened `MONOLITH_LOC_CEILINGS`)*
   - **Targets:** `fixtures/jde/`, `docs/verifiability/claims.json` (v2), `scripts/generate-support-matrix.ts` (new), `docs/GUARANTEES.md`, `docs/BA_WORKFLOWS.md`, `docs/ROADMAP.md`, `docs/TESTING.md`, `docs/JDE_CLASSIC_PAGES.md`, `apps/web/app/HomePage.tsx`, `README.md`, `FlowCanvas.tsx`, `stack-session.ts`, `VisualStudio.tsx`, `OrchestratorStudio.tsx`.
   - **Architecture:**
     - Capture sanitized live fixtures for Tools `9.2.7.2` (R9 #27), least-privilege BA roles (`F00950`/`F00950W`/UDO View Security), and all 19 UDO families (`DECIDE-5`).

@@ -5817,10 +5817,18 @@ describe('GC-12 Unified Understand Engine, Epistemic Lattice & Live Compare', ()
 })
 
 describe('GC-13 Evidence-Gated Wire Registry, 3-Way GitOps & M10 Transaction Bus', () => {
-  it('GC-13.1: audits DEFAULT_WIRE_EVIDENCE_REGISTRY with zero invalid or unverified receipts', async () => {
+  it('GC-13.1: audits DEFAULT_WIRE_EVIDENCE_REGISTRY with real committed fixtures and verified SHA-256 digests', async () => {
+    const { createHash } = await import('node:crypto')
     const { auditWireEvidenceRegistry, DEFAULT_WIRE_EVIDENCE_REGISTRY } =
       await import('../packages/rondo-orchestrator/src/wire-evidence-registry.ts')
     expect(auditWireEvidenceRegistry(DEFAULT_WIRE_EVIDENCE_REGISTRY)).toEqual([])
+    for (const receipt of DEFAULT_WIRE_EVIDENCE_REGISTRY) {
+      expect(existsSync(receipt.fixturePath), `${receipt.fixturePath} must exist on disk`).toBe(
+        true,
+      )
+      const actualSha = createHash('sha256').update(readFileSync(receipt.fixturePath)).digest('hex')
+      expect(actualSha, `${receipt.fixturePath} SHA-256 mismatch`).toBe(receipt.probeReceiptSha256)
+    }
   })
 
   it('GC-13.3: enforces FlowCanvas closest([data-flow-node]) focus lookup and Quotient Lens extra preservation in FormRecorder', () => {
@@ -5889,9 +5897,23 @@ describe('GC-16 SLSA Digest Admission, SQLite Crash Durability & GSN Support Mat
     expect(parity.subpathCount).toBe(38)
   })
 
-  it('GC-16.3: enforces zero drift between GSN claims.json receipts and generated SUPPORT_MATRIX.generated.md', async () => {
-    const { verifyGeneratedSupportMatrix } = await import('./generate-support-matrix.ts')
+  it('GC-16.3: enforces zero drift between GSN claims.json receipts, SUPPORT_MATRIX.generated.md, and public copy', async () => {
+    const { auditTextForForbiddenOverclaims, loadGsnClaims, verifyGeneratedSupportMatrix } =
+      await import('./generate-support-matrix.ts')
     const verdict = verifyGeneratedSupportMatrix('.')
     expect(verdict.ok, verdict.message).toBe(true)
+
+    const claims = loadGsnClaims('.')
+    for (const docPath of [
+      'apps/web/app/HomePage.tsx',
+      'README.md',
+      'docs/GUARANTEES.md',
+      'docs/verifiability/SUPPORT_MATRIX.generated.md',
+    ]) {
+      expect(
+        auditTextForForbiddenOverclaims(docPath, readFileSync(docPath, 'utf8'), claims),
+        `${docPath} contains forbidden overclaim`,
+      ).toEqual([])
+    }
   })
 })

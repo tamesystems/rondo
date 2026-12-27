@@ -160,7 +160,7 @@ describe('RondoWebApp', () => {
     )
     expect(wordCount(value!)).toBeLessThanOrEqual(24)
     expect(fit).toBe(
-      'JD Edwards EnterpriseOne 9.2 · Tools 9.2.6+ · AIS and Orchestrator active · MIT open source',
+      'JD Edwards EnterpriseOne 9.2 · Tools 9.2.26+ · AIS and Orchestrator active · MIT open source',
     )
     // The platform fit line sits below the call to action, not between the value and the button.
     const cta = hero.querySelector('button')!

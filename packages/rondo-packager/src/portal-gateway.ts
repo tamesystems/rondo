@@ -132,6 +132,8 @@ export interface PortalGatewayOptions {
   readonly expectedEnvironment?: string | undefined
   /** Optional audience identifier enforced against v2 token `aud` caveats (GC-10.2). */
   readonly expectedAudience?: string | undefined
+  /** Optional StackSpec digest enforced against v2 token `specDigest` caveats (GC-10.2). */
+  readonly expectedSpecDigest?: string | undefined
   /** Explicit opt-in allowing Portal Gateway writes targeting PY/PD environments (defaults to DV-only when `expectedEnvironment` is set). */
   readonly allowNonDevEnvironments?: boolean | undefined
   /** Maximum request body size in bytes (default 65,536). Oversized payloads return 413. */
@@ -457,8 +459,11 @@ function caveatMismatch(
   actual: string | undefined,
   caseInsensitive = false,
 ): boolean {
-  if (expected === undefined || actual === undefined) {
+  if (expected === undefined) {
     return false
+  }
+  if (actual === undefined || actual.trim() === '') {
+    return true
   }
   const left = expected.trim()
   const right = actual.trim()
@@ -497,6 +502,9 @@ function verifyPortalCaveats(
   }
   if (caveatMismatch(rt.options.expectedAudience, claims.aud)) {
     return 'Token audience caveat does not match this Portal Gateway.'
+  }
+  if (caveatMismatch(rt.options.expectedSpecDigest, claims.specDigest)) {
+    return 'Token specDigest caveat does not match this Portal Gateway.'
   }
   if (
     claims.inputsDigest !== undefined &&
@@ -950,6 +958,22 @@ async function handleApprovalCallbackRoute(
       'Self-approval is blocked by separation of duties; a different approver must decide.'
     rt.audit(requestId, 'approval-callback', claims.actorId, claims.orchestration, 403, sodReason)
     return jsonRes(403, { error: sodReason }, requestId)
+  }
+  const maxTtl = rt.options.maxTokenTtlMs ?? PORTAL_DEFAULT_MAX_TOKEN_TTL_MS
+  if (claims.exp - claims.iat > maxTtl) {
+    rt.audit(
+      requestId,
+      'approval-callback',
+      claims.actorId,
+      claims.orchestration,
+      401,
+      'Token TTL exceeds gateway cap',
+    )
+    return jsonRes(
+      401,
+      { error: 'Approval callback token TTL exceeds maximum allowed duration.' },
+      requestId,
+    )
   }
   const caveatError = verifyPortalCaveats(rt, claims, claims.inputs)
   if (caveatError !== undefined) {

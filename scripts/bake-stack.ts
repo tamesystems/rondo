@@ -27,9 +27,9 @@ import {
 } from '../packages/rondo-packager/src/browser-zip.ts'
 import {
   ADDRESS_BOOK_STACK,
+  compileExecutablePlanAsync,
   HELD_ORDERS_STACK,
   parseStackSpec,
-  preflightStackSpecForPublishAsync,
   type StackSpec,
 } from '../packages/rondo-stacks/src/core.ts'
 
@@ -305,17 +305,18 @@ async function main(): Promise<void> {
     process.stderr.write(`${parsed}\n`)
     process.exit(1)
   }
-  const spec = loadSpec(parsed.source)
-  const preflight = await preflightStackSpecForPublishAsync(spec)
-  if (!preflight.ok) {
+  const rawSpec = loadSpec(parsed.source)
+  const compiled = await compileExecutablePlanAsync(rawSpec)
+  if (!compiled.ok) {
     const errors =
-      preflight.parseErrors.length > 0
-        ? preflight.parseErrors
-        : preflight.findings
+      compiled.parseErrors.length > 0
+        ? compiled.parseErrors
+        : compiled.findings
             .filter((finding) => finding.severity === 'error')
             .map((finding) => `${finding.location}: ${finding.message}`)
     throw new Error(`Stack preflight failed:\n- ${errors.join('\n- ')}`)
   }
+  const spec = compiled.plan.spec
   const root = resolve('.')
   const version = readBuildVersion(root)
   const trustManifest = resolveBakeTrustManifest(parsed)

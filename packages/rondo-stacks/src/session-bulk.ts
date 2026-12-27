@@ -7,6 +7,7 @@ import {
 import { assertNever, isAisSessionExpiredError } from '@tamesystems/rondo-host'
 
 import { decideApproval } from './approval-decision.ts'
+import { enforceSessionApprovalPep } from './approval-pep.ts'
 import {
   holdStackBulkLock,
   readBulkLedgerAsync,
@@ -243,6 +244,30 @@ function deriveBulkRowIdentity(
   return { ok: true, rowKey: `row#${rowIndex + 1}` }
 }
 
+function enforceBulkRowApprovalPep(
+  host: SessionControllerHost,
+  ticket: SessionWorkTicket,
+  executionEnvelope: SessionExecutionEnvelope | undefined,
+  bulk: TableBulkActionSpec,
+  resolvedInputs: Readonly<Record<string, unknown>>,
+  rowData: Record<string, unknown>,
+): string | undefined {
+  const pepSpec = ticket.spec
+  if (pepSpec === undefined || executionEnvelope === undefined) {
+    return undefined
+  }
+  const pep = enforceSessionApprovalPep({
+    spec: pepSpec,
+    bindingKey: bulk.binding,
+    resolvedInputs,
+    ctx: host.context(rowData),
+    envelope: executionEnvelope,
+    policyId: bulk.approvalPolicyId,
+    nowMs: host.env.now(),
+  })
+  return pep.allowed ? undefined : pep.reason
+}
+
 async function dispatchDurableBulkRow(options: {
   readonly host: SessionControllerHost
   readonly store: JournalStore
@@ -289,6 +314,17 @@ async function dispatchDurableBulkRow(options: {
     return { kind: 'blocked', message: rowIdentity.message }
   }
   const resolvedInputs = freezeCanonicalJson(row.resolvedInputs)
+  const pepDenied = enforceBulkRowApprovalPep(
+    host,
+    ticket,
+    executionEnvelope,
+    bulk,
+    resolvedInputs,
+    row.row,
+  )
+  if (pepDenied !== undefined) {
+    return { kind: 'rejected', message: pepDenied, notSent: true, staleView: false }
+  }
   const payload = freezeCanonicalJson(row.payload)
   const intent = compileBindingWriteIntent(binding, resolvedInputs, { preparedPayload: payload })
   const ledgerPayload: BulkLedgerPayload = {
