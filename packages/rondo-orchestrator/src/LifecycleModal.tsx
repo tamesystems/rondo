@@ -329,13 +329,10 @@ function durableWrite<A extends gateway.StudioLifecycleAction>(
   const ticket = props.captureTicket()
   const send = async (...args: readonly unknown[]) => {
     if (action === 'save') {
-      if (
-        props.readClient.mode === 'live' &&
-        doc.family === 'orchestration' &&
-        !isVerifiedToolsVersion(doc.toolsVersion)
-      ) {
+      const toolsVersion = doc.editable ? doc.toolsVersion : undefined
+      if (props.readClient.mode === 'live' && !isVerifiedToolsVersion(toolsVersion)) {
         throw new Error(
-          'Cannot save orchestration to live JD Edwards until Studio Tools Release version is verified.',
+          'Cannot save UDO to live JD Edwards until Studio Tools Release version is verified.',
         )
       }
       assertEditableDocPatches(doc)

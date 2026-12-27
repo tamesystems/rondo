@@ -70,6 +70,8 @@ export interface E1StackPlayerProps {
   readonly stationKey?: string | undefined
   readonly basePath?: string | undefined
   readonly csrfToken?: string | (() => string | undefined) | undefined
+  /** Gateway-minted Perspective session token binding HTTP station fences to the active Perspective WebSocket session. */
+  readonly perspectiveSessionToken?: string | (() => string | undefined) | undefined
   readonly user?: EnterpriseUser | undefined
   readonly roles?: readonly string[] | undefined
   readonly gatewayConnected?: boolean | undefined
@@ -95,6 +97,8 @@ export interface E1StackPlayerProps {
   readonly registerAcquireStationFence?:
     | ((acquire: () => Promise<number | undefined>) => void)
     | undefined
+  /** Registers a callback that clears any cached Gateway station fence generation after revocation. */
+  readonly registerClearStationFence?: ((clear: () => void) => void) | undefined
 }
 
 export interface IgnitionStackHostProps {
@@ -480,10 +484,12 @@ function wrapIgnitionFencedEnterpriseOne(
   const acquireStationFenceFn = base.acquireStationFence
   const getStationFenceGenFn = base.getStationFenceGeneration
   const setStationFenceGenFn = base.setStationFenceGeneration
+  const userSnapshot: EnterpriseUser = {
+    ...base.user,
+    ...(base.user.roles !== undefined ? { roles: [...base.user.roles] } : {}),
+  }
   return {
-    get user() {
-      return base.user
-    },
+    user: userSnapshot,
     client,
     connectionProfile: base.connectionProfile,
     stationKey: base.stationKey,
@@ -538,6 +544,24 @@ function connectionKeyFor(props: E1StackPlayerProps): string {
   return `${base}|${profile}|${station}`
 }
 
+function syncHostUserIfChanged(conn: HostConnections, nextUser: EnterpriseUser | undefined): void {
+  if (conn.e1 === undefined || nextUser === undefined) {
+    return
+  }
+  const prev = conn.e1.user
+  const prevRoles = (prev.roles ?? []).join(',')
+  const nextRoles = (nextUser.roles ?? []).join(',')
+  if (
+    prev.userId !== nextUser.userId ||
+    prev.environment !== nextUser.environment ||
+    prev.role !== nextUser.role ||
+    prevRoles !== nextRoles
+  ) {
+    conn.e1.setUser(nextUser)
+    conn.fencedE1 = undefined
+  }
+}
+
 function ensureHostConnections(
   conn: HostConnections,
   props: E1StackPlayerProps,
@@ -558,12 +582,13 @@ function ensureHostConnections(
       stationKey: props.stationKey,
       user: props.user ?? { userId: '' },
       csrfToken: props.csrfToken,
+      perspectiveSessionToken: props.perspectiveSessionToken,
       fetch: props.fetch,
       onSessionExpired,
     })
     conn.fencedE1 = undefined
-  } else if (props.user !== undefined) {
-    conn.e1.setUser(props.user)
+  } else {
+    syncHostUserIfChanged(conn, props.user)
   }
   if (conn.fencedE1 === undefined) {
     conn.fencedE1 = wrapIgnitionFencedEnterpriseOne(
@@ -576,6 +601,9 @@ function ensureHostConnections(
     props.registerAcquireStationFence?.(() =>
       ensureGatewayStationFence(activeBase, props.onStationFenceAcquired),
     )
+    props.registerClearStationFence?.(() => {
+      activeBase.setStationFenceGeneration?.(undefined)
+    })
     if (activeBase.acquireStationFence !== undefined) {
       void ensureGatewayStationFence(activeBase, props.onStationFenceAcquired).catch(
         () => undefined,

@@ -315,6 +315,7 @@ async function verifyPhotoBytes(
 async function drainSinglePhotoEntry(options: {
   readonly entry: OfflinePhotoEntry
   readonly uploadedIds: Set<string>
+  readonly confirmedUploadedIds: Set<string>
   readonly fs: PhotoFileSystemAdapter
   readonly now: () => number
   readonly currentSessionIdentity?: OfflinePhotoSessionIdentity | undefined
@@ -327,9 +328,27 @@ async function drainSinglePhotoEntry(options: {
   readonly nextEntry: OfflinePhotoEntry
   readonly status: 'noop' | 'skipped' | 'uploaded' | 'failed'
 }> {
-  const { entry, uploadedIds, fs, now, currentSessionIdentity, isSessionLive, upload } = options
+  const {
+    entry,
+    uploadedIds,
+    confirmedUploadedIds,
+    fs,
+    now,
+    currentSessionIdentity,
+    isSessionLive,
+    upload,
+  } = options
   if (entry.status === 'uploaded' || (isSessionLive !== undefined && !isSessionLive())) {
     return { nextEntry: entry, status: 'noop' }
+  }
+  if (confirmedUploadedIds.has(entry.id)) {
+    // Upload was already confirmed in an earlier drain whose index persistence failed; never
+    // re-upload duplicate bytes to JD Edwards, just settle its index status to 'uploaded'.
+    uploadedIds.add(entry.id)
+    return {
+      status: 'uploaded',
+      nextEntry: { ...entry, status: 'uploaded', updatedAtMs: now(), error: undefined },
+    }
   }
   if (!matchesPhotoSession(entry.sessionIdentity, currentSessionIdentity)) {
     return { nextEntry: entry, status: 'skipped' }
@@ -349,6 +368,7 @@ async function drainSinglePhotoEntry(options: {
   try {
     const outcome = await upload(entry, bytes)
     if (outcome.ok) {
+      confirmedUploadedIds.add(entry.id)
       uploadedIds.add(entry.id)
       return {
         status: 'uploaded',
@@ -378,7 +398,29 @@ async function drainSinglePhotoEntry(options: {
 }
 
 const STORAGE_OUTBOX_MUTEXES = new WeakMap<StackStorage, Promise<unknown>>()
+const STORAGE_CONFIRMED_UPLOADS = new WeakMap<StackStorage, Set<string>>()
+const fallbackConfirmedUploads = new Set<string>()
+let globalPhotoEntrySeq = 0
 let fallbackOutboxMutex: Promise<unknown> = Promise.resolve()
+
+function confirmedUploadsForStorage(storageGetter: () => StackStorage | undefined): Set<string> {
+  const store = storageGetter()
+  if (store === undefined) {
+    return fallbackConfirmedUploads
+  }
+  let set = STORAGE_CONFIRMED_UPLOADS.get(store)
+  if (set === undefined) {
+    set = new Set<string>()
+    STORAGE_CONFIRMED_UPLOADS.set(store, set)
+  }
+  return set
+}
+
+function nextUniquePhotoEntryId(ts: number): string {
+  globalPhotoEntrySeq += 1
+  const nonce = Math.random().toString(36).slice(2, 8)
+  return `photo-${ts}-${globalPhotoEntrySeq}-${nonce}`
+}
 
 function runSerializedForStorage<T>(
   storageGetter: () => StackStorage | undefined,
@@ -409,7 +451,6 @@ export function createOfflinePhotoOutbox(options: {
 }): OfflinePhotoOutbox {
   const fs = options.fs ?? createExpoPhotoFileSystemAdapter()
   const now = options.now ?? (() => Date.now())
-  let seq = 0
 
   const runSerialized = <T>(work: () => Promise<T>): Promise<T> =>
     runSerializedForStorage(options.storage, work)
@@ -436,9 +477,8 @@ export function createOfflinePhotoOutbox(options: {
         const sha256 = await computeSha256Hex(input.bytes)
         const fileUri = await fs.writeBytes(sha256, input.bytes)
         const ts = now()
-        seq += 1
         const entry: OfflinePhotoEntry = {
-          id: `photo-${ts}-${seq}`,
+          id: nextUniquePhotoEntryId(ts),
           sha256,
           fileUri,
           fileName: input.fileName,
@@ -485,6 +525,7 @@ export function createOfflinePhotoOutbox(options: {
           const remaining = entries.filter((e) => e.status !== 'uploaded').length
           return { uploaded: 0, failed: 0, remaining }
         }
+        const confirmedUploadedIds = confirmedUploadsForStorage(options.storage)
         const uploadedIds = new Set<string>()
         let uploaded = 0
         let failed = 0
@@ -494,6 +535,7 @@ export function createOfflinePhotoOutbox(options: {
           const res = await drainSinglePhotoEntry({
             entry,
             uploadedIds,
+            confirmedUploadedIds,
             fs,
             now,
             currentSessionIdentity,
@@ -510,6 +552,9 @@ export function createOfflinePhotoOutbox(options: {
           }
         }
         await saveEntries(next)
+        for (const id of uploadedIds) {
+          confirmedUploadedIds.delete(id)
+        }
         // Delete local binary files ONLY AFTER durable index persistence succeeds, and only when
         // no remaining unuploaded entry still references the same content-addressed fileUri.
         const deletedUris = new Set<string>()

@@ -224,7 +224,8 @@ function stageFilesForCommit(
 function rollbackCommittedFiles(
   committed: readonly StagedFileCommit[],
   staged: readonly StagedFileCommit[],
-): void {
+): readonly string[] {
+  const rollbackErrors: string[] = []
   for (const done of [...committed].reverse()) {
     try {
       if (done.hadOriginal && done.originalContent !== undefined) {
@@ -232,13 +233,16 @@ function rollbackCommittedFiles(
       } else {
         unlinkBestEffort(done.targetPath)
       }
-    } catch {
-      // Preserve primary commit failure while restoring as much as possible.
+    } catch (restoreErr: unknown) {
+      rollbackErrors.push(
+        `${done.targetPath}: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
+      )
     }
   }
   for (const item of staged) {
     unlinkBestEffort(item.tmpPath)
   }
+  return rollbackErrors
 }
 
 function commitFilesAtomicallyWithRollback(
@@ -252,7 +256,14 @@ function commitFilesAtomicallyWithRollback(
       committed.push(item)
     }
   } catch (commitErr: unknown) {
-    rollbackCommittedFiles(committed, staged)
+    const rollbackErrors = rollbackCommittedFiles(committed, staged)
+    if (rollbackErrors.length > 0) {
+      const primary = commitErr instanceof Error ? commitErr.message : String(commitErr)
+      throw new Error(
+        `${primary} (rollback also encountered restore error(s): ${rollbackErrors.join('; ')})`,
+        { cause: commitErr },
+      )
+    }
     throw commitErr
   }
 }
@@ -267,6 +278,35 @@ function parseBaselineMetaJson(rawText: string, basePath: string): Record<string
   return parsed as Record<string, unknown>
 }
 
+function finalizeStagedAbsorb(options: {
+  readonly absorb: boolean
+  readonly failedReads: number
+  readonly stagedAbsorbWrites: readonly { readonly path: string; readonly content: string }[]
+  readonly stagedAbsorbLines: readonly string[]
+  readonly lines: string[]
+  readonly redactor: Redactor
+}): number {
+  const { absorb, failedReads, stagedAbsorbWrites, stagedAbsorbLines, lines, redactor } = options
+  if (!absorb) {
+    return failedReads
+  }
+  if (failedReads > 0) {
+    lines.push('Aborted --absorb with zero files written because one or more UDO reads failed.')
+    return failedReads
+  }
+  if (stagedAbsorbWrites.length === 0) {
+    return 0
+  }
+  try {
+    commitFilesAtomicallyWithRollback(stagedAbsorbWrites)
+    lines.push(...stagedAbsorbLines)
+    return 0
+  } catch (caught: unknown) {
+    lines.push(`? absorb commit failed (rolled back): ${redactor.message(caught)}`)
+    return failedReads + 1
+  }
+}
+
 async function runThreeWayDiffForRecords(
   client: StudioReadClient,
   dir: string,
@@ -276,6 +316,8 @@ async function runThreeWayDiffForRecords(
 ): Promise<CommandOutcome> {
   const plans: unknown[] = []
   const lines: string[] = []
+  const stagedAbsorbWrites: { readonly path: string; readonly content: string }[] = []
+  const stagedAbsorbLines: string[] = []
   let conflictsTotal = 0
   let failedReads = 0
   for (const rec of records) {
@@ -298,17 +340,15 @@ async function runThreeWayDiffForRecords(
       })
       if (absorb) {
         const absorbed = absorbLiveStudioEdits(plan, remote.metaData)
-        // Stage ALL desired Git files + `.rondo-base` first and commit with full rollback on error
-        // so a mid-commit failure never leaves a partial multi-file UDO or skewed baseline.
         const files = serializeUdoToGitFiles(rec.componentId, {
           ...rec.udo,
           metaData: absorbed.nextDesired as Record<string, unknown>,
         })
-        commitFilesAtomicallyWithRollback([
+        stagedAbsorbWrites.push(
           ...files.map((f) => ({ path: join(dir, f.path), content: f.content })),
           { path: basePath, content: `${JSON.stringify(absorbed.nextBase, null, 2)}\n` },
-        ])
-        lines.push(
+        )
+        stagedAbsorbLines.push(
           `ABSORBED ${rec.componentId}/${rec.udo.omwObjectName} (${absorbed.absorbedPaths.length} path(s))`,
         )
         plans.push({ omwObjectName: rec.udo.omwObjectName, status: plan.status, absorbed })
@@ -324,7 +364,15 @@ async function runThreeWayDiffForRecords(
       lines.push(`? ${rec.componentId}/${rec.udo.omwObjectName}: ${redactor.message(caught)}`)
     }
   }
-  const code = failedReads > 0 || (!absorb && conflictsTotal > 0) ? 1 : 0
+  const finalFailures = finalizeStagedAbsorb({
+    absorb,
+    failedReads,
+    stagedAbsorbWrites,
+    stagedAbsorbLines,
+    lines,
+    redactor,
+  })
+  const code = finalFailures > 0 || (!absorb && conflictsTotal > 0) ? 1 : 0
   return { code, lines, data: { threeWay: true, absorb, conflictsTotal, plans } }
 }
 

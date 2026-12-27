@@ -91,7 +91,9 @@ jobs:
           mkdirSync(outDir, { recursive: true })
           const checksumLines = []
           const downloadArtifact = (targetPlatform, fileName, shaFileName) => {
-            const entry = builds.find((build) => build?.platform === targetPlatform)
+            const entry = builds.find(
+              (build) => String(build?.platform ?? '').trim().toLowerCase() === targetPlatform,
+            )
             const url = entry?.artifacts?.buildUrl
             if (typeof url !== 'string' || url === '') {
               console.error(`::error::Signed ${targetPlatform} release artifact missing from EAS build output; missing evidence blocks qualification.`)
@@ -210,36 +212,162 @@ jobs:
           name: e1-player-android-test-evidence
           path: release/evidence
       - name: Verify tested digest matches published artifact and record evidence
+        env:
+          EAS_PLATFORM: ${{ inputs.platform || 'all' }}
         run: |
           node --input-type=module - <<'NODE'
           import { createHash } from 'node:crypto'
-          import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+          import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
           import { join } from 'node:path'
           const signedDir = 'release/signed'
-          const artifact = readdirSync(signedDir).find((name) => name.endsWith('.aab') || name.endsWith('.apk'))
+          const platform = process.env.EAS_PLATFORM || 'all'
+          const checksumsPath = join(signedDir, 'SHA256SUMS')
+          if (!existsSync(checksumsPath)) {
+            console.error('::error::SHA256SUMS missing from signed release artifact bundle.')
+            process.exit(1)
+          }
+          const checksumMap = new Map(
+            readFileSync(checksumsPath, 'utf8')
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map((line) => {
+                const [hash, file] = line.split(/\s+/)
+                return [file, hash]
+              }),
+          )
+          const files = readdirSync(signedDir)
+          const artifact = files.find((name) => name.endsWith('.aab') || name.endsWith('.apk'))
           if (artifact === undefined) {
-            console.error('::error::Signed release artifact missing; refusing to publish without tested digest.')
+            console.error('::error::Signed Android release artifact missing; refusing to publish without tested digest.')
             process.exit(1)
           }
           const actual = createHash('sha256').update(readFileSync(join(signedDir, artifact))).digest('hex')
+          if (checksumMap.get(artifact) !== actual) {
+            console.error(`::error::SHA256SUMS mismatch for ${artifact}.`)
+            process.exit(1)
+          }
           const evidence = JSON.parse(readFileSync('release/evidence/e1-test-evidence.json', 'utf8'))
           if (evidence.artifactSha256 !== actual) {
             console.error(`::error::Tested digest ${evidence.artifactSha256} does not match signed release artifact ${actual}.`)
             process.exit(1)
           }
           const report = {
+            platform,
             artifact,
             artifactSha256: actual,
             testedApkSha256: evidence.testedApkSha256,
             emulatorJob: 'maestro-android-e2e',
             runId: evidence.runId,
+            artifacts: {
+              android: {
+                file: artifact,
+                sha256: actual,
+                testedApkSha256: evidence.testedApkSha256,
+                emulatorEvidence: 'passed',
+              },
+            },
+          }
+          if (platform === 'all') {
+            const ipa = files.find((name) => name.endsWith('.ipa'))
+            if (ipa === undefined) {
+              console.error('::error::Signed iOS IPA artifact missing for platform=all; refusing to publish incomplete release.')
+              process.exit(1)
+            }
+            const actualIpa = createHash('sha256').update(readFileSync(join(signedDir, ipa))).digest('hex')
+            if (checksumMap.get(ipa) !== actualIpa) {
+              console.error(`::error::SHA256SUMS mismatch for ${ipa}.`)
+              process.exit(1)
+            }
+            report.iosArtifact = ipa
+            report.iosArtifactSha256 = actualIpa
+            report.artifacts.ios = {
+              file: ipa,
+              sha256: actualIpa,
+              deviceSmokeEvidence: 'not-executed-in-ci-signed-build-only',
+            }
           }
           writeFileSync('release/release-evidence.json', `${JSON.stringify(report, null, 2)}\n`)
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n## Signed Android release qualified\n\n- Artifact: ${artifact}\n- SHA-256: ${actual}\n- Emulator evidence: passed\n`)
+          appendFileSync(
+            process.env.GITHUB_STEP_SUMMARY,
+            `\n## Signed native release evidence (${platform})\n\n- Android: ${artifact} (${actual}, Maestro passed)\n` +
+              (report.iosArtifact ? `- iOS: ${report.iosArtifact} (${report.iosArtifactSha256}, signed build verified)\n` : ''),
+          )
           NODE
       - name: Upload signed release with evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e1-player-android-release-evidence
+          path: release/
+          retention-days: 30
+
+  publish-signed-ios-release:
+    name: Publish Signed iOS Release Evidence
+    needs:
+      - eas-signed-build
+    if: ${{ inputs.platform == 'ios' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download signed release artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: e1-player-android-signed-release
+          path: release/signed
+      - name: Verify iOS IPA digest against SHA256SUMS and record evidence
+        run: |
+          node --input-type=module - <<'NODE'
+          import { createHash } from 'node:crypto'
+          import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const signedDir = 'release/signed'
+          const checksumsPath = join(signedDir, 'SHA256SUMS')
+          if (!existsSync(checksumsPath)) {
+            console.error('::error::SHA256SUMS missing from signed iOS release artifact bundle.')
+            process.exit(1)
+          }
+          const checksumMap = new Map(
+            readFileSync(checksumsPath, 'utf8')
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map((line) => {
+                const [hash, file] = line.split(/\s+/)
+                return [file, hash]
+              }),
+          )
+          const ipa = readdirSync(signedDir).find((name) => name.endsWith('.ipa'))
+          if (ipa === undefined) {
+            console.error('::error::Signed iOS IPA artifact missing; refusing to publish.')
+            process.exit(1)
+          }
+          const actualIpa = createHash('sha256').update(readFileSync(join(signedDir, ipa))).digest('hex')
+          if (checksumMap.get(ipa) !== actualIpa) {
+            console.error(`::error::SHA256SUMS mismatch for ${ipa}.`)
+            process.exit(1)
+          }
+          const report = {
+            platform: 'ios',
+            iosArtifact: ipa,
+            iosArtifactSha256: actualIpa,
+            runId: process.env.GITHUB_RUN_ID || 'local',
+            artifacts: {
+              ios: {
+                file: ipa,
+                sha256: actualIpa,
+                deviceSmokeEvidence: 'not-executed-in-ci-signed-build-only',
+              },
+            },
+          }
+          writeFileSync('release/release-evidence.json', `${JSON.stringify(report, null, 2)}\n`)
+          appendFileSync(
+            process.env.GITHUB_STEP_SUMMARY,
+            `\n## Signed iOS release evidence\n\n- iOS: ${ipa} (${actualIpa}, signed build verified)\n`,
+          )
+          NODE
+      - name: Upload signed iOS release with evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e1-player-ios-release-evidence
           path: release/
           retention-days: 30

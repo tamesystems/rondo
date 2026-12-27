@@ -364,8 +364,8 @@ public final class AisProxyClient {
       resolvedEnv = environment.trim();
     }
     String resolvedRole = readString(parsed, "role");
-    if (resolvedRole.isEmpty() && role != null) {
-      resolvedRole = role.trim();
+    if (resolvedRole.isEmpty()) {
+      resolvedRole = readString(userInfo, "role");
     }
     AisSessionVault.SessionToken sessionToken =
         new AisSessionVault.SessionToken(token, resolvedUser, resolvedEnv, resolvedRole, Instant.now());

@@ -173,6 +173,21 @@ export function ignitionModlFilename(version: string, signed: boolean): string {
   return signed ? `E1Stacks-${version}.modl` : `E1Stacks-${version}.unsigned.modl`
 }
 
+function runIgnitionWebBuildForModl(root: string, env: NodeJS.ProcessEnv): string | undefined {
+  const webBuild = spawnSync('pnpm', ['run', 'ignition:web:build'], {
+    cwd: root,
+    env,
+    encoding: 'utf8',
+  })
+  if (webBuild.error !== undefined || webBuild.status !== 0) {
+    return (
+      webBuild.error?.message ??
+      (webBuild.stderr.trim() || `pnpm run ignition:web:build exited with ${webBuild.status}`)
+    )
+  }
+  return undefined
+}
+
 /** Stamps and builds `E1Stacks-<version>.modl` via Gradle when Ignition release artifacts are requested. */
 export function stampIgnitionModl(
   root: string,
@@ -183,9 +198,21 @@ export function stampIgnitionModl(
   if (!existsSync(join(modlDir, 'build.gradle.kts'))) {
     return { ok: false, message: 'packages/rondo-ignition-module is not present in this checkout.' }
   }
+  const webErr = runIgnitionWebBuildForModl(root, env)
+  if (webErr !== undefined) {
+    return { ok: false, message: webErr }
+  }
   const run = spawnSync(
     'gradle',
-    ['-p', modlDir, 'clean', 'build', `-Pproject_version=${version}`, '--no-daemon'],
+    [
+      '-p',
+      modlDir,
+      'clean',
+      'build',
+      'verifyWebBundleHash',
+      `-Pproject_version=${version}`,
+      '--no-daemon',
+    ],
     {
       cwd: root,
       env: { ...env, E1_MODL_VERSION: version },
@@ -1082,7 +1109,9 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error)
     const savedZip = join(tools.root, 'release', packageName(version))
+    const ignitionRequired = tools.env['E1_RELEASE_WITH_IGNITION'] === '1'
     if (
+      !ignitionRequired &&
       canStandAfterPublishFailure({
         zipExists: existsSync(savedZip),
         packageSucceeded,
@@ -1139,6 +1168,14 @@ function finishRelease(tools: Tools, request: Request): number {
       readFileSync(checksumPath, 'utf8') !== `${sha256(zip)}  ${basename(zip)}\n`
     if (!hasMismatchedChecksum) {
       verifyPreExistingReleaseZip(tools.root, commit, version, zip)
+      if (tools.env['E1_RELEASE_WITH_IGNITION'] === '1') {
+        const qualifiedModl = readQualifiedModlPath(tools.root, commit, version)
+        if (qualifiedModl === undefined) {
+          throw new Error(
+            `Release finish refused: E1_RELEASE_WITH_IGNITION=1 requires a qualified Ignition .modl artifact receipt for ${version} at commit ${commit.slice(0, 12)}.`,
+          )
+        }
+      }
     }
   } else {
     unchanged(tools, commit, 'before the build')

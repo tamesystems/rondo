@@ -569,11 +569,40 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     HttpSession session = servletReq != null ? servletReq.getSession(false) : null;
     boolean authenticated =
         servletReq != null && (session != null || servletReq.getUserPrincipal() != null);
-    String sessionId = session != null ? session.getId() : "anonymous";
     String userId =
         servletReq != null && servletReq.getUserPrincipal() != null
-            ? servletReq.getUserPrincipal().getName()
-            : (ctx.getActor() != null ? ctx.getActor() : "");
+            ? servletReq.getUserPrincipal().getName().trim()
+            : (ctx.getActor() != null ? ctx.getActor().trim() : "");
+    String perspectiveToken =
+        servletReq != null ? servletReq.getHeader("X-E1-Perspective-Token") : null;
+    String sessionId = "";
+    if (perspectiveToken != null && !perspectiveToken.isBlank()) {
+      Optional<AisSessionVault.PerspectiveSessionBinding> bound =
+          sessionVault != null
+              ? sessionVault.resolvePerspectiveSessionToken(perspectiveToken)
+              : Optional.empty();
+      if (bound.isEmpty()) {
+        authenticated = false;
+      } else {
+        AisSessionVault.PerspectiveSessionBinding binding = bound.get();
+        if (!userId.isEmpty()
+            && !binding.userId().isEmpty()
+            && !userId.equalsIgnoreCase(binding.userId())) {
+          authenticated = false;
+        } else {
+          sessionId = binding.perspectiveSessionId();
+          if (userId.isEmpty() && !binding.userId().isEmpty()) {
+            userId = binding.userId();
+          }
+        }
+      }
+    } else if (session != null && session.getId() != null && !session.getId().isBlank()) {
+      sessionId = session.getId().trim();
+    } else if (!userId.isEmpty()) {
+      sessionId = "principal:" + userId;
+    } else {
+      authenticated = false;
+    }
     String authHeader = servletReq != null ? servletReq.getHeader("Authorization") : null;
     String oidcBearer =
         authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)

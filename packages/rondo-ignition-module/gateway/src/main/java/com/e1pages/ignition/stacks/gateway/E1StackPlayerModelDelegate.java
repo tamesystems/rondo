@@ -15,6 +15,8 @@ import com.inductiveautomation.perspective.gateway.api.ComponentModelDelegate;
 import com.inductiveautomation.perspective.gateway.api.Session;
 import com.inductiveautomation.perspective.gateway.api.WebAuthStatus;
 import com.inductiveautomation.perspective.gateway.messages.EventFiredMsg;
+import java.security.SecureRandom;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,11 +30,14 @@ import java.util.Optional;
  */
 public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
 
+  private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
   private final GatewayContext gatewayContext;
   private final AisSessionVault sessionVault;
   private final TagAllowlistPolicy gatewayTagPolicy;
   private final CheckpointStore checkpointStore;
   private volatile String boundSessionId = "";
+  private volatile String boundPerspectiveToken = "";
   private volatile String boundUserId = "";
   private volatile String boundEnvironment = "";
   private volatile String boundRole = "";
@@ -68,11 +73,13 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
   @Override
   protected void onShutdown() {
     if (sessionVault != null) {
+      sessionVault.revokePerspectiveSessionToken(boundPerspectiveToken);
       sessionVault.invalidateOidcBearer(boundSessionId);
       if (!boundUserId.isEmpty()) {
         sessionVault.invalidateOidcBearer("user:" + boundUserId);
       }
     }
+    boundPerspectiveToken = "";
     log.debugf("Shutting down E1StackPlayerModelDelegate for %s", component.getComponentAddressPath());
   }
 
@@ -123,6 +130,14 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
       this.boundUserId = userId != null ? userId.trim() : "";
       this.boundEnvironment = environment != null ? environment.trim() : "";
       this.boundRole = role != null ? role.trim() : "";
+      String perspectiveToken = "";
+      if (sessionVault != null && !sessionId.isEmpty()) {
+        byte[] rawToken = new byte[32];
+        SECURE_RANDOM.nextBytes(rawToken);
+        perspectiveToken = HexFormat.of().formatHex(rawToken);
+        this.boundPerspectiveToken = perspectiveToken;
+        sessionVault.registerPerspectiveSessionToken(perspectiveToken, sessionId, this.boundUserId);
+      }
       if (sessionVault != null && !bearer.isEmpty()) {
         sessionVault.putOidcBearer(sessionId, bearer);
         if (!this.boundUserId.isEmpty()) {
@@ -131,7 +146,8 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
       }
       if (!this.boundUserId.isEmpty()
           || !this.boundEnvironment.isEmpty()
-          || !this.boundRole.isEmpty()) {
+          || !this.boundRole.isEmpty()
+          || !perspectiveToken.isEmpty()) {
         JsonObject identity = new JsonObject();
         identity.addProperty("userId", this.boundUserId);
         if (!this.boundEnvironment.isEmpty()) {
@@ -139,6 +155,9 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
         }
         if (!this.boundRole.isEmpty()) {
           identity.addProperty("role", this.boundRole);
+        }
+        if (!perspectiveToken.isEmpty()) {
+          identity.addProperty("perspectiveSessionToken", perspectiveToken);
         }
         fireEvent("onSessionIdentity", identity);
       }
@@ -191,10 +210,7 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
     String attemptId = readPayloadString(payload, "attemptId");
     String ackSeqId = readPayloadString(payload, "ackSeqId");
     String stationKey = readStationKey();
-    long suppliedFenceGen =
-        payload != null && payload.has("stationFenceGeneration") && !payload.get("stationFenceGeneration").isJsonNull()
-            ? payload.get("stationFenceGeneration").getAsLong()
-            : 0L;
+    long suppliedFenceGen = readOptionalLong(payload, "stationFenceGeneration");
 
     String stationFenceErr = verifyStationFence(stationKey, suppliedFenceGen);
     if (stationFenceErr != null) {
@@ -229,67 +245,98 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
       return;
     }
 
-    // Revalidate the Gateway station fence immediately before writeAsync to close the TOCTOU
-    // window while the asynchronous PLC tag read above was in flight.
-    String recheckFenceErr = verifyStationFence(stationKey, suppliedFenceGen);
-    if (recheckFenceErr != null) {
-      rejectWrite(tagKey, requestId, recheckFenceErr);
-      return;
-    }
-
+    // Atomically verify the Gateway station fence, record PENDING_PLC_ACK, and hand off
+    // writeAsync while holding the station fence mutex + dbMonitor so concurrent force-unlock
+    // cannot interleave between fence verification and PLC write handoff.
     boolean trackAck =
         checkpointStore != null
             && !stationKey.isEmpty()
             && !scopeKey.isEmpty()
             && !attemptId.isEmpty()
             && !ackSeqId.isEmpty();
-    if (trackAck) {
-      checkpointStore.recordPendingPlcAck(
-          stationKey, scopeKey, attemptId, tagKey, decision.resolvedTagPath(), ackSeqId);
-    }
-
+    TagPath parsedPath;
     try {
-      TagPath parsedPath = TagPathParser.parse(decision.resolvedTagPath());
-      gatewayContext
-          .getTagManager()
-          .writeAsync(List.of(parsedPath), List.of(value))
-          .whenComplete(
-              (codes, err) -> {
-                JsonObject result = new JsonObject();
-                result.addProperty("tagKey", tagKey);
-                result.addProperty("tagPath", decision.resolvedTagPath());
-                if (!requestId.isEmpty()) {
-                  result.addProperty("requestId", requestId);
-                }
-                QualityCode code =
-                    codes != null && !codes.isEmpty() ? codes.get(0) : null;
-                boolean ok =
-                    err == null
-                        && code != null
-                        && TagAllowlistPolicy.normalizeQuality(code.getCode())
-                            == TagAllowlistPolicy.NormalizedQuality.GOOD;
+      parsedPath = TagPathParser.parse(decision.resolvedTagPath());
+    } catch (Exception ex) {
+      log.errorf("Failed parsing Ignition tag path '%s'", decision.resolvedTagPath(), ex);
+      rejectWrite(tagKey, requestId, ex.getMessage());
+      return;
+    }
+    if (checkpointStore == null) {
+      rejectWrite(
+          tagKey,
+          requestId,
+          "STALE_FENCE_TOKEN: Station fence enforcement requires an active Gateway checkpoint store.");
+      return;
+    }
+    RuntimeException[] dispatchFailure = new RuntimeException[1];
+    String atomicFenceErr =
+        checkpointStore.executeUnderStationFence(
+            stationKey,
+            boundSessionId,
+            suppliedFenceGen,
+            () -> {
+              if (trackAck) {
+                checkpointStore.recordPendingPlcAck(
+                    stationKey,
+                    scopeKey,
+                    attemptId,
+                    tagKey,
+                    decision.resolvedTagPath(),
+                    ackSeqId);
+              }
+              try {
+                gatewayContext
+                    .getTagManager()
+                    .writeAsync(List.of(parsedPath), List.of(value))
+                    .whenComplete(
+                        (codes, err) -> {
+                          JsonObject result = new JsonObject();
+                          result.addProperty("tagKey", tagKey);
+                          result.addProperty("tagPath", decision.resolvedTagPath());
+                          if (!requestId.isEmpty()) {
+                            result.addProperty("requestId", requestId);
+                          }
+                          QualityCode code =
+                              codes != null && !codes.isEmpty() ? codes.get(0) : null;
+                          boolean ok =
+                              err == null
+                                  && code != null
+                                  && TagAllowlistPolicy.normalizeQuality(code.getCode())
+                                      == TagAllowlistPolicy.NormalizedQuality.GOOD;
+                          if (trackAck) {
+                            checkpointStore.settlePlcAck(
+                                stationKey,
+                                scopeKey,
+                                attemptId,
+                                tagKey,
+                                ok ? "ACK_CONFIRMED" : "ACK_FAILED");
+                          }
+                          result.addProperty("ok", ok);
+                          if (err != null) {
+                            result.addProperty("reason", err.getMessage());
+                          } else if (!ok && code != null) {
+                            result.addProperty("reason", code.getName());
+                          }
+                          fireEvent("onTagWriteResult", result);
+                        });
+              } catch (RuntimeException ex) {
                 if (trackAck) {
                   checkpointStore.settlePlcAck(
-                      stationKey,
-                      scopeKey,
-                      attemptId,
-                      tagKey,
-                      ok ? "ACK_CONFIRMED" : "ACK_FAILED");
+                      stationKey, scopeKey, attemptId, tagKey, "ACK_FAILED");
                 }
-                result.addProperty("ok", ok);
-                if (err != null) {
-                  result.addProperty("reason", err.getMessage());
-                } else if (!ok && code != null) {
-                  result.addProperty("reason", code.getName());
-                }
-                fireEvent("onTagWriteResult", result);
-              });
-    } catch (Exception ex) {
-      if (trackAck) {
-        checkpointStore.settlePlcAck(stationKey, scopeKey, attemptId, tagKey, "ACK_FAILED");
-      }
-      log.errorf("Failed parsing or writing Ignition tag path '%s'", decision.resolvedTagPath(), ex);
-      rejectWrite(tagKey, requestId, ex.getMessage());
+                dispatchFailure[0] = ex;
+              }
+            });
+    if (atomicFenceErr != null) {
+      rejectWrite(tagKey, requestId, atomicFenceErr);
+      return;
+    }
+    if (dispatchFailure[0] != null) {
+      log.errorf(
+          "Failed writing Ignition tag path '%s'",
+          decision.resolvedTagPath(), dispatchFailure[0]);
+      rejectWrite(tagKey, requestId, dispatchFailure[0].getMessage());
     }
   }
 
@@ -413,6 +460,21 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
     }
     error.addProperty("reason", reason != null ? reason : "Tag write rejected.");
     fireEvent("onTagWriteRejected", error);
+  }
+
+  private static long readOptionalLong(JsonObject payload, String key) {
+    if (payload == null || !payload.has(key) || payload.get(key).isJsonNull()) {
+      return 0L;
+    }
+    JsonElement el = payload.get(key);
+    if (!el.isJsonPrimitive()) {
+      return 0L;
+    }
+    try {
+      return el.getAsLong();
+    } catch (RuntimeException ex) {
+      return 0L;
+    }
   }
 
   private static String readPayloadString(JsonObject payload, String key) {

@@ -172,9 +172,6 @@ export function resolveStudioTrustPolicy(
     readonly allowSelfDerivedPin?: boolean | undefined
   },
 ): StudioTrustPolicyResult {
-  if (options?.trustManifest !== undefined) {
-    return { ok: true, verifyOptions: trustManifestToVerifyOptions(options.trustManifest) }
-  }
   const boot = readStackTrustManifestGlobal()
   if (boot.status === 'invalid') {
     return {
@@ -182,22 +179,17 @@ export function resolveStudioTrustPolicy(
       error: `Boot-pinned trust manifest is invalid: ${boot.error}`,
     }
   }
+  if (options?.trustManifest !== undefined) {
+    return { ok: true, verifyOptions: trustManifestToVerifyOptions(options.trustManifest) }
+  }
   if (boot.status === 'ok') {
     return { ok: true, verifyOptions: trustManifestToVerifyOptions(boot.manifest) }
   }
   const nonProd = isNonProductionJdeEnvironment(environment)
   if (!nonProd) {
-    // Production without a boot/explicit trust manifest: only allow pre-saved public keys,
-    // never self-derive a trust pin from the submitted private key.
-    const stored = loadSigningPublicKey()
-    return stored !== undefined
-      ? {
-          ok: true,
-          verifyOptions: resolveHostTrustPolicy(environment, {
-            publicKeys: { [stored.keyId]: stored.publicKeyHex },
-          }),
-        }
-      : { ok: true, verifyOptions: undefined }
+    // Production requires a boot-pinned or explicitly supplied trust manifest; never promote
+    // browser localStorage or dialog-generated keys into a production trust pin.
+    return { ok: true, verifyOptions: undefined }
   }
   const pinnedKeys = resolveStudioPinnedPublicKeys({
     ...options,

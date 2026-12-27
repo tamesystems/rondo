@@ -551,14 +551,48 @@ function normalizeComparableTargetIdentity(raw: string | undefined): string | un
     : withoutPrefix.toLowerCase()
 }
 
+function isJasTarget(raw: string | undefined): boolean {
+  return raw !== undefined && /^jas:/i.test(raw.trim())
+}
+
+function isAisTarget(raw: string | undefined): boolean {
+  return raw !== undefined && /^ais:/i.test(raw.trim())
+}
+
 function matchesDestinationField(
   expected: string | undefined,
   actual: string | undefined,
   normalizeTarget = false,
 ): boolean {
+  if (
+    normalizeTarget &&
+    ((isJasTarget(expected) && isAisTarget(actual)) ||
+      (isAisTarget(expected) && isJasTarget(actual)))
+  ) {
+    // A JAS web origin cannot prove which AIS server URL AISProxy routes to; treat JAS <-> direct
+    // AIS claims in the same environment conservatively as matching so cross-channel claims block.
+    return true
+  }
   const left = normalizeTarget ? normalizeComparableTargetIdentity(expected) : expected
   const right = normalizeTarget ? normalizeComparableTargetIdentity(actual) : actual
   return left === undefined || right === undefined || right === left
+}
+
+/** Compares two `(environment, targetIdentity)` destination pairs with conservative cross-channel matching. */
+export function matchesDestinationIdentity(
+  expected: {
+    readonly environment?: string | undefined
+    readonly targetIdentity?: string | undefined
+  },
+  actual: {
+    readonly environment?: string | undefined
+    readonly targetIdentity?: string | undefined
+  },
+): boolean {
+  return (
+    matchesDestinationField(expected.environment, actual.environment) &&
+    matchesDestinationField(expected.targetIdentity, actual.targetIdentity, true)
+  )
 }
 
 /**

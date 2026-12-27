@@ -63,11 +63,7 @@ export function buildStudioQuickPublishOptions(input: StudioQuickPublishForm): P
   const targetEnv = input.targetEnv
   const releaseSummary = `[${targetEnv}:${input.publishStatus.toUpperCase()}] ${input.notes.trim() || 'Published from Rondo Studio'}`
   const bootManifest = readStackTrustManifestGlobal()
-  if (
-    input.trustManifest === undefined &&
-    input.verifyOptions === undefined &&
-    bootManifest.status === 'invalid'
-  ) {
+  if (bootManifest.status === 'invalid') {
     throw new Error(
       `Boot-pinned trust manifest is invalid: ${bootManifest.error} Nothing was sent to JD Edwards.`,
     )

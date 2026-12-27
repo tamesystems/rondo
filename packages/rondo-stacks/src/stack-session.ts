@@ -254,7 +254,8 @@ import {
   buildOpenFastPathNotices,
   collectConfirmationFacts,
   countRenderedRows,
-  hasHostAuthorityChanged,
+  hasHostAuthoritySnapshotChanged,
+  hostAuthorityFingerprint,
   INITIAL_RECONCILE_CHECK,
   isFlowControlAction,
   isUiStateAction,
@@ -263,6 +264,7 @@ import {
   maybeBuildConfirmationCommitment,
   ReactiveQueryFailureError,
   refreshApprovalPolicyContext,
+  unwrapRootOrchestrationClient,
   type AcknowledgeReconcileOptions,
   type AcknowledgeRecoveredBulkOptions,
   type ActionRunOutcome,
@@ -306,6 +308,8 @@ export type {
 export class StackSession {
   #spec: StackSpec | undefined
   #e1: EnterpriseOne | undefined
+  #lastHostAuthorityFingerprint: string | undefined
+  #lastRootClient: unknown
   #onChange: () => void
   #env: StackRuntimeEnv
   #activeSpecId = ''
@@ -1066,12 +1070,15 @@ export class StackSession {
     roles?: readonly string[],
   ): boolean {
     const guardedHost = enforceEffectRealmHost(this.#env, enterpriseOne)
-    const authorityChanged = hasHostAuthorityChanged(
-      this.#e1,
+    const authorityChanged = hasHostAuthoritySnapshotChanged(
+      this.#lastHostAuthorityFingerprint,
+      this.#lastRootClient,
       guardedHost,
       this.#activeRoles,
       roles,
     )
+    this.#lastHostAuthorityFingerprint = hostAuthorityFingerprint(guardedHost)
+    this.#lastRootClient = unwrapRootOrchestrationClient(guardedHost.client)
     this.#e1 = guardedHost
     this.#spec = spec
     this.#activeRoles = roles
@@ -2621,17 +2628,20 @@ export class StackSession {
     bindingKey: string,
     inputs: Readonly<Record<string, BindingExpr>>,
     item?: Record<string, unknown>,
-    options?: { readonly expectedEnvelope?: SessionExecutionEnvelope | undefined },
+    options?: {
+      readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+      readonly approvalDecision?: 'approve' | 'reject' | undefined
+    },
   ): Promise<boolean> {
-    return (
-      (await this.executeOperatorCommand({
-        kind: 'enqueue-offline',
-        bindingKey,
-        inputs,
-        item,
-        expectedEnvelope: options?.expectedEnvelope,
-      })) === true
-    )
+    const cmd: SessionOperatorCommand = {
+      kind: 'enqueue-offline',
+      bindingKey,
+      inputs,
+      item,
+      approvalDecision: options?.approvalDecision,
+      expectedEnvelope: options?.expectedEnvelope,
+    }
+    return (await this.executeOperatorCommand(cmd)) === true
   }
 
   /** Drains queued offline mutations in FIFO order under the unified safety gate & station lock. */
@@ -2747,10 +2757,7 @@ export class StackSession {
           command.runId,
           command.resolution,
           command.confirmedOutput,
-          {
-            expectedToken: command.displayedToken,
-            expectedEnvelope: command.expectedEnvelope,
-          },
+          { expectedToken: command.displayedToken, expectedEnvelope: command.expectedEnvelope },
         )
       case 'discard-transaction':
         return discardSessionJournalRun(this.#host, command.runId, {
@@ -2775,7 +2782,10 @@ export class StackSession {
           command.bindingKey,
           command.inputs,
           command.item,
-          { expectedEnvelope: command.expectedEnvelope },
+          {
+            expectedEnvelope: command.expectedEnvelope,
+            approvalDecision: command.approvalDecision,
+          },
         )
       case 'publish':
         return this.#runPublishCatalogCommand(

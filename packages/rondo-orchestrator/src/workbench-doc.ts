@@ -896,8 +896,8 @@ function assertEditableComponentPatches(
         throw new Error(`Refused non-editable connection wire patch at "${dotPath}".`)
       }
     } else if (
-      (doc.toolsVersion !== undefined || isWirePathKnown(doc.family, dotPath)) &&
-      !isWirePathEditable(doc.family, dotPath, doc.toolsVersion)
+      (doc.toolsVersion !== undefined && !isVerifiedToolsVersion(doc.toolsVersion)) ||
+      (isWirePathKnown(doc.family, dotPath) && !isWirePathEditable(doc.family, dotPath))
     ) {
       throw new Error(`Refused non-editable ${doc.family} wire patch at "${dotPath}".`)
     }
@@ -969,15 +969,12 @@ export function validateNewServiceSaveToolsEvidence(
   mode: string,
   doc: WorkbenchDoc,
 ): { readonly headline: string; readonly detail: string } | undefined {
-  if (
-    mode === 'live' &&
-    doc.family === 'orchestration' &&
-    !isVerifiedToolsVersion(doc.toolsVersion)
-  ) {
+  const toolsVersion = doc.editable ? doc.toolsVersion : undefined
+  if (mode === 'live' && !isVerifiedToolsVersion(toolsVersion)) {
     return {
-      headline: 'Cannot save orchestration until Studio Tools Release version is verified',
+      headline: 'Cannot save UDO until Studio Tools Release version is verified',
       detail:
-        'Connect to JD Edwards and verify the live Tools Release version before saving a new orchestration.',
+        'Connect to JD Edwards and verify the live Tools Release version before saving a new UDO.',
     }
   }
   try {

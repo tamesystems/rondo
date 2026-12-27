@@ -58,6 +58,7 @@ import {
   buildDispatchedEffectCommitmentPair,
   buildSessionEffectCommitment,
   collectConfirmationFacts,
+  extractIntentCommitmentPayload,
 } from './session-types.ts'
 import type { EffectCommitment } from './effect-commitment.ts'
 import type {
@@ -1345,6 +1346,60 @@ function evaluateBulkRowApproval(
   return `Row ${rowIndex + 1} blocked by ${policy.label}: ${reason}`
 }
 
+function checkBulkRowSodPrecheck(
+  host: SessionControllerHost,
+  policy: NonNullable<
+    NonNullable<ReturnType<SessionControllerHost['getSpec']>>['approvals']
+  >[string],
+  bulk: TableBulkActionSpec,
+  row: Readonly<Record<string, unknown>>,
+  rowIndex: number,
+): string | undefined {
+  const ctx = host.context(row)
+  const rowRequester = resolveBulkRowRequester(bulk, ctx, resolveInputs(bulk.inputs, ctx), row)
+  if (policy.requireRequesterForSod === true && rowRequester === undefined) {
+    return `Row ${rowIndex + 1} blocked by ${policy.label}: Separation of duties requires a non-empty requester identity; cannot verify approver differs from requester.`
+  }
+  const approverUserId = host.getEnterpriseOne()?.user.userId.trim() ?? ctx.user.userId.trim()
+  if (
+    rowRequester !== undefined &&
+    approverUserId !== '' &&
+    rowRequester.toUpperCase() === approverUserId.toUpperCase()
+  ) {
+    return `Row ${rowIndex + 1} blocked by ${policy.label}: Self-approval is blocked by separation of duties; a different authorized operator must approve.`
+  }
+  return undefined
+}
+
+function evaluateBulkBatchApprovals(
+  host: SessionControllerHost,
+  policy: NonNullable<
+    NonNullable<ReturnType<SessionControllerHost['getSpec']>>['approvals']
+  >[string],
+  bulk: TableBulkActionSpec,
+  rows: readonly Readonly<Record<string, unknown>>[],
+): string | undefined {
+  const nowMs = host.env.now()
+  let sodBlockedCount = 0
+  let firstSodDenial: string | undefined
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]
+    if (row === undefined) {
+      continue
+    }
+    const denial = evaluateBulkRowApproval(host, policy, bulk, row, i, nowMs)
+    if (denial !== undefined) {
+      return denial
+    }
+    const sodDenial = checkBulkRowSodPrecheck(host, policy, bulk, row, i)
+    if (sodDenial !== undefined) {
+      sodBlockedCount += 1
+      firstSodDenial ??= sodDenial
+    }
+  }
+  return rows.length > 0 && sodBlockedCount === rows.length ? firstSodDenial : undefined
+}
+
 function checkBulkApprovalPolicy(
   host: SessionControllerHost,
   bulk: TableBulkActionSpec,
@@ -1358,16 +1413,7 @@ function checkBulkApprovalPolicy(
   if (policy === undefined) {
     return `Approval policy "${policyId}" is not declared on this Stack; bulk action blocked.`
   }
-  const nowMs = host.env.now()
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i]
-    const denial =
-      row === undefined ? undefined : evaluateBulkRowApproval(host, policy, bulk, row, i, nowMs)
-    if (denial !== undefined) {
-      return denial
-    }
-  }
-  return undefined
+  return evaluateBulkBatchApprovals(host, policy, bulk, rows)
 }
 
 function blockOnBulkApprovalPolicy(
@@ -1386,6 +1432,104 @@ function blockOnBulkApprovalPolicy(
   })
   host.notify()
   return true
+}
+
+async function readBlockingBulkLedgerForRun(
+  host: SessionControllerHost,
+  effectScope: EffectScope,
+  bulkLabel: string,
+  envelope: SessionExecutionEnvelope | undefined,
+  isFresh: () => boolean,
+): Promise<{ readonly blocked: boolean }> {
+  let unacknowledged: BulkLedgerRecord | undefined
+  try {
+    unacknowledged = await readBulkLedgerAsync(effectScope, host.env, {
+      environment: envelope?.environment,
+      targetIdentity: envelope?.targetIdentity,
+    })
+  } catch (caught: unknown) {
+    if (isFresh()) {
+      const detail = caught instanceof Error ? caught.message : String(caught)
+      host.setNotice({
+        status: 'failure',
+        headline: `Could not verify previous batch state for ${bulkLabel}`,
+        guidance: `${detail} Nothing was sent to JD Edwards.`,
+      })
+      host.notify()
+    }
+    return { blocked: true }
+  }
+  if (!isFresh()) {
+    return { blocked: true }
+  }
+  if (unacknowledged !== undefined) {
+    host.setRecoveredBulk(unacknowledged)
+    host.setNotice({
+      status: 'unknown',
+      headline: 'Review previous batch before starting a new one',
+      guidance:
+        'An earlier batch stopped or was interrupted. Attest whether the interrupted row posted in JD Edwards before starting a new batch.',
+    })
+    host.notify()
+    return { blocked: true }
+  }
+  return { blocked: false }
+}
+
+async function runLockedBulkEntry(options: {
+  readonly host: SessionControllerHost
+  readonly effectScope: EffectScope
+  readonly bulk: TableBulkActionSpec
+  readonly binding: OrchestrationBinding
+  readonly prepared: PreparedActionEnvelope<readonly PreparedBulkRow[]>
+  readonly onSuccessClear?: (() => void) | undefined
+  readonly reviewedRowCommitments?: readonly EffectCommitment[] | undefined
+  readonly isFresh: () => boolean
+}): Promise<void> {
+  const {
+    host,
+    effectScope,
+    bulk,
+    binding,
+    prepared,
+    onSuccessClear,
+    reviewedRowCommitments,
+    isFresh,
+  } = options
+  if (!isFresh()) {
+    return
+  }
+  const ledgerCheck = await readBlockingBulkLedgerForRun(
+    host,
+    effectScope,
+    bulk.label,
+    prepared.envelope,
+    isFresh,
+  )
+  if (ledgerCheck.blocked) {
+    return
+  }
+  const bulkOutcome = await host.runWork('bulk', (ticket) =>
+    host.withCloseGuard(true, () =>
+      runLockedBulk(
+        host,
+        ticket,
+        ticket.effectScope ?? effectScope,
+        bulk,
+        binding,
+        prepared.evaluatedPayload,
+        onSuccessClear,
+        reviewedRowCommitments,
+      ),
+    ),
+  )
+  if (bulkOutcome?.runOnSuccess === true && bulk.onSuccess !== undefined) {
+    await host.runActions(bulk.onSuccess)
+    if (host.getNotice() === undefined) {
+      host.setNotice(bulkOutcome.notice)
+      host.notify()
+    }
+  }
 }
 
 function resolveBulkStartContext(
@@ -1451,62 +1595,17 @@ export async function executeSessionBulk(
   }
   const lockResult = await holdStackBulkLock(
     effectScope,
-    async () => {
-      if (!isFresh()) {
-        return
-      }
-      let unacknowledged: BulkLedgerRecord | undefined
-      try {
-        unacknowledged = await readBulkLedgerAsync(effectScope, host.env)
-      } catch (caught: unknown) {
-        if (!isFresh()) {
-          return
-        }
-        const detail = caught instanceof Error ? caught.message : String(caught)
-        host.setNotice({
-          status: 'failure',
-          headline: `Could not verify previous batch state for ${bulk.label}`,
-          guidance: `${detail} Nothing was sent to JD Edwards.`,
-        })
-        host.notify()
-        return
-      }
-      if (!isFresh()) {
-        return
-      }
-      if (unacknowledged !== undefined) {
-        host.setRecoveredBulk(unacknowledged)
-        host.setNotice({
-          status: 'unknown',
-          headline: 'Review previous batch before starting a new one',
-          guidance:
-            'An earlier batch stopped or was interrupted. Attest whether the interrupted row posted in JD Edwards before starting a new batch.',
-        })
-        host.notify()
-        return
-      }
-      const bulkOutcome = await host.runWork('bulk', (ticket) =>
-        host.withCloseGuard(true, () =>
-          runLockedBulk(
-            host,
-            ticket,
-            ticket.effectScope ?? effectScope,
-            bulk,
-            binding,
-            prepared.evaluatedPayload,
-            onSuccessClear,
-            reviewedRowCommitments,
-          ),
-        ),
-      )
-      if (bulkOutcome?.runOnSuccess === true && bulk.onSuccess !== undefined) {
-        await host.runActions(bulk.onSuccess)
-        if (host.getNotice() === undefined) {
-          host.setNotice(bulkOutcome.notice)
-          host.notify()
-        }
-      }
-    },
+    () =>
+      runLockedBulkEntry({
+        host,
+        effectScope,
+        bulk,
+        binding,
+        prepared,
+        onSuccessClear,
+        reviewedRowCommitments,
+        isFresh,
+      }),
     host.env,
   )
   if (lockResult.kind === 'busy' && isFresh()) {
@@ -1539,8 +1638,11 @@ function buildBulkRowCommitments(options: {
   const targetIdentity = e1?.targetIdentity ?? host.env.targetIdentity
   const rowCommitments =
     e1 !== undefined && binding.mode === 'mutation'
-      ? evaluatedRows.map((entry) =>
-          buildSessionEffectCommitment({
+      ? evaluatedRows.map((entry) => {
+          const compiledIntent = compileBindingWriteIntent(binding, entry.resolvedInputs, {
+            preparedPayload: entry.payload,
+          })
+          return buildSessionEffectCommitment({
             spec,
             environment: e1.user.environment ?? '',
             targetIdentity,
@@ -1548,12 +1650,12 @@ function buildBulkRowCommitments(options: {
             roles: effectiveRoles,
             branchPlant,
             destination: binding.name,
-            canonicalPayload: entry.payload,
+            canonicalPayload: extractIntentCommitmentPayload(compiledIntent),
             title: binding.label,
             facts: collectConfirmationFacts(entry.resolvedInputs),
             now,
-          }),
-        )
+          })
+        })
       : undefined
   const batchFacts = [
     { key: 'Rows', value: String(evaluatedRows.length) },

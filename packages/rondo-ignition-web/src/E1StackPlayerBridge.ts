@@ -366,10 +366,12 @@ export class E1StackPlayerBridge extends React.Component<
   #remixRoot: RemixRoot | null = null
   #handlerDelegate: E1StackPlayerStoreDelegate | undefined
   #sessionIdentity: E1StackPlayerProps['user']
+  #perspectiveSessionToken: string | undefined
   #previousHeartbeat: HeartbeatSample | undefined
   #latestServerSnapshot: ParsedServerSnapshot | undefined
   #stationFenceGeneration: number | undefined
   #acquireStationFence: (() => Promise<number | undefined>) | undefined
+  #clearStationFence: (() => void) | undefined
   #pendingTagWrites = new Map<string, PendingTagWrite>()
   #tagWriteSeq = 0
 
@@ -411,18 +413,7 @@ export class E1StackPlayerBridge extends React.Component<
         this.#handleInboundEvent(eventName, eventObject)
       })
       delegate.setSessionIdentityHandler?.((identity) => {
-        const userId = typeof identity['userId'] === 'string' ? identity['userId'].trim() : ''
-        const environment =
-          typeof identity['environment'] === 'string' ? identity['environment'].trim() : undefined
-        const role = typeof identity['role'] === 'string' ? identity['role'].trim() : undefined
-        if (userId !== '' || environment !== undefined || role !== undefined) {
-          this.#sessionIdentity = {
-            userId,
-            ...(environment ? { environment } : {}),
-            ...(role ? { role } : {}),
-          }
-          this.#syncRemix()
-        }
+        this.#handleSessionIdentity(identity)
       })
       delegate.setServerTagSnapshotHandler?.((snapshot) => {
         const parsed = parseServerTagSnapshotEvent(snapshot)
@@ -458,10 +449,44 @@ export class E1StackPlayerBridge extends React.Component<
     }
   }
 
+  #handleSessionIdentity(identity: TagWriteEventObject): void {
+    const readStr = (key: string): string =>
+      typeof identity[key] === 'string' ? identity[key].trim() : ''
+    const userId = readStr('userId')
+    const environment = readStr('environment') || undefined
+    const role = readStr('role') || undefined
+    const token = readStr('perspectiveSessionToken')
+    let changed = false
+    if (token !== '' && token !== this.#perspectiveSessionToken) {
+      this.#perspectiveSessionToken = token
+      this.#stationFenceGeneration = undefined
+      changed = true
+    }
+    if (userId !== '' || environment !== undefined || role !== undefined) {
+      this.#sessionIdentity = {
+        userId,
+        ...(environment !== undefined ? { environment } : {}),
+        ...(role !== undefined ? { role } : {}),
+      }
+      changed = true
+    }
+    if (changed) {
+      this.#syncRemix()
+    }
+  }
+
   #handleInboundEvent(eventName: string, payload: TagWriteEventObject): void {
     const result = parseTagWriteEvent(eventName, payload)
     if (result === undefined) {
       return
+    }
+    if (
+      result.status === 'rejected' &&
+      result.message !== undefined &&
+      /STALE_FENCE_TOKEN|station fence/i.test(result.message)
+    ) {
+      this.#stationFenceGeneration = undefined
+      this.#clearStationFence?.()
     }
     const requestId = typeof payload['requestId'] === 'string' ? payload['requestId'] : ''
     if (requestId === '' || !this.#pendingTagWrites.has(requestId)) {
@@ -493,13 +518,14 @@ export class E1StackPlayerBridge extends React.Component<
       }
     }
     let stationFenceGeneration = this.#stationFenceGeneration
-    if (stationFenceGeneration === undefined && this.#acquireStationFence !== undefined) {
+    if (this.#acquireStationFence !== undefined) {
       try {
         stationFenceGeneration = await this.#acquireStationFence()
         if (stationFenceGeneration !== undefined && stationFenceGeneration > 0) {
           this.#stationFenceGeneration = stationFenceGeneration
         }
       } catch (caught: unknown) {
+        this.#stationFenceGeneration = undefined
         return {
           status: 'rejected',
           message: `Could not acquire Gateway station fence before writing tag "${tagKey}": ${caught instanceof Error ? caught.message : String(caught)}`,
@@ -549,6 +575,9 @@ export class E1StackPlayerBridge extends React.Component<
     const playerProps: E1StackPlayerProps = {
       ...this.props.props,
       ...(mergedUser !== undefined ? { user: mergedUser } : {}),
+      ...(this.props.props.perspectiveSessionToken === undefined
+        ? { perspectiveSessionToken: () => this.#perspectiveSessionToken }
+        : {}),
       onStationFenceAcquired: (gen) => {
         this.#stationFenceGeneration = gen
         this.props.props.onStationFenceAcquired?.(gen)
@@ -556,6 +585,10 @@ export class E1StackPlayerBridge extends React.Component<
       registerAcquireStationFence: (acquire) => {
         this.#acquireStationFence = acquire
         this.props.props.registerAcquireStationFence?.(acquire)
+      },
+      registerClearStationFence: (clear) => {
+        this.#clearStationFence = clear
+        this.props.props.registerClearStationFence?.(clear)
       },
       ...(this.props.props.snapshotGuardInput === undefined &&
       this.#latestServerSnapshot !== undefined

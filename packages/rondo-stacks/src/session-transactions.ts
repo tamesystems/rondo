@@ -20,7 +20,7 @@ import {
 } from './bulk-recovery.ts'
 import { classifyThrown } from './classify.ts'
 import { extractRowsForCompare } from './compare.ts'
-import { evaluateText } from './eval.ts'
+import { evaluateText, type EvalContext } from './eval.ts'
 import {
   buildOfflineExecutionEnvelope,
   buildTransactionExecutionEnvelope,
@@ -69,6 +69,7 @@ import {
   buildDispatchedEffectCommitmentPair,
   buildSessionCurrentAuthority,
   buildSessionEffectCommitment,
+  refreshApprovalPolicyContext,
   type ReviewedSessionAuthority,
 } from './session-types.ts'
 import type { EffectCommitment } from './effect-commitment.ts'
@@ -410,11 +411,33 @@ function buildTransactionHooks(
           )
         }
         const { resolvedInputs, stepOutputs } = extractStepAttemptPepContext(attempt, host)
+        let evalCtx: EvalContext = RP.buildFrozenEvalContext(plan, stepOutputs, spec)
+        if (governed.policy.refreshBeforeDecision !== undefined) {
+          const refreshed = await refreshApprovalPolicyContext({
+            e1,
+            spec,
+            bindingKey,
+            actionInputs: undefined,
+            currentResolvedInputs: resolvedInputs,
+            hasCommitment: false,
+            baseCtx: evalCtx,
+            isCurrent: () => ticket.isCurrent(),
+            onRefreshedState: (targetStateKey, value) => {
+              ticket.commit(() => {
+                host.setStateRecord({ ...host.getState(), [targetStateKey]: value })
+              })
+            },
+          })
+          if (!refreshed.ok) {
+            return makeApprovalDeniedResult(refreshed.reason)
+          }
+          evalCtx = refreshed.ctx
+        }
         const pep = enforceSessionApprovalPep({
           spec,
           bindingKey,
           resolvedInputs,
-          ctx: RP.buildFrozenEvalContext(plan, stepOutputs, spec),
+          ctx: evalCtx,
           envelope: ticket.envelope,
           nowMs: host.env.now(),
         })
@@ -1464,6 +1487,28 @@ export async function syncSessionQueuedTransactions(
   return synced ?? []
 }
 
+function summarizePlannedTransactionStep(
+  spec: StackSpec,
+  step: NonNullable<StackSpec['transactions']>[string]['steps'][number],
+  ctx: EvalContext,
+) {
+  const bindingKey = 'binding' in step ? step.binding : undefined
+  const binding = bindingKey !== undefined ? spec.orchestrations[bindingKey] : undefined
+  const resolvedInputs =
+    'inputs' in step && step.inputs !== undefined ? resolveInputs(step.inputs, ctx) : {}
+  const destination =
+    binding?.name ??
+    bindingKey ??
+    (step.kind === 'mediaUpload' ? `F00165:${step.structure}` : step.label)
+  return {
+    stepId: step.id,
+    kind: step.kind,
+    destination,
+    resolvedInputs,
+    isMutation: binding?.mode === 'mutation',
+  }
+}
+
 function buildTxReviewedConfirmPayload(
   host: SessionControllerHost,
   spec: StackSpec,
@@ -1472,14 +1517,34 @@ function buildTxReviewedConfirmPayload(
 ): {
   readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
   readonly commitment?: EffectCommitment | undefined
+  readonly stepFacts: readonly { readonly key: string; readonly value: string }[]
 } {
   const e1 = host.getEnterpriseOne()
+  const baseFacts: { key: string; value: string }[] = [
+    { key: 'Transaction', value: `${tx.label} (${tx.steps.length} steps)` },
+  ]
   if (e1 === undefined) {
-    return {}
+    return { stepFacts: baseFacts }
   }
-  const roles = host.context().roles
+  const ctx = host.context()
+  const roles = ctx.roles
   const fallbackRoles = e1.user.role ? [e1.user.role] : []
   const effectiveRoles = roles !== undefined && roles.length > 0 ? roles : fallbackRoles
+  const plannedSteps = tx.steps.map((step, idx) => {
+    const info = summarizePlannedTransactionStep(spec, step, ctx)
+    if (info.isMutation && baseFacts.length < 7) {
+      baseFacts.push({
+        key: `Step ${idx + 1} (${info.destination})`,
+        value: summarizeInputs(info.resolvedInputs) || step.label,
+      })
+    }
+    return {
+      stepId: info.stepId,
+      kind: info.kind,
+      destination: info.destination,
+      resolvedInputs: info.resolvedInputs,
+    }
+  })
   const base = {
     spec,
     environment: e1.user.environment ?? '',
@@ -1488,7 +1553,7 @@ function buildTxReviewedConfirmPayload(
     roles: effectiveRoles,
     branchPlant: host.getActiveBranchPlant?.(),
     destination: transactionId,
-    canonicalPayload: { transactionId, steps: tx.steps.length },
+    canonicalPayload: { transactionId, steps: plannedSteps },
   }
   const {
     destination: _dest,
@@ -1498,9 +1563,10 @@ function buildTxReviewedConfirmPayload(
   const commitment = buildSessionEffectCommitment({
     ...base,
     title: tx.confirmTitle?.trim() || tx.label,
+    facts: baseFacts,
     now: host.env.now(),
   })
-  return { reviewedAuthority, commitment }
+  return { reviewedAuthority, commitment, stepFacts: baseFacts }
 }
 
 function promptTxConfirmation(options: {
@@ -1513,7 +1579,7 @@ function promptTxConfirmation(options: {
   readonly executeNow: (reviewedAuthority?: ReviewedSessionAuthority) => Promise<boolean>
 }): void {
   const { host, spec, action, tx, remaining, item, executeNow } = options
-  const { reviewedAuthority, commitment } = buildTxReviewedConfirmPayload(
+  const { reviewedAuthority, commitment, stepFacts } = buildTxReviewedConfirmPayload(
     host,
     spec,
     action.transactionId,
@@ -1523,7 +1589,7 @@ function promptTxConfirmation(options: {
     title: tx.confirmTitle?.trim() || `Run ${tx.label}?`,
     message: tx.confirmMessage?.trim() || `Execute all ${tx.steps.length} steps in JD Edwards?`,
     actionLabel: tx.confirmActionLabel?.trim() || tx.label,
-    facts: [{ key: 'Transaction', value: `${tx.label} (${tx.steps.length} steps)` }],
+    facts: stepFacts,
     ...(commitment !== undefined ? { commitment } : {}),
     run: () => executeNow(reviewedAuthority),
     remaining,
@@ -1579,12 +1645,36 @@ function resolveActiveHostScope(host: SessionControllerHost): EffectScope | unde
     : { stackId: activeSpecId }
 }
 
+function inferOfflineApprovalDecision(
+  explicit: 'approve' | 'reject' | undefined,
+  resolvedInputs: Readonly<Record<string, unknown>>,
+): 'approve' | 'reject' | undefined {
+  if (explicit !== undefined) {
+    return explicit
+  }
+  const raw = resolvedInputs['Decision'] ?? resolvedInputs['decision']
+  if (typeof raw !== 'string') {
+    return undefined
+  }
+  const upper = raw.trim().toUpperCase()
+  if (upper === 'APPROVE') {
+    return 'approve'
+  }
+  if (upper === 'REJECT') {
+    return 'reject'
+  }
+  return undefined
+}
+
 export async function enqueueSessionOfflineMutation(
   host: SessionControllerHost,
   bindingKey: string,
   inputs: Readonly<Record<string, BindingExpr>>,
   item?: Record<string, unknown>,
-  options?: { readonly expectedEnvelope?: SessionExecutionEnvelope | undefined },
+  options?: {
+    readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+    readonly approvalDecision?: 'approve' | 'reject' | undefined
+  },
 ): Promise<boolean> {
   const result = await host.runWork('reconcile', async (ticket) => {
     const { spec, effectScope: activeScope, envelope: activeEnvelope } = ticket
@@ -1634,6 +1724,7 @@ export async function enqueueSessionOfflineMutation(
       bindingKey,
       binding,
     })
+    const approvalDecision = inferOfflineApprovalDecision(options?.approvalDecision, resolvedInputs)
     const nextQueue = await enqueueOfflineMutationAsync(
       {
         id: entryId,
@@ -1646,6 +1737,7 @@ export async function enqueueSessionOfflineMutation(
         resolvedInputs,
         payload,
         ...(intent !== undefined ? { intent } : {}),
+        ...(approvalDecision !== undefined ? { approvalDecision } : {}),
         inputsSummary: summarizeInputs(resolvedInputs),
         createdAt: host.env.now(),
       },
@@ -1703,13 +1795,15 @@ function verifyOfflineEntryEnvelopeAndPep(options: {
   return envCheck
 }
 
-function assertOfflineMutationPepAtDispatch(options: {
+async function assertOfflineMutationPepAtDispatch(options: {
   readonly entry: OfflineQueueEntry
   readonly spec: StackSpec
+  readonly e1: EnterpriseOne
   readonly envelope: SessionExecutionEnvelope | undefined
   readonly host: SessionControllerHost
+  readonly isCurrent: () => boolean
   readonly nowMs: number
-}): void {
+}): Promise<void> {
   const governed = findGoverningApprovalPolicy(options.spec, options.entry.bindingKey)
   if (governed === undefined) {
     return
@@ -1720,12 +1814,32 @@ function assertOfflineMutationPepAtDispatch(options: {
       { domainCode: 'APPROVAL_DENIED' },
     )
   }
+  let evalCtx = options.host.context()
+  if (governed.policy.refreshBeforeDecision !== undefined) {
+    const refreshed = await refreshApprovalPolicyContext({
+      e1: options.e1,
+      spec: options.spec,
+      bindingKey: options.entry.bindingKey,
+      actionInputs: undefined,
+      currentResolvedInputs: options.entry.resolvedInputs,
+      hasCommitment: false,
+      baseCtx: evalCtx,
+      isCurrent: options.isCurrent,
+      onRefreshedState: (targetStateKey, value) => {
+        options.host.setStateRecord({ ...options.host.getState(), [targetStateKey]: value })
+      },
+    })
+    if (!refreshed.ok) {
+      throw new JdeConfigurationError(refreshed.reason, { domainCode: 'APPROVAL_DENIED' })
+    }
+    evalCtx = refreshed.ctx
+  }
   const pep = enforceSessionApprovalPep({
     spec: options.spec,
     bindingKey: options.entry.bindingKey,
     decision: options.entry.approvalDecision,
     resolvedInputs: options.entry.resolvedInputs,
-    ctx: options.host.context(),
+    ctx: evalCtx,
     envelope: options.envelope,
     nowMs: options.nowMs,
   })
@@ -1777,11 +1891,13 @@ export async function syncSessionOfflineQueue(
               }
               const startedAt = host.env.now()
               if (binding.mode === 'mutation') {
-                assertOfflineMutationPepAtDispatch({
+                await assertOfflineMutationPepAtDispatch({
                   entry,
                   spec: ticketSpec,
+                  e1: ticketE1,
                   envelope: ticketEnvelope,
                   host,
+                  isCurrent: () => ticket.isCurrent(),
                   nowMs: startedAt,
                 })
               }

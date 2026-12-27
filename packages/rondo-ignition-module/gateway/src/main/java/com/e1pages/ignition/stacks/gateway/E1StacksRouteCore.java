@@ -315,7 +315,7 @@ public final class E1StacksRouteCore {
         return qualityError;
       }
       HttpRes admissionError =
-          admitDurableInvoke(req, stationKey, fence, route.operationLabel());
+          admitDurableInvoke(req, stationKey, fence, route.operationLabel(), body);
       if (admissionError != null) {
         return admissionError;
       }
@@ -398,7 +398,8 @@ public final class E1StacksRouteCore {
       if (qualityError != null) {
         return qualityError;
       }
-      HttpRes admissionError = admitDurableInvoke(req, stationKey, fence, route.operationLabel());
+      HttpRes admissionError =
+          admitDurableInvoke(req, stationKey, fence, route.operationLabel(), meta);
       if (admissionError != null) {
         return admissionError;
       }
@@ -447,8 +448,18 @@ public final class E1StacksRouteCore {
     if (cleanStation.isEmpty()) {
       return HttpRes.error(400, "BAD_REQUEST", "stationKey is required to acquire a station fence.");
     }
+    String callerSession =
+        req.caller() != null && req.caller().sessionId() != null
+            ? req.caller().sessionId().trim()
+            : "";
+    if (callerSession.isEmpty() || "anonymous".equalsIgnoreCase(callerSession)) {
+      return HttpRes.error(
+          401,
+          "UNAUTHORIZED",
+          "Acquiring a station fence requires an authenticated HMI or servlet session identity.");
+    }
     CheckpointStore.StationFenceAcquireResult res =
-        checkpointStore.tryAcquireStationFence(cleanStation, req.caller().sessionId());
+        checkpointStore.tryAcquireStationFence(cleanStation, callerSession);
     if (!res.acquired()) {
       return HttpRes.error(
           409,
@@ -470,12 +481,7 @@ public final class E1StacksRouteCore {
     if (role == null || role.isBlank()) {
       return false;
     }
-    for (String token : role.trim().toUpperCase(java.util.Locale.ROOT).split("[,;\\s]+")) {
-      if (SUPERVISOR_ROLES.contains(token)) {
-        return true;
-      }
-    }
-    return false;
+    return SUPERVISOR_ROLES.contains(role.trim().toUpperCase(java.util.Locale.ROOT));
   }
 
   /** Revokes the active station fence across all sessions and records an immutable audit row. */
@@ -629,8 +635,17 @@ public final class E1StacksRouteCore {
   }
 
   private HttpRes admitDurableInvoke(
-      HttpReq req, String stationKey, ParsedOperationFence fence, String operationName) {
-    String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), fence.ownerId());
+      HttpReq req,
+      String stationKey,
+      ParsedOperationFence fence,
+      String operationName,
+      JsonObject requestBody) {
+    String callerSession =
+        req.caller() != null && req.caller().sessionId() != null
+            ? req.caller().sessionId().trim()
+            : "";
+    long suppliedStationGen = readOptionalLong(requestBody, "stationFenceGeneration");
+    String boundOwner = resolveSessionBoundOwner(callerSession, fence.ownerId());
     if (stationKey.isEmpty()
         || fence.lockName().isEmpty()
         || fence.fenceToken().isEmpty()
@@ -643,6 +658,14 @@ public final class E1StacksRouteCore {
           "LOCK_LOST",
           "Durable AIS invoke requires an active operation-bound server lease fence (stationKey, lockName, ownerId, fenceToken, scopeKey, attemptId, revision).");
     }
+    if (callerSession.isEmpty() || suppliedStationGen <= 0L) {
+      return HttpRes.error(
+          409,
+          "STALE_FENCE_TOKEN",
+          "Station '"
+              + stationKey
+              + "' requires an active Gateway station fence lease and positive stationFenceGeneration.");
+    }
     CheckpointStore.MutationOutcome outcome =
         checkpointStore.admitDurableDispatch(
             stationKey,
@@ -652,9 +675,17 @@ public final class E1StacksRouteCore {
             fence.scopeKey(),
             fence.attemptId(),
             fence.revision(),
-            operationName);
+            operationName,
+            callerSession,
+            suppliedStationGen);
     return switch (outcome) {
       case OK -> null;
+      case STALE_FENCE -> HttpRes.error(
+          409,
+          "STALE_FENCE_TOKEN",
+          "Station '"
+              + stationKey
+              + "' fence lease was revoked or replaced during admission; dispatch aborted.");
       case LOCK_LOST -> HttpRes.error(
           409,
           "LOCK_LOST",

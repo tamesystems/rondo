@@ -13,8 +13,12 @@ public final class AisSessionVault {
   public record SessionToken(
       String token, String userId, String environment, String role, Instant issuedAt) {}
 
+  public record PerspectiveSessionBinding(String perspectiveSessionId, String userId) {}
+
   private final ConcurrentHashMap<String, SessionToken> entries = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, String> oidcBearers = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<String, PerspectiveSessionBinding> perspectiveTokens =
+      new ConcurrentHashMap<>();
 
   public Optional<SessionToken> get(String sessionId, String profileId) {
     if (sessionId == null || sessionId.isBlank() || profileId == null || profileId.isBlank()) {
@@ -68,9 +72,37 @@ public final class AisSessionVault {
     }
   }
 
+  /** Registers a Gateway-minted capability token mapping a Perspective WebSocket session to HTTP routes. */
+  public void registerPerspectiveSessionToken(
+      String token, String perspectiveSessionId, String userId) {
+    if (token == null
+        || token.isBlank()
+        || perspectiveSessionId == null
+        || perspectiveSessionId.isBlank()) {
+      return;
+    }
+    String cleanUser = userId != null ? userId.trim() : "";
+    perspectiveTokens.put(
+        token.trim(), new PerspectiveSessionBinding(perspectiveSessionId.trim(), cleanUser));
+  }
+
+  public Optional<PerspectiveSessionBinding> resolvePerspectiveSessionToken(String token) {
+    if (token == null || token.isBlank()) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(perspectiveTokens.get(token.trim()));
+  }
+
+  public void revokePerspectiveSessionToken(String token) {
+    if (token != null && !token.isBlank()) {
+      perspectiveTokens.remove(token.trim());
+    }
+  }
+
   public void clear() {
     entries.clear();
     oidcBearers.clear();
+    perspectiveTokens.clear();
   }
 
   private static String key(String sessionId, String profileId) {

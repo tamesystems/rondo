@@ -231,6 +231,13 @@ export const CORE_JDE_ORCHESTRATION_CONTRACTS: readonly JdeOrchestrationContract
         jdeDataItem: 'DCTO',
         description: 'Order type (OR/OP)',
       },
+      {
+        name: 'BranchPlant',
+        type: 'string',
+        required: true,
+        jdeDataItem: 'MCU',
+        description: 'Branch/plant (MCU)',
+      },
       { name: 'Decision', type: 'string', required: true, description: 'APPROVE or REJECT' },
       {
         name: 'RequesterUserId',

@@ -234,63 +234,72 @@ describe('Wave UI-4a acceptance 1: Production gets a first-class rollback sectio
     // The archived version exists in the Production catalog as a signed revision.
     const pdKeys = generateEd25519SigningKeyPair()
     saveSigningPublicKey('pd-key', pdKeys.publicKeyHex)
-    const archived = signStackSpecEd25519(SPEC, {
-      privateKeyHex: pdKeys.privateKeyHex,
-      keyId: 'pd-key',
-      version: '1.0.0',
-      environment: 'JPD920',
-      signedAt: '2026-12-01T00:00:00.000Z',
+    ;(globalThis as Record<string, unknown>).__RONDO_TRUST_MANIFEST_JSON__ = JSON.stringify({
+      version: 1,
+      publicKeys: { 'pd-key': pdKeys.publicKeyHex },
+      allowedEnvironments: ['JPD920'],
     })
-    backend.media.set(`${SPEC.meta.id}_v1.0.0`, JSON.stringify(archived))
-    const { container, root } = mountWizard(SPEC, 'JPD920', backend.client)
-    findButton(container, 'PD (JPD920)').click()
-    root.flush()
-
-    // Signing is required for PD and rendered inline, so rollback must not hide behind a disclosure.
-    expect(container.textContent).toContain('Signing key (required for production)')
-    expect(container.textContent).not.toContain('rollback options')
-    expect(container.querySelector('label[for="promo-rollback-version"]')?.textContent).toContain(
-      'Version to restore',
-    )
-    expect(input(container, '#promo-rollback-version').value).toBe('')
-    setInput(container, '#promo-version', '9.9.9')
-    root.flush()
-    expect(input(container, '#promo-rollback-version').value).toBe('')
-    expect(liveLine(container)).toBe('Currently live: not read yet')
-    expect(findButton(container, 'Roll back PD').disabled).toBe(true)
-
-    findButton(container, 'Evaluate plan').click()
-    await vi.waitFor(() => {
-      root.flush()
-      expect(liveLine(container)).toBe('Currently live: no published version')
-    })
-    setInput(container, '#promo-rollback-version', '1.0.0')
-    root.flush()
-    expect(container.textContent).toContain('restores v1.0.0')
-    expect(findButton(container, 'Roll back PD').disabled).toBe(true)
-    setInput(container, '#promo-rollback-reason', 'Pick quantity regression')
-    root.flush()
-    expect(findButton(container, 'Roll back PD').disabled).toBe(false)
-
-    findButton(container, 'Roll back PD').click()
-    root.flush()
-    expect(container.textContent).toContain('to version 1.0.0')
-    // Clearing the reason while the confirmation is open must not let the rollback through.
-    setInput(container, '#promo-rollback-reason', ' ')
-    root.flush()
-    expect(findButton(container, 'Confirm rollback').disabled).toBe(true)
-    setInput(container, '#promo-rollback-reason', 'Pick quantity regression')
-    root.flush()
-    findButton(container, 'Confirm rollback').click()
-    await vi.waitFor(() => {
-      const rollbackCall = backend.calls.find(
-        (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration,
-      )
-      expect(readInputs(rollbackCall ?? {})).toMatchObject({
-        TARGET_VERSION: '1.0.0',
-        REASON: 'Pick quantity regression',
+    try {
+      const archived = signStackSpecEd25519(SPEC, {
+        privateKeyHex: pdKeys.privateKeyHex,
+        keyId: 'pd-key',
+        version: '1.0.0',
+        environment: 'JPD920',
+        signedAt: '2026-12-01T00:00:00.000Z',
       })
-    })
+      backend.media.set(`${SPEC.meta.id}_v1.0.0`, JSON.stringify(archived))
+      const { container, root } = mountWizard(SPEC, 'JPD920', backend.client)
+      findButton(container, 'PD (JPD920)').click()
+      root.flush()
+
+      // Signing is required for PD and rendered inline, so rollback must not hide behind a disclosure.
+      expect(container.textContent).toContain('Signing key (required for production)')
+      expect(container.textContent).not.toContain('rollback options')
+      expect(container.querySelector('label[for="promo-rollback-version"]')?.textContent).toContain(
+        'Version to restore',
+      )
+      expect(input(container, '#promo-rollback-version').value).toBe('')
+      setInput(container, '#promo-version', '9.9.9')
+      root.flush()
+      expect(input(container, '#promo-rollback-version').value).toBe('')
+      expect(liveLine(container)).toBe('Currently live: not read yet')
+      expect(findButton(container, 'Roll back PD').disabled).toBe(true)
+
+      findButton(container, 'Evaluate plan').click()
+      await vi.waitFor(() => {
+        root.flush()
+        expect(liveLine(container)).toBe('Currently live: no published version')
+      })
+      setInput(container, '#promo-rollback-version', '1.0.0')
+      root.flush()
+      expect(container.textContent).toContain('restores v1.0.0')
+      expect(findButton(container, 'Roll back PD').disabled).toBe(true)
+      setInput(container, '#promo-rollback-reason', 'Pick quantity regression')
+      root.flush()
+      expect(findButton(container, 'Roll back PD').disabled).toBe(false)
+
+      findButton(container, 'Roll back PD').click()
+      root.flush()
+      expect(container.textContent).toContain('to version 1.0.0')
+      // Clearing the reason while the confirmation is open must not let the rollback through.
+      setInput(container, '#promo-rollback-reason', ' ')
+      root.flush()
+      expect(findButton(container, 'Confirm rollback').disabled).toBe(true)
+      setInput(container, '#promo-rollback-reason', 'Pick quantity regression')
+      root.flush()
+      findButton(container, 'Confirm rollback').click()
+      await vi.waitFor(() => {
+        const rollbackCall = backend.calls.find(
+          (call) => call.orchestration === DEFAULT_STACK_CATALOG_CONFIG.rollbackOrchestration,
+        )
+        expect(readInputs(rollbackCall ?? {})).toMatchObject({
+          TARGET_VERSION: '1.0.0',
+          REASON: 'Pick quantity regression',
+        })
+      })
+    } finally {
+      delete (globalThis as Record<string, unknown>).__RONDO_TRUST_MANIFEST_JSON__
+    }
   })
 
   it('reads the live catalog version, restores the chosen one, and then reports it as live', async () => {

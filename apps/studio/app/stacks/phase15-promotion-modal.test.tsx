@@ -140,22 +140,31 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     expect(container.textContent).toContain('Save this private key now')
     expect(container.textContent).toContain('Key ID: pd-key-2026')
     const publicKeyText = container.querySelector('#promo-signing-public-key')?.textContent ?? ''
-    expect(publicKeyText).toMatch(/[0-9a-f]{64}$/)
-
-    // Production also needs change notes and a confirmed peer / CNC review.
-    const notesInput = container.querySelector('#promo-notes') as HTMLInputElement
-    notesInput.value = 'Initial PD release, verified transfer 1042'
-    notesInput.dispatchEvent(new Event('input', { bubbles: true }))
-    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
-    root.flush()
-    clickButton(container, 'Promote to PD')
-    await vi.waitFor(() => {
-      root.flush()
-      expect(container.textContent).toContain('Ready to promote')
-      expect(container.textContent).toContain('Promoted Warehouse Transfer v1.0.0')
-      expect(container.textContent).toContain('Published to the EnterpriseOne Player catalog')
-      expect(container.textContent).not.toMatch(/Ed25519|Mode A/)
+    const generatedPublicKey = publicKeyText.slice(publicKeyText.lastIndexOf(':') + 1).trim()
+    expect(generatedPublicKey).toMatch(/^[0-9a-f]{64}$/)
+    ;(globalThis as Record<string, unknown>).__RONDO_TRUST_MANIFEST_JSON__ = JSON.stringify({
+      version: 1,
+      publicKeys: { 'pd-key-2026': generatedPublicKey },
+      allowedEnvironments: ['JPD920'],
     })
+    try {
+      // Production also needs change notes and a confirmed peer / CNC review.
+      const notesInput = container.querySelector('#promo-notes') as HTMLInputElement
+      notesInput.value = 'Initial PD release, verified transfer 1042'
+      notesInput.dispatchEvent(new Event('input', { bubbles: true }))
+      ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
+      root.flush()
+      clickButton(container, 'Promote to PD')
+      await vi.waitFor(() => {
+        root.flush()
+        expect(container.textContent).toContain('Ready to promote')
+        expect(container.textContent).toContain('Promoted Warehouse Transfer v1.0.0')
+        expect(container.textContent).toContain('Published to the EnterpriseOne Player catalog')
+        expect(container.textContent).not.toMatch(/Ed25519|Mode A/)
+      })
+    } finally {
+      delete (globalThis as Record<string, unknown>).__RONDO_TRUST_MANIFEST_JSON__
+    }
     expect(invoke).toHaveBeenCalled()
     const publishCall = invoke.mock.calls.find(([name]) => name === 'E1STACKS_ORCH_PUBLISH')
     const publishedPayload = JSON.stringify(publishCall?.[1] ?? {})

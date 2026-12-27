@@ -288,7 +288,7 @@ export function sameNormalizedRoleList(
   return a.length === b.length && a.every((role, idx) => role === b[idx])
 }
 
-function hostAuthorityFingerprint(e1: EnterpriseOne): string {
+export function hostAuthorityFingerprint(e1: EnterpriseOne): string {
   const userRoles = [...(e1.user.roles ?? [])]
     .map((r) => r.trim().toUpperCase())
     .filter((r) => r !== '')
@@ -307,9 +307,28 @@ function hostAuthorityFingerprint(e1: EnterpriseOne): string {
 
 const ROOT_ORCHESTRATION_CLIENT_SYMBOL = Symbol.for('rondo.rootOrchestrationClient')
 
-function unwrapRootOrchestrationClient(client: EnterpriseOne['client']): unknown {
+export function unwrapRootOrchestrationClient(client: EnterpriseOne['client']): unknown {
   const rec = client as unknown as Record<symbol, unknown>
   return rec[ROOT_ORCHESTRATION_CLIENT_SYMBOL] ?? client
+}
+
+export function hasHostAuthoritySnapshotChanged(
+  prevFingerprint: string | undefined,
+  prevRootClient: unknown,
+  nextE1: EnterpriseOne,
+  prevRoles: readonly string[] | undefined,
+  nextRoles: readonly string[] | undefined,
+): boolean {
+  if (!sameNormalizedRoleList(prevRoles, nextRoles)) {
+    return true
+  }
+  if (prevFingerprint === undefined) {
+    return false
+  }
+  if (prevRootClient !== unwrapRootOrchestrationClient(nextE1.client)) {
+    return true
+  }
+  return prevFingerprint !== hostAuthorityFingerprint(nextE1)
 }
 
 export function hasHostAuthorityChanged(
@@ -714,6 +733,7 @@ export type SessionOperatorCommand =
       readonly bindingKey: string
       readonly inputs: Readonly<Record<string, BindingExpr>>
       readonly item?: Record<string, unknown> | undefined
+      readonly approvalDecision?: 'approve' | 'reject' | undefined
       readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
     }
   | {

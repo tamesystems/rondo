@@ -344,8 +344,33 @@ function handleRollback(context: AisRequestContext): RouteReply {
   if (casError !== undefined) {
     return casError
   }
+  const mediaObjectKey = `${stackId}_v${targetVersion}`
+  const expectedArchiveSha = trimmedInput(inputs, 'EXPECTED_ARCHIVE_SHA256').toLowerCase()
+  if (expectedArchiveSha !== '') {
+    const archivedBytes = context.state.readMediaObjectBytes('GT55STACKS', [mediaObjectKey])
+    if (archivedBytes === undefined) {
+      return jsonReply(
+        200,
+        {
+          jde__status: 'ERROR',
+          message: `Archived Media Object "${mediaObjectKey}" was not found.`,
+        },
+        'catalog.orch.rollback',
+      )
+    }
+    const actualArchiveSha = createHash('sha256').update(archivedBytes).digest('hex')
+    if (actualArchiveSha !== expectedArchiveSha) {
+      return jsonReply(
+        200,
+        {
+          jde__status: 'ERROR',
+          message: `Archived revision digest mismatch (EXPECTED_ARCHIVE_SHA256 expected ${expectedArchiveSha}, got ${actualArchiveSha}); rollback aborted.`,
+        },
+        'catalog.orch.rollback',
+      )
+    }
+  }
   if (context.consumeFault?.('partial-catalog-commit') === true) {
-    const mediaObjectKey = `${stackId}_v${targetVersion}`
     const archivedBytes = context.state.readMediaObjectBytes('GT55STACKS', [mediaObjectKey])
     if (archivedBytes === undefined) {
       return jsonReply(

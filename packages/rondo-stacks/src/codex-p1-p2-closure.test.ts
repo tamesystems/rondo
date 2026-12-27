@@ -28,8 +28,16 @@ import {
 } from './core.ts'
 import { decideApproval } from './approval-decision.ts'
 import { sameOperatingContext } from './host-controller.ts'
-import { findBlockingScopeClaimAsync } from './mutation-checkpoint-journal.ts'
-import { collectConfirmationFacts } from './session-types.ts'
+import {
+  findBlockingScopeClaimAsync,
+  matchesDestinationIdentity,
+} from './mutation-checkpoint-journal.ts'
+import {
+  collectConfirmationFacts,
+  hasHostAuthoritySnapshotChanged,
+  hostAuthorityFingerprint,
+  unwrapRootOrchestrationClient,
+} from './session-types.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle & Exact Eval', () => {
@@ -561,13 +569,13 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     session.runBulkAction(bulk, [{ F0411_DOC: '101', F0411_AG: 500, F0411_TORG: 'OP_ANALYST' }])
     await new Promise((r) => setTimeout(r, 20))
     expect(sent).toHaveLength(0)
-    expect(session.snapshot.bulkSummary?.outcomes[0]?.message).toMatch(/self-approval/i)
+    expect(session.snapshot.notice?.guidance).toMatch(/self-approval/i)
 
     // Row 2 is missing F0411_TORG — must fail closed instead of borrowing selectedVoucher.F0411_TORG!
     session.runBulkAction(bulk, [{ F0411_DOC: '102', F0411_AG: 500 }])
     await new Promise((r) => setTimeout(r, 20))
     expect(sent).toHaveLength(0)
-    expect(session.snapshot.bulkSummary?.outcomes[0]?.message).toMatch(/requester/i)
+    expect(session.snapshot.notice?.guidance).toMatch(/requester/i)
   })
 
   it('Round 2 P1-1: shared approve/reject binding cross-checks Decision payload and refreshes at dispatch', async () => {
@@ -782,5 +790,52 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
       },
     )
     expect(blocked?.scopeKey).toBe(jasScope)
+  })
+
+  it('Round 3 P1-2 & P1-5: cross-channel JAS/AIS matches conservatively, mutable host role updates trigger epoch change, and reauth detects roles-only changes', () => {
+    // JAS web origin vs direct AIS URL in same environment matches conservatively (fail-closed)
+    expect(
+      matchesDestinationIdentity(
+        { environment: 'JPD920', targetIdentity: 'jas:https://jde-web.corp.example' },
+        { environment: 'JPD920', targetIdentity: 'ais:https://ais.corp.example' },
+      ),
+    ).toBe(true)
+    // Distinct direct AIS endpoints remain strictly isolated
+    expect(
+      matchesDestinationIdentity(
+        { environment: 'JPD920', targetIdentity: 'ais:https://ais-east.corp.example' },
+        { environment: 'JPD920', targetIdentity: 'ais:https://ais-west.corp.example' },
+      ),
+    ).toBe(false)
+
+    // In-place user role mutation on a reused EnterpriseOne object still trips snapshot change detection
+    const mutableUser = { userId: 'OP1', environment: 'JPY920', role: 'BUYER', roles: ['BUYER'] }
+    const reusedHost: EnterpriseOne = {
+      get user() {
+        return mutableUser
+      },
+      client: { invoke: vi.fn(async () => ({})) },
+    }
+    const fp1 = hostAuthorityFingerprint(reusedHost)
+    const root1 = unwrapRootOrchestrationClient(reusedHost.client)
+    mutableUser.roles = ['VIEWER']
+    expect(hasHostAuthoritySnapshotChanged(fp1, root1, reusedHost, undefined, undefined)).toBe(true)
+
+    // HostController.completeReauth detects user.roles-only changes (same primary role)
+    const ctrl = createStackHostController({
+      mode: 'baked',
+      enterpriseOne: {
+        user: { userId: 'OP1', environment: 'JPY920', role: '*ALL', roles: ['BUYER'] },
+        client: { invoke: vi.fn(async () => ({})) },
+      },
+      operatingContext: { entitlements: ['PO_APPROVAL'] },
+    })
+    const epochBefore = ctrl.getSnapshot().operatingContext?.scopeEpoch ?? 0
+    ctrl.completeReauth({
+      user: { userId: 'OP1', environment: 'JPY920', role: '*ALL', roles: ['VIEWER'] },
+      client: { invoke: vi.fn(async () => ({})) },
+    })
+    expect(ctrl.getSnapshot().operatingContext?.scopeEpoch).toBe(epochBefore + 1)
+    expect(ctrl.getSnapshot().operatingContext?.entitlements).toBeUndefined()
   })
 })

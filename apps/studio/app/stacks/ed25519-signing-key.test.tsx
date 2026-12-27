@@ -150,30 +150,38 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
     expect(privateKey).toMatch(/^[0-9a-f]{64}$/)
     expect(publicKey).toMatch(/^[0-9a-f]{64}$/)
     expect(container.textContent).toContain('Studio keeps this private key in memory only')
-
-    // Saving environment profiles while the private key is in component state must not leak it.
-    setInput(container, '#promo-ais-url', 'https://ais-pd.example.com')
-    root.flush()
-    expect(setItemSpy).toHaveBeenCalled()
-    // No direct target session is connected here, so clear the separate target URL before
-    // publishing through the current JPD920 session.
-    setInput(container, '#promo-ais-url', '')
-    root.flush()
-    // PY and PD promotions need change notes and a confirmed peer / CNC review.
-    setInput(container, '#promo-notes', 'Verified in JD Edwards test orders')
-    ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
-    root.flush()
-
-    clickButton(container, 'Evaluate plan')
-    await vi.waitFor(() => {
-      root.flush()
-      expect(container.textContent).toContain('Ready to promote')
+    ;(globalThis as Record<string, unknown>).__RONDO_TRUST_MANIFEST_JSON__ = JSON.stringify({
+      version: 1,
+      publicKeys: { 'pd-key-2026': publicKey },
+      allowedEnvironments: ['JPD920'],
     })
-    clickButton(container, 'Promote to PD')
-    await vi.waitFor(() => {
+    try {
+      // Saving environment profiles while the private key is in component state must not leak it.
+      setInput(container, '#promo-ais-url', 'https://ais-pd.example.com')
       root.flush()
-      expect(container.textContent).toContain('Promoted Warehouse Secure Transfer v1.0.0')
-    })
+      expect(setItemSpy).toHaveBeenCalled()
+      // No direct target session is connected here, so clear the separate target URL before
+      // publishing through the current JPD920 session.
+      setInput(container, '#promo-ais-url', '')
+      root.flush()
+      // PY and PD promotions need change notes and a confirmed peer / CNC review.
+      setInput(container, '#promo-notes', 'Verified in JD Edwards test orders')
+      ;(container.querySelector('#promo-cnc-review') as HTMLInputElement).click()
+      root.flush()
+
+      clickButton(container, 'Evaluate plan')
+      await vi.waitFor(() => {
+        root.flush()
+        expect(container.textContent).toContain('Ready to promote')
+      })
+      clickButton(container, 'Promote to PD')
+      await vi.waitFor(() => {
+        root.flush()
+        expect(container.textContent).toContain('Promoted Warehouse Secure Transfer v1.0.0')
+      })
+    } finally {
+      delete (globalThis as Record<string, unknown>).__RONDO_TRUST_MANIFEST_JSON__
+    }
 
     const specJson = publishedSpecJson(calls)
     expect(specJson).toContain('e1-signed-stack-v2')

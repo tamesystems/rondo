@@ -28,6 +28,7 @@ import {
   effectScopeSpecId,
   journalRecordToBulkLedger,
   journalRecordToMutationCheckpoint,
+  matchesDestinationIdentity,
   mutationCheckpointScopeKey,
   tagWriteScopePrefix,
   type BulkLedgerPayload,
@@ -624,11 +625,16 @@ export function readBulkLedger(
 
 /**
  * Reads the persisted bulk ledger through the `JournalStore` authority. Propagates storage read
- * errors instead of failing open.
+ * errors instead of failing open. When `destination` is provided, ledgers recorded for a different
+ * `(environment, targetIdentity)` destination are isolated instead of blocking unrelated targets.
  */
 export async function readBulkLedgerAsync(
   scope: EffectScopeInput,
   env: StackRuntimeEnv,
+  destination?: {
+    readonly environment?: string | undefined
+    readonly targetIdentity?: string | undefined
+  },
 ): Promise<BulkLedgerRecord | undefined> {
   const specId = effectScopeSpecId(scope)
   if (specId === '') {
@@ -636,7 +642,16 @@ export async function readBulkLedgerAsync(
   }
   const store = createStackMutationJournalStore(env)
   const record = await store.read<BulkLedgerPayload, undefined>(bulkLedgerScopeKey(scope))
-  return journalRecordToBulkLedger(specId, record)
+  const ledger = journalRecordToBulkLedger(specId, record)
+  if (ledger === undefined || destination === undefined || ledger.executionEnvelope === undefined) {
+    return ledger
+  }
+  return matchesDestinationIdentity(destination, {
+    environment: ledger.executionEnvelope.environment,
+    targetIdentity: ledger.executionEnvelope.targetIdentity,
+  })
+    ? ledger
+    : undefined
 }
 
 /** Extracts the immutable `(scopeKey, attemptId, revision)` claim token from a checkpoint. */

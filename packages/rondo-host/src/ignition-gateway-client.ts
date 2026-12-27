@@ -43,6 +43,8 @@ export interface IgnitionGatewayClientOptions {
   readonly user: EnterpriseUser
   /** CSRF token string or getter (defaults to reading Ignition's `XSRF-TOKEN` / `CSRF-TOKEN` cookie). */
   readonly csrfToken?: string | (() => string | undefined) | undefined
+  /** Gateway-minted Perspective session token binding HTTP station fences to the active Perspective WebSocket session. */
+  readonly perspectiveSessionToken?: string | (() => string | undefined) | undefined
   /** End-to-end I/O timeout in milliseconds (default 30_000). */
   readonly timeoutMs?: number | undefined
   /** Maximum response text length to read before failing safely (default `RESPONSE_CHARS_MAX`). */
@@ -165,11 +167,13 @@ interface GatewayPostConfig {
   readonly connectionProfile: string
   readonly stationKey: string
   readonly csrfToken: string | (() => string | undefined) | undefined
+  readonly perspectiveSessionToken: string | (() => string | undefined) | undefined
   readonly timeoutMs: number
   readonly maxResponseChars: number
   readonly fetchFn: typeof fetch
   readonly onSessionExpired: (() => void) | undefined
   readonly getStationFenceGeneration: () => number | undefined
+  readonly clearStationFenceGeneration: () => void
 }
 
 async function fetchWithTimeout(
@@ -193,6 +197,27 @@ async function fetchWithTimeout(
   }
 }
 
+function appendLeaseHeaders(
+  headers: Record<string, string>,
+  lease: IgnitionLockLease | undefined,
+): void {
+  if (lease === undefined) {
+    return
+  }
+  headers['X-E1-Lock-Name'] = lease.lockName
+  headers['X-E1-Lock-Owner'] = lease.ownerId
+  headers['X-E1-Lock-Fence'] = lease.fenceToken
+  if (lease.scopeKey !== undefined && lease.scopeKey !== '') {
+    headers['X-E1-Scope-Key'] = lease.scopeKey
+  }
+  if (lease.attemptId !== undefined && lease.attemptId !== '') {
+    headers['X-E1-Attempt-Id'] = lease.attemptId
+  }
+  if (lease.revision !== undefined && lease.revision !== '') {
+    headers['X-E1-Revision'] = lease.revision
+  }
+}
+
 function buildGatewayHeaders(
   cfg: GatewayPostConfig,
   isJson: boolean,
@@ -210,20 +235,14 @@ function buildGatewayHeaders(
   if (csrf !== undefined && csrf !== '') {
     headers['X-CSRF-Token'] = csrf
   }
-  if (lease !== undefined) {
-    headers['X-E1-Lock-Name'] = lease.lockName
-    headers['X-E1-Lock-Owner'] = lease.ownerId
-    headers['X-E1-Lock-Fence'] = lease.fenceToken
-    if (lease.scopeKey !== undefined && lease.scopeKey !== '') {
-      headers['X-E1-Scope-Key'] = lease.scopeKey
-    }
-    if (lease.attemptId !== undefined && lease.attemptId !== '') {
-      headers['X-E1-Attempt-Id'] = lease.attemptId
-    }
-    if (lease.revision !== undefined && lease.revision !== '') {
-      headers['X-E1-Revision'] = lease.revision
-    }
+  const perspectiveToken =
+    typeof cfg.perspectiveSessionToken === 'function'
+      ? cfg.perspectiveSessionToken()
+      : cfg.perspectiveSessionToken
+  if (typeof perspectiveToken === 'string' && perspectiveToken.trim() !== '') {
+    headers['X-E1-Perspective-Token'] = perspectiveToken.trim()
   }
+  appendLeaseHeaders(headers, lease)
   return headers
 }
 
@@ -346,6 +365,9 @@ async function postGatewayJson(
     })
   } catch (caught: unknown) {
     if (conflictRejection !== undefined) {
+      if (conflictRejection.code === 'STALE_FENCE_TOKEN') {
+        cfg.clearStationFenceGeneration()
+      }
       throw new JdeError('rejected', {
         message: conflictRejection.message,
         status: 409,
@@ -396,6 +418,7 @@ function throwIfGatewayLockLost(
   status: number,
   parsed: unknown,
   lease: IgnitionLockLease | undefined,
+  clearStationFenceGeneration?: () => void,
 ): void {
   if (status !== 409 || typeof parsed !== 'object' || parsed === null) {
     return
@@ -403,6 +426,9 @@ function throwIfGatewayLockLost(
   const rec = parsed as Record<string, unknown>
   if (typeof rec['error'] !== 'string' || !NOT_SENT_GATEWAY_CONFLICT_CODES.has(rec['error'])) {
     return
+  }
+  if (rec['error'] === 'STALE_FENCE_TOKEN') {
+    clearStationFenceGeneration?.()
   }
   const msg =
     typeof rec['message'] === 'string' && rec['message'].trim() !== ''
@@ -476,7 +502,7 @@ async function postGatewayFiles(
   }
   const text = await readBoundedText(response, cfg.maxResponseChars)
   const parsed = parseGatewayJson(text, name)
-  throwIfGatewayLockLost(response.status, parsed, lease)
+  throwIfGatewayLockLost(response.status, parsed, lease, cfg.clearStationFenceGeneration)
   return parsed
 }
 
@@ -619,11 +645,15 @@ export function createIgnitionGatewayClient(
     connectionProfile,
     stationKey,
     csrfToken: options.csrfToken,
+    perspectiveSessionToken: options.perspectiveSessionToken,
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     maxResponseChars: options.maxResponseChars ?? RESPONSE_CHARS_MAX,
     fetchFn,
     onSessionExpired: options.onSessionExpired,
     getStationFenceGeneration: () => stationFenceGeneration,
+    clearStationFenceGeneration: () => {
+      stationFenceGeneration = undefined
+    },
   }
   let currentUser: EnterpriseUser = { ...options.user }
 

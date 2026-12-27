@@ -7,7 +7,7 @@ import {
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
 
-import { enforceSessionApprovalPep } from './approval-pep.ts'
+import { enforceSessionApprovalPep, findGoverningApprovalPolicy } from './approval-pep.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
 import { assertRealmPermitsEffect, isOfflineMockEnterpriseOne } from './effect-realm.ts'
@@ -26,6 +26,7 @@ import { createUniqueToken } from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import { effectScopeKey } from './scope-key.ts'
+import { refreshApprovalPolicyContext } from './session-types.ts'
 import type { MutationBinding, OrchestrationBinding, StackScript, StackSpec } from './spec.ts'
 
 // Confined Level 4 scripting ("Modern HyperTalk") backed by `anomalyco/psychoscript`.
@@ -143,6 +144,54 @@ function projectScriptMutationOutcome(
   }
 }
 
+async function verifyScriptMutationApproval(options: {
+  readonly bridge: ScriptHostBridge
+  readonly runtimeEnv: StackRuntimeEnv
+  readonly bindingKey: string
+  readonly resolvedInputs: Readonly<Record<string, unknown>>
+  readonly activeEnvelope: SessionExecutionEnvelope
+}): Promise<void> {
+  const { bridge, runtimeEnv, bindingKey, resolvedInputs, activeEnvelope } = options
+  const rawState = bridge.getState()
+  let pepCtx: import('./eval.ts').EvalContext = {
+    state: isPlainObject(rawState) ? rawState : {},
+    user: bridge.enterpriseOne.user,
+    item: bridge.item,
+    now: new Date(runtimeEnv.now()),
+  }
+  const governed = findGoverningApprovalPolicy(bridge.spec, bindingKey)
+  if (governed?.policy.refreshBeforeDecision !== undefined) {
+    const refreshed = await refreshApprovalPolicyContext({
+      e1: bridge.enterpriseOne,
+      spec: bridge.spec,
+      bindingKey,
+      actionInputs: undefined,
+      currentResolvedInputs: resolvedInputs,
+      hasCommitment: false,
+      baseCtx: pepCtx,
+      isCurrent: () => true,
+      onRefreshedState: (targetStateKey, value) => {
+        bridge.setState(targetStateKey, value)
+      },
+    })
+    if (!refreshed.ok) {
+      throw Host.fail('capability', refreshed.reason)
+    }
+    pepCtx = refreshed.ctx
+  }
+  const pep = enforceSessionApprovalPep({
+    spec: bridge.spec,
+    bindingKey,
+    resolvedInputs,
+    ctx: pepCtx,
+    envelope: activeEnvelope,
+    nowMs: runtimeEnv.now(),
+  })
+  if (!pep.allowed) {
+    throw Host.fail('capability', pep.reason)
+  }
+}
+
 async function invokeDurableScriptMutation(options: {
   readonly bridge: ScriptHostBridge
   readonly bindingKey: string
@@ -194,23 +243,13 @@ async function invokeDurableScriptMutation(options: {
       branchPlant: bridge.branchPlant,
       targetIdentity: bridge.env.targetIdentity,
     })
-  const rawState = bridge.getState()
-  const pep = enforceSessionApprovalPep({
-    spec: bridge.spec,
+  await verifyScriptMutationApproval({
+    bridge,
+    runtimeEnv: bridge.env,
     bindingKey,
     resolvedInputs,
-    ctx: {
-      state: isPlainObject(rawState) ? rawState : {},
-      user: bridge.enterpriseOne.user,
-      item: bridge.item,
-      now: new Date(bridge.env.now()),
-    },
-    envelope: activeEnvelope,
-    nowMs: bridge.env.now(),
+    activeEnvelope,
   })
-  if (!pep.allowed) {
-    throw Host.fail('capability', pep.reason)
-  }
   const intent = compileBindingWriteIntent(binding, resolvedInputs, { preparedPayload: payload })
   const unit = createPreparedDispatchUnit({
     scopeKey: effectScopeKey(

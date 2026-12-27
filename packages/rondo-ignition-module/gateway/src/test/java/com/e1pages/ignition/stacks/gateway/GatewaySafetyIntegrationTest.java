@@ -1695,5 +1695,51 @@ final class GatewaySafetyIntegrationTest {
                 "sess-B", "POST", "csrf-token-123", GSON.toJson(okInvoke), "", "", ""));
     assertEquals(409, afterUnlockRes.statusCode(), afterUnlockRes.bodyJson());
     assertTrue(afterUnlockRes.bodyJson().contains("STALE_FENCE_TOKEN"));
+
+    // 5. Compound role string ("OPERATOR, SUPERVISOR") is rejected by exact-token supervisor check.
+    E1StacksRouteCore.HttpRes compoundRoleUnlock =
+        fencedCore.handleForceUnlockStation(
+            new E1StacksRouteCore.HttpReq(
+                "POST",
+                "default",
+                "line-hb",
+                "csrf-token-123",
+                "csrf-token-123",
+                true,
+                new AisProxyClient.CallerAuth(
+                    "sess-compound", "OP_USER", "", "JDV920", "OPERATOR, SUPERVISOR"),
+                "{\"reason\":\"compound\"}"),
+            "line-hb");
+    assertEquals(403, compoundRoleUnlock.statusCode(), compoundRoleUnlock.bodyJson());
+
+    // 6. Perspective session token binds HTTP station fence acquisition to Perspective session UUID
+    //    and atomic executeUnderStationFence enforces the same session + generation.
+    String perspectiveUuid = "persp-uuid-999";
+    String perspToken = "tok-persp-abc";
+    vault.registerPerspectiveSessionToken(perspToken, perspectiveUuid, "HMI_OP1");
+    var bound = vault.resolvePerspectiveSessionToken(perspToken);
+    assertTrue(bound.isPresent());
+    assertEquals(perspectiveUuid, bound.get().perspectiveSessionId());
+    E1StacksRouteCore.HttpRes perspAcq =
+        fencedCore.handleAcquireStationFence(
+            authedReqForSession(
+                bound.get().perspectiveSessionId(), "POST", "csrf-token-123", "", "", "", ""),
+            "line-hb");
+    assertEquals(200, perspAcq.statusCode(), perspAcq.bodyJson());
+    long perspGen =
+        JsonParser.parseString(perspAcq.bodyJson()).getAsJsonObject().get("generation").getAsLong();
+    AtomicLong executed = new AtomicLong(0L);
+    String okFenceErr =
+        checkpointStore.executeUnderStationFence(
+            "line-hb", perspectiveUuid, perspGen, executed::incrementAndGet);
+    assertEquals(null, okFenceErr);
+    assertEquals(1L, executed.get());
+    String wrongGenErr =
+        checkpointStore.executeUnderStationFence(
+            "line-hb", perspectiveUuid, perspGen + 1L, executed::incrementAndGet);
+    assertTrue(wrongGenErr != null && wrongGenErr.contains("STALE_FENCE_TOKEN"));
+    assertEquals(1L, executed.get());
+    vault.revokePerspectiveSessionToken(perspToken);
+    assertTrue(vault.resolvePerspectiveSessionToken(perspToken).isEmpty());
   }
 }

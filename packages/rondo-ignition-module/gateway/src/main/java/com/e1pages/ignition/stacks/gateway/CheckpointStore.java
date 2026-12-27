@@ -129,6 +129,7 @@ public final class CheckpointStore implements Closeable {
   public enum MutationOutcome {
     OK,
     LOCK_LOST,
+    STALE_FENCE,
     REVISION_CONFLICT,
     MISSING_CHECKPOINT,
     ALREADY_ADMITTED
@@ -514,6 +515,30 @@ public final class CheckpointStore implements Closeable {
       String attemptId,
       String revision,
       String operationName) {
+    return admitDurableDispatch(
+        stationKey,
+        lockName,
+        ownerId,
+        fenceToken,
+        scopeKey,
+        attemptId,
+        revision,
+        operationName,
+        "",
+        0L);
+  }
+
+  public MutationOutcome admitDurableDispatch(
+      String stationKey,
+      String lockName,
+      String ownerId,
+      String fenceToken,
+      String scopeKey,
+      String attemptId,
+      String revision,
+      String operationName,
+      String callerSessionId,
+      long expectedStationGeneration) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
     String cleanLock = sanitizeKey(lockName, "lockName");
     String cleanOwner = sanitizeKey(ownerId, "ownerId");
@@ -522,50 +547,77 @@ public final class CheckpointStore implements Closeable {
     String cleanAttempt = sanitizeKey(attemptId, "attemptId");
     String cleanRevision = sanitizeKey(revision, "revision");
     String cleanOp = operationName != null ? operationName.trim() : "";
+    String cleanCallerSession = callerSessionId != null ? callerSessionId.trim() : "";
+    boolean checkStationFence = !cleanCallerSession.isEmpty() || expectedStationGeneration > 0L;
 
-    synchronized (dbMonitor) {
-      return runImmediateTransaction(
-          "admit durable dispatch " + cleanScope,
-          () -> {
-            long now = clock.millis();
-            LockRow lock =
-                readActiveLockUnlocked(cleanStation, cleanLock, cleanOwner, cleanFence, now);
-            if (lock == null
-                || !lockAllowsOperation(lock, cleanScope, cleanAttempt, cleanRevision)) {
-              return MutationOutcome.LOCK_LOST;
-            }
-            Optional<CheckpointEntry> existing = readCheckpointUnlocked(cleanStation, cleanScope);
-            if (existing.isEmpty()) {
-              return MutationOutcome.MISSING_CHECKPOINT;
-            }
-            CheckpointEntry entry = existing.get();
-            if (!cleanRevision.equals(entry.revision())
-                || !checkpointMatchesPendingAttempt(entry.valueJson(), cleanAttempt)) {
-              return MutationOutcome.REVISION_CONFLICT;
-            }
-            if (hasDispatchRecordUnlocked(cleanStation, cleanScope, cleanAttempt)) {
-              return MutationOutcome.ALREADY_ADMITTED;
-            }
-            insertDispatchUnlocked(
-                cleanStation,
-                cleanScope,
-                cleanAttempt,
-                cleanRevision,
-                cleanFence,
-                cleanOp,
-                "admitted",
-                now);
-            bindLockOperationUnlocked(
-                cleanStation,
-                cleanLock,
-                cleanOwner,
-                cleanFence,
-                lock,
-                cleanScope,
-                cleanAttempt,
-                cleanRevision);
-            return MutationOutcome.OK;
-          });
+    ReentrantLock fenceMutex =
+        checkStationFence
+            ? stationMutexes.computeIfAbsent(cleanStation + "::fence", k -> new ReentrantLock())
+            : null;
+    if (fenceMutex != null) {
+      fenceMutex.lock();
+    }
+    try {
+      synchronized (dbMonitor) {
+        return runImmediateTransaction(
+            "admit durable dispatch " + cleanScope,
+            () -> {
+              long now = clock.millis();
+              if (checkStationFence) {
+                if (cleanCallerSession.isEmpty() || expectedStationGeneration <= 0L) {
+                  return MutationOutcome.STALE_FENCE;
+                }
+                StationFenceRecord activeFence = readStationFenceUnlocked(cleanStation);
+                if (activeFence == null
+                    || activeFence.activeSessionId().isEmpty()
+                    || !activeFence.activeSessionId().equals(cleanCallerSession)
+                    || activeFence.generation() != expectedStationGeneration) {
+                  return MutationOutcome.STALE_FENCE;
+                }
+              }
+              LockRow lock =
+                  readActiveLockUnlocked(cleanStation, cleanLock, cleanOwner, cleanFence, now);
+              if (lock == null
+                  || !lockAllowsOperation(lock, cleanScope, cleanAttempt, cleanRevision)) {
+                return MutationOutcome.LOCK_LOST;
+              }
+              Optional<CheckpointEntry> existing = readCheckpointUnlocked(cleanStation, cleanScope);
+              if (existing.isEmpty()) {
+                return MutationOutcome.MISSING_CHECKPOINT;
+              }
+              CheckpointEntry entry = existing.get();
+              if (!cleanRevision.equals(entry.revision())
+                  || !checkpointMatchesPendingAttempt(entry.valueJson(), cleanAttempt)) {
+                return MutationOutcome.REVISION_CONFLICT;
+              }
+              if (hasDispatchRecordUnlocked(cleanStation, cleanScope, cleanAttempt)) {
+                return MutationOutcome.ALREADY_ADMITTED;
+              }
+              insertDispatchUnlocked(
+                  cleanStation,
+                  cleanScope,
+                  cleanAttempt,
+                  cleanRevision,
+                  cleanFence,
+                  cleanOp,
+                  "admitted",
+                  now);
+              bindLockOperationUnlocked(
+                  cleanStation,
+                  cleanLock,
+                  cleanOwner,
+                  cleanFence,
+                  lock,
+                  cleanScope,
+                  cleanAttempt,
+                  cleanRevision);
+              return MutationOutcome.OK;
+            });
+      }
+    } finally {
+      if (fenceMutex != null) {
+        fenceMutex.unlock();
+      }
     }
   }
 
@@ -1505,6 +1557,54 @@ public final class CheckpointStore implements Closeable {
               return new StationForceUnlockAudit(
                   cleanStation, cleanActor, cleanReason, revokedGen, nextGen, now);
             });
+      }
+    } finally {
+      mutex.unlock();
+    }
+  }
+
+  /**
+   * Executes {@code onAdmitted} while holding the station fence mutex and {@code dbMonitor} after
+   * verifying the persisted station fence matches {@code (sessionId, expectedGeneration)}. Prevents
+   * concurrent {@link #forceUnlockStation} from interleaving between fence verification, ACK
+   * recording, and handoff to Ignition's {@code writeAsync}.
+   *
+   * @return {@code null} when verified and {@code onAdmitted} ran, or a {@code STALE_FENCE_TOKEN}
+   *     denial message.
+   */
+  public String executeUnderStationFence(
+      String stationKey, String sessionId, long expectedGeneration, Runnable onAdmitted) {
+    if (stationKey == null || stationKey.isBlank() || sessionId == null || sessionId.isBlank()) {
+      return "STALE_FENCE_TOKEN: Station fence enforcement requires a non-empty stationKey and sessionId.";
+    }
+    if (expectedGeneration <= 0L) {
+      return "STALE_FENCE_TOKEN: PLC tag write for station '"
+          + stationKey.trim()
+          + "' requires a positive Gateway stationFenceGeneration.";
+    }
+    String cleanStation = stationKey.trim();
+    String cleanSession = sessionId.trim();
+    ReentrantLock mutex =
+        stationMutexes.computeIfAbsent(cleanStation + "::fence", k -> new ReentrantLock());
+    mutex.lock();
+    try {
+      synchronized (dbMonitor) {
+        StationFenceRecord activeFence;
+        try {
+          activeFence = readStationFenceUnlocked(cleanStation);
+        } catch (SQLException ex) {
+          throw new IllegalStateException("Failed verifying station fence for " + cleanStation, ex);
+        }
+        if (activeFence == null
+            || activeFence.activeSessionId().isEmpty()
+            || !activeFence.activeSessionId().equals(cleanSession)
+            || activeFence.generation() != expectedGeneration) {
+          return "STALE_FENCE_TOKEN: Station '"
+              + cleanStation
+              + "' fence lease belongs to another session or was force-unlocked.";
+        }
+        onAdmitted.run();
+        return null;
       }
     } finally {
       mutex.unlock();

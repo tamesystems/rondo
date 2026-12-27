@@ -336,6 +336,32 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
               field: 'OrderType',
             },
           },
+          BranchPlant: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'and',
+                clauses: [
+                  {
+                    op: 'eq',
+                    left: { $item: 'OrderNumber' },
+                    right: { $state: 'selectedOrderNumber' },
+                  },
+                  {
+                    op: 'eq',
+                    left: { $item: 'OrderType' },
+                    right: { $state: 'selectedOrderType' },
+                  },
+                  {
+                    op: 'eq',
+                    left: { $item: 'BranchPlant' },
+                    right: { $state: 'selectedBranchPlant' },
+                  },
+                ],
+              },
+              field: 'BranchPlant',
+            },
+          },
           RequesterUserId: {
             $find: {
               from: 'pendingApprovals',
@@ -393,6 +419,32 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
               field: 'OrderType',
             },
           },
+          BranchPlant: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'and',
+                clauses: [
+                  {
+                    op: 'eq',
+                    left: { $item: 'OrderNumber' },
+                    right: { $state: 'selectedOrderNumber' },
+                  },
+                  {
+                    op: 'eq',
+                    left: { $item: 'OrderType' },
+                    right: { $state: 'selectedOrderType' },
+                  },
+                  {
+                    op: 'eq',
+                    left: { $item: 'BranchPlant' },
+                    right: { $state: 'selectedBranchPlant' },
+                  },
+                ],
+              },
+              field: 'BranchPlant',
+            },
+          },
           RequesterUserId: {
             $find: {
               from: 'pendingApprovals',
@@ -442,7 +494,7 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
         reconcileBinding: {
           bindingKey: 'loadPendingApprovals',
           inputs: { BranchPlant: '{{state.branchPlant}}' },
-          match: { keys: ['OrderNumber', 'OrderType'] },
+          match: { keys: ['OrderNumber', 'OrderType', 'BranchPlant'] },
         },
         confirmTitle: 'Submit PO Approval Decision',
         confirmMessage:

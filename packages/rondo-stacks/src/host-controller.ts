@@ -430,6 +430,16 @@ function applyReauthOperatingContext(
   }
 }
 
+function normalizeHostRoleKey(e1: EnterpriseOne): string {
+  const primary = (e1.user.role ?? '').trim().toUpperCase()
+  const extra = [...(e1.user.roles ?? [])]
+    .map((r) => r.trim().toUpperCase())
+    .filter((r) => r !== '')
+    .sort()
+    .join(',')
+  return `${primary}\0${extra}`
+}
+
 function applyCompleteReauth(
   state: HostControllerState,
   mode: 'baked' | 'catalog',
@@ -437,12 +447,10 @@ function applyCompleteReauth(
   nextOperatingContext?: HostOperatingContext,
 ): void {
   const prevId = normalizeHostIdentity(state.e1)
-  const prevRole = (state.e1.user.role ?? '').trim().toUpperCase()
+  const prevRole = normalizeHostRoleKey(state.e1)
   const nextId = nextEnterpriseOne !== undefined ? normalizeHostIdentity(nextEnterpriseOne) : prevId
   const nextRole =
-    nextEnterpriseOne !== undefined
-      ? (nextEnterpriseOne.user.role ?? '').trim().toUpperCase()
-      : prevRole
+    nextEnterpriseOne !== undefined ? normalizeHostRoleKey(nextEnterpriseOne) : prevRole
   const identityChanged = nextId !== prevId
   const roleChanged = nextRole !== prevRole
   const authorityChanged = identityChanged || roleChanged
