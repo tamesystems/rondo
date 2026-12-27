@@ -327,6 +327,7 @@ interface HostConnections {
   onStationFenceAcquired: ((generation: number) => void) | undefined
   lastSyncedPropUserKey: string | undefined
   lastSyncedPropRolesKey: string | undefined
+  lastAppliedHostRolesKey: string | undefined
   reauthOverrideActive: boolean
   trust: GatewayTrustState
 }
@@ -354,6 +355,7 @@ function createInitialHostConnections(tagBridge: PerspectiveTagBridge): HostConn
     onStationFenceAcquired: undefined,
     lastSyncedPropUserKey: undefined,
     lastSyncedPropRolesKey: undefined,
+    lastAppliedHostRolesKey: undefined,
     reauthOverrideActive: false,
     trust: {
       loaded: false,
@@ -804,6 +806,7 @@ function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: 
       reauth.password = ''
       reauth.busy = false
       conn.reauthOverrideActive = true
+      conn.lastAppliedHostRolesKey = ''
       conn.fencedE1 = undefined
       if (conn.e1 !== undefined) {
         conn.fencedE1 = wrapIgnitionFencedEnterpriseOne(
@@ -891,38 +894,56 @@ function effectiveIgnitionVerifyOptions(
   return undefined
 }
 
+function wrapEffectiveHostEnterpriseOne(
+  e1: IgnitionGatewayEnterpriseOne,
+  effectiveRoles: readonly string[] | undefined,
+): IgnitionGatewayEnterpriseOne {
+  const roleOverride = effectiveRoles?.[0]
+  return {
+    get user() {
+      if (effectiveRoles !== undefined && effectiveRoles.length > 0) {
+        return { ...e1.user, role: roleOverride, roles: effectiveRoles }
+      }
+      const activeRole = e1.user.role ?? '*ALL'
+      return { ...e1.user, role: activeRole }
+    },
+    client: e1.client,
+    connectionProfile: e1.connectionProfile,
+    stationKey: e1.stationKey,
+    targetIdentity: e1.targetIdentity,
+    setUser: (user) => e1.setUser(user),
+    authenticateSession: (creds) => e1.authenticateSession(creds),
+    checkHealth: () => e1.checkHealth(),
+  }
+}
+
 function ensureIgnitionHostController(
   conn: HostConnections,
   e1: IgnitionGatewayEnterpriseOne,
   props: E1StackPlayerProps,
   verifyOptions: VerifyStackEnvelopeOptions | undefined,
 ): void {
+  const effectiveRoles = effectiveHostRoles(conn, props.roles)
+  const effectiveRolesKey = propRolesFingerprint(effectiveRoles)
   if (conn.hostController === undefined) {
-    const roleOverride = effectiveHostRoles(conn, props.roles)?.[0]
-    const effectiveE1: IgnitionGatewayEnterpriseOne = {
-      get user() {
-        const activeRole = conn.reauthOverrideActive
-          ? e1.user.role
-          : (roleOverride ?? e1.user.role ?? '*ALL')
-        return { ...e1.user, ...(activeRole !== undefined ? { role: activeRole } : {}) }
-      },
-      client: e1.client,
-      connectionProfile: e1.connectionProfile,
-      stationKey: e1.stationKey,
-      targetIdentity: e1.targetIdentity,
-      setUser: (user) => e1.setUser(user),
-      authenticateSession: (creds) => e1.authenticateSession(creds),
-      checkHealth: () => e1.checkHealth(),
-    }
+    conn.lastAppliedHostRolesKey = effectiveRolesKey
     conn.hostController = createStackHostController({
       mode: props.mode === 'catalog' ? 'catalog' : 'baked',
-      enterpriseOne: effectiveE1,
+      enterpriseOne: wrapEffectiveHostEnterpriseOne(e1, effectiveRoles),
       catalogConfig: DEFAULT_STACK_CATALOG_CONFIG,
       verifyOptions,
       operatingContext: props.operatingContext,
     })
-  } else if (props.operatingContext !== undefined) {
-    conn.hostController.setOperatingContext(props.operatingContext)
+  } else {
+    if (effectiveRolesKey !== conn.lastAppliedHostRolesKey) {
+      conn.lastAppliedHostRolesKey = effectiveRolesKey
+      conn.hostController.completeReauth(
+        wrapEffectiveHostEnterpriseOne(e1, effectiveRoles),
+        props.operatingContext,
+      )
+    } else if (props.operatingContext !== undefined) {
+      conn.hostController.setOperatingContext(props.operatingContext)
+    }
   }
 }
 

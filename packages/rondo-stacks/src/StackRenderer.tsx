@@ -2635,11 +2635,11 @@ function resolveEffectiveRoles(
   if (overrideRoles !== undefined) {
     return overrideRoles
   }
+  if (user.roles !== undefined && user.roles.length > 0) {
+    return user.roles
+  }
   if (hydratedRoles !== undefined) {
     return hydratedRoles
-  }
-  if (user.roles !== undefined) {
-    return user.roles
   }
   return user.role ? [user.role] : undefined
 }
@@ -2657,12 +2657,27 @@ function maybeHydrateLiveRoles(options: {
   readonly onHydrated: () => void
 }): void {
   const { state, props, signal, queueTask, onHydrated } = options
-  const roleKey = `${props.enterpriseOne.user.userId}::${props.spec.meta.id}`
-  if (
-    props.roles !== undefined ||
-    state.key === roleKey ||
-    collectSpecReferencedRoles(props.spec).length === 0
-  ) {
+  const user = props.enterpriseOne.user
+  const explicitRoles = user.roles !== undefined && user.roles.length > 0 ? user.roles : undefined
+  const roleKey = [
+    user.userId,
+    user.environment ?? '',
+    user.role ?? '',
+    explicitRoles?.join(',') ?? '',
+    props.spec.meta.id,
+  ].join('::')
+  if (props.roles !== undefined || explicitRoles !== undefined) {
+    state.key = ''
+    state.roles = undefined
+    return
+  }
+  if (state.key === roleKey) {
+    return
+  }
+  // Drop stale hydrated roles immediately when identity, environment, or confirmed role changes.
+  state.roles = undefined
+  if (collectSpecReferencedRoles(props.spec).length === 0) {
+    state.key = roleKey
     return
   }
   state.key = roleKey

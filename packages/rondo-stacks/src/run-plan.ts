@@ -1,7 +1,13 @@
 import * as DE from '@tamesystems/durable-effects'
 import type * as BR from './binding-refs.ts'
 import { WriterMayBeLiveError, type StackRuntimeEnv as Env } from './bulk-recovery.ts'
-import { rehydratePersistedEffectCommitment, type EffectCommitment } from './effect-commitment.ts'
+import {
+  computeCanonicalDigest,
+  getTrustedRunReview,
+  recordTrustedRunReview,
+  rehydratePersistedEffectCommitment,
+  type EffectCommitment,
+} from './effect-commitment.ts'
 import type { EvalContext } from './eval.ts'
 import * as EE from './execution-envelope.ts'
 import * as MCJ from './mutation-checkpoint-journal.ts'
@@ -69,6 +75,7 @@ export type PersistedRunPlan = PR.ImmutableRunPlan & {
   readonly frozenTagSpecs?: RO<Spec.TagBindingSpec> | undefined
   readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
   readonly reviewedStepCommitments?: RO<EffectCommitment> | undefined
+  readonly reviewRequired?: boolean | undefined
 }
 export type FrozenEvalSpecMeta = Partial<Pick<Spec.StackSpec, 'tags' | 'derived'>> &
   Pick<EvalContext, 'tagSpecs' | 'derivedDefs' | 'item' | 'now'>
@@ -166,10 +173,21 @@ export function buildPersistedRunPlan(o: BuildPersistedRunPlanOptions): Plan & {
   const { derivedDefs: frozenDerivedDefs, tagSpecs: frozenTagSpecs } =
     EE.collectTransactionFrozenSpecRefs(tx.steps, defs, tagSpecMap)
   const frozenInputs = freezeInputs(tx.steps, o.evalContext, defs)
+  const hasReview = o.reviewedAuthority !== undefined || o.reviewedStepCommitments !== undefined
+  if (hasReview) {
+    recordTrustedRunReview({
+      specId: spec.meta.id,
+      runId,
+      frozenInputs,
+      reviewedAuthority: o.reviewedAuthority,
+      reviewedStepCommitments: o.reviewedStepCommitments,
+    })
+  }
   const frozen = {
     frozenInputs,
     frozenDerivedDefs,
     frozenTagSpecs,
+    ...(hasReview ? { reviewRequired: true } : {}),
     ...(o.reviewedAuthority !== undefined ? { reviewedAuthority: o.reviewedAuthority } : {}),
     ...(o.reviewedStepCommitments !== undefined
       ? { reviewedStepCommitments: o.reviewedStepCommitments }
@@ -291,15 +309,70 @@ const okEnv = (r: Rec) => {
 }
 const okOptRec = (v: unknown, vals?: (x: unknown) => boolean) =>
   v === undefined || (isRec(v) && (!vals || Object.values(v).every(vals)))
-const okSpecFreeze = (r: Rec) =>
+function okTrustedStepDigests(
+  persistedRaw: unknown,
+  stepCommitmentDigests: Readonly<Record<string, string>>,
+): boolean {
+  const expectedSteps = Object.entries(stepCommitmentDigests)
+  if (expectedSteps.length === 0) {
+    return true
+  }
+  if (!isRec(persistedRaw)) {
+    return false
+  }
+  return expectedSteps.every(([stepId, expectedDigest]) => {
+    const rehydrated = rehydratePersistedEffectCommitment(persistedRaw[stepId])
+    return rehydrated !== undefined && rehydrated.digest === expectedDigest
+  })
+}
+function okReviewFlag(r: Rec): boolean {
+  if (r['reviewRequired'] !== undefined && typeof r['reviewRequired'] !== 'boolean') {
+    return false
+  }
+  return (
+    r['reviewRequired'] !== true ||
+    r['reviewedAuthority'] !== undefined ||
+    r['reviewedStepCommitments'] !== undefined
+  )
+}
+function okTrustedReview(r: Rec, id: string): boolean {
+  if (!okReviewFlag(r)) {
+    return false
+  }
+  const specId = trim(r['specId'])
+  const trusted = specId !== undefined ? getTrustedRunReview(specId, id) : undefined
+  if (trusted === undefined) {
+    return true
+  }
+  if (computeCanonicalDigest(r['frozenInputs']) !== trusted.frozenInputsDigest) {
+    return false
+  }
+  if (
+    trusted.reviewedAuthorityDigest !== undefined &&
+    computeCanonicalDigest(r['reviewedAuthority']) !== trusted.reviewedAuthorityDigest
+  ) {
+    return false
+  }
+  return okTrustedStepDigests(r['reviewedStepCommitments'], trusted.stepCommitmentDigests)
+}
+const okSpecFreeze = (r: Rec, id: string) =>
   okOptRec(r['frozenDerivedDefs']) &&
   okOptRec(r['frozenTagSpecs'], isRec) &&
   okOptRec(r['reviewedAuthority']) &&
-  okOptRec(r['reviewedStepCommitments'], (v) => rehydratePersistedEffectCommitment(v) !== undefined)
+  okOptRec(
+    r['reviewedStepCommitments'],
+    (v) => rehydratePersistedEffectCommitment(v) !== undefined,
+  ) &&
+  okTrustedReview(r, id)
 function parsePlan(raw: unknown, id: string): Plan | undefined {
   const okA = isRec(raw) && isArr(raw['steps'], okStep) && isArr(raw['blobRefs'], okBlob)
   const okP =
-    okA && okEnv(raw) && okM(raw, id) && okM2(raw) && okFr(raw['frozenInputs']) && okSpecFreeze(raw)
+    okA &&
+    okEnv(raw) &&
+    okM(raw, id) &&
+    okM2(raw) &&
+    okFr(raw['frozenInputs']) &&
+    okSpecFreeze(raw, id)
   return okP ? freeze(raw as unknown as Plan) : undefined
 }
 const putRec = <T>(m: Record<string, T>, k: string, v: unknown) => ((m[k] = v as T), true)

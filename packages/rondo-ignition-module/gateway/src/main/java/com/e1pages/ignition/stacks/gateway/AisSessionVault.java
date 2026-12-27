@@ -17,6 +17,7 @@ public final class AisSessionVault {
 
   private final ConcurrentHashMap<String, SessionToken> entries = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, String> oidcBearers = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<String, String> userBearerOwners = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, PerspectiveSessionBinding> perspectiveTokens =
       new ConcurrentHashMap<>();
   private final Object perspectiveLifecycleLock = new Object();
@@ -47,7 +48,13 @@ public final class AisSessionVault {
     if (lookupKey == null || lookupKey.isBlank() || bearerToken == null || bearerToken.isBlank()) {
       return;
     }
-    oidcBearers.put(lookupKey.trim(), bearerToken.trim());
+    String cleanKey = lookupKey.trim();
+    synchronized (perspectiveLifecycleLock) {
+      oidcBearers.put(cleanKey, bearerToken.trim());
+      if (cleanKey.startsWith("user:")) {
+        userBearerOwners.remove(cleanKey.substring("user:".length()));
+      }
+    }
   }
 
   /** Resolves a server-side OIDC bearer token by session ID or authenticated principal name. */
@@ -69,7 +76,13 @@ public final class AisSessionVault {
 
   public void invalidateOidcBearer(String lookupKey) {
     if (lookupKey != null && !lookupKey.isBlank()) {
-      oidcBearers.remove(lookupKey.trim());
+      String cleanKey = lookupKey.trim();
+      synchronized (perspectiveLifecycleLock) {
+        oidcBearers.remove(cleanKey);
+        if (cleanKey.startsWith("user:")) {
+          userBearerOwners.remove(cleanKey.substring("user:".length()));
+        }
+      }
     }
   }
 
@@ -87,22 +100,49 @@ public final class AisSessionVault {
   public void registerPerspectiveDelegateSession(
       String token, String perspectiveSessionId, String userId, String oidcBearer) {
     synchronized (perspectiveLifecycleLock) {
-      if (token != null
-          && !token.isBlank()
-          && perspectiveSessionId != null
-          && !perspectiveSessionId.isBlank()) {
-        String cleanUser = userId != null ? userId.trim() : "";
+      String cleanSession = perspectiveSessionId != null ? perspectiveSessionId.trim() : "";
+      String cleanUser = userId != null ? userId.trim() : "";
+      if (token != null && !token.isBlank() && !cleanSession.isEmpty()) {
         perspectiveTokens.put(
-            token.trim(), new PerspectiveSessionBinding(perspectiveSessionId.trim(), cleanUser));
+            token.trim(), new PerspectiveSessionBinding(cleanSession, cleanUser));
       }
       if (oidcBearer != null && !oidcBearer.isBlank()) {
-        if (perspectiveSessionId != null && !perspectiveSessionId.isBlank()) {
-          oidcBearers.put(perspectiveSessionId.trim(), oidcBearer.trim());
+        String cleanBearer = oidcBearer.trim();
+        if (!cleanSession.isEmpty()) {
+          oidcBearers.put(cleanSession, cleanBearer);
         }
-        if (userId != null && !userId.isBlank()) {
-          oidcBearers.put("user:" + userId.trim(), oidcBearer.trim());
+        if (!cleanUser.isEmpty()) {
+          oidcBearers.put("user:" + cleanUser, cleanBearer);
+          if (!cleanSession.isEmpty()) {
+            userBearerOwners.put(cleanUser, cleanSession);
+          } else {
+            userBearerOwners.remove(cleanUser);
+          }
         }
       }
+    }
+  }
+
+  /**
+   * Executes {@code action} atomically under {@link #perspectiveLifecycleLock} only if {@code
+   * token} is still an active Gateway-minted Perspective capability token for {@code
+   * expectedSessionId}. Returns {@code null} when the token was already revoked, preventing an
+   * in-flight station fence acquisition from outliving delegate shutdown cleanup.
+   */
+  public <T> T runIfPerspectiveTokenActive(
+      String token, String expectedSessionId, java.util.function.Supplier<T> action) {
+    if (token == null || token.isBlank()) {
+      return action.get();
+    }
+    String cleanToken = token.trim();
+    String cleanExpected = expectedSessionId != null ? expectedSessionId.trim() : "";
+    synchronized (perspectiveLifecycleLock) {
+      PerspectiveSessionBinding active = perspectiveTokens.get(cleanToken);
+      if (active == null
+          || (!cleanExpected.isEmpty() && !cleanExpected.equals(active.perspectiveSessionId()))) {
+        return null;
+      }
+      return action.get();
     }
   }
 
@@ -153,6 +193,23 @@ public final class AisSessionVault {
     return false;
   }
 
+  private void promoteFallbackBearerForActiveUserUnlocked(String cleanUser) {
+    if (cleanUser.isEmpty()) {
+      return;
+    }
+    for (PerspectiveSessionBinding binding : perspectiveTokens.values()) {
+      if (binding != null && cleanUser.equals(binding.userId())) {
+        String liveSession = binding.perspectiveSessionId();
+        String liveBearer = oidcBearers.get(liveSession);
+        if (liveBearer != null && !liveBearer.isBlank()) {
+          oidcBearers.put("user:" + cleanUser, liveBearer);
+          userBearerOwners.put(cleanUser, liveSession);
+          return;
+        }
+      }
+    }
+  }
+
   /**
    * Atomically revokes {@code token} and, only when no sibling or newly mounted replacement
    * delegate remains active in {@code perspectiveSessionId}, invalidates session OIDC bearers and
@@ -175,8 +232,14 @@ public final class AisSessionVault {
         return false;
       }
       oidcBearers.remove(cleanSession);
-      if (!cleanUser.isEmpty() && !hasActivePerspectiveTokensForUserUnlocked(cleanUser)) {
-        oidcBearers.remove("user:" + cleanUser);
+      if (!cleanUser.isEmpty()) {
+        String fallbackOwner = userBearerOwners.get(cleanUser);
+        boolean closedOwnedFallback = cleanSession.equals(fallbackOwner);
+        if (closedOwnedFallback || !hasActivePerspectiveTokensForUserUnlocked(cleanUser)) {
+          oidcBearers.remove("user:" + cleanUser);
+          userBearerOwners.remove(cleanUser);
+          promoteFallbackBearerForActiveUserUnlocked(cleanUser);
+        }
       }
       if (onLastSessionTokenRevoked != null) {
         onLastSessionTokenRevoked.run();
@@ -186,9 +249,12 @@ public final class AisSessionVault {
   }
 
   public void clear() {
-    entries.clear();
-    oidcBearers.clear();
-    perspectiveTokens.clear();
+    synchronized (perspectiveLifecycleLock) {
+      entries.clear();
+      oidcBearers.clear();
+      userBearerOwners.clear();
+      perspectiveTokens.clear();
+    }
   }
 
   private static String key(String sessionId, String profileId) {

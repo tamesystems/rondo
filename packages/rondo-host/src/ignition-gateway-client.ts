@@ -658,25 +658,40 @@ async function acquireGatewayStationFence(
 
 function createGatewayFenceTracker(getCfg: () => GatewayPostConfig) {
   let generation: number | undefined
-  let epoch = 0
+  let resetEpoch = 0
+  let generationEpoch = 0
   let touchedAtMs = 0
   return {
     get(): number | undefined {
       return currentFreshStationFenceGeneration(generation, touchedAtMs)
     },
+    snapshot(): { readonly epoch: number; readonly generation: number | undefined } {
+      return {
+        epoch: generationEpoch,
+        generation: currentFreshStationFenceGeneration(generation, touchedAtMs),
+      }
+    },
     set(next: number | undefined): void {
-      epoch += 1
+      resetEpoch += 1
+      generationEpoch += 1
       generation = next
       touchedAtMs = next !== undefined && next > 0 ? Date.now() : 0
     },
-    touch(): void {
-      // Only refresh local TTL when the cached fence is still live; never revive an expired fence.
-      if (currentFreshStationFenceGeneration(generation, touchedAtMs) !== undefined) {
+    touch(expectedEpoch: number, expectedGeneration: number | undefined): void {
+      // Only refresh local TTL when the exact generation used for the admitted mutation is
+      // still the active, unexpired cache entry (never extend a replacement or expired fence).
+      if (
+        expectedGeneration !== undefined &&
+        generationEpoch === expectedEpoch &&
+        generation === expectedGeneration &&
+        currentFreshStationFenceGeneration(generation, touchedAtMs) === expectedGeneration
+      ) {
         touchedAtMs = Date.now()
       }
     },
     clear(): void {
-      epoch += 1
+      resetEpoch += 1
+      generationEpoch += 1
       generation = undefined
       touchedAtMs = 0
     },
@@ -690,10 +705,10 @@ function createGatewayFenceTracker(getCfg: () => GatewayPostConfig) {
           dispatch: 'not-sent',
         })
       }
-      const startEpoch = epoch
+      const startResetEpoch = resetEpoch
       const record = await acquireGatewayStationFence(cfg)
       if (
-        epoch !== startEpoch ||
+        resetEpoch !== startResetEpoch ||
         readOptionalPerspectiveToken(cfg.perspectiveSessionToken) !== startToken
       ) {
         throw new JdeError('rejected', {
@@ -702,6 +717,7 @@ function createGatewayFenceTracker(getCfg: () => GatewayPostConfig) {
           dispatch: 'not-sent',
         })
       }
+      generationEpoch += 1
       generation = record.generation
       touchedAtMs = Date.now()
       return record
@@ -739,6 +755,7 @@ export function createIgnitionGatewayClient(
       payload: OrchestrationPayload,
       dispatchOptions?: OrchestrationDispatchOptions,
     ): Promise<unknown> {
+      const startFence = fence.snapshot()
       const reply = await postGatewayJson(
         cfg,
         '/ais/invoke',
@@ -748,7 +765,7 @@ export function createIgnitionGatewayClient(
       )
       // Gateway only refreshes station fence updated_at_ms on admitted durable mutations, not reads.
       if (dispatchOptions?.mode === 'mutation' || dispatchOptions?.fence !== undefined) {
-        fence.touch()
+        fence.touch(startFence.epoch, startFence.generation)
       }
       return reply
     },
@@ -757,6 +774,7 @@ export function createIgnitionGatewayClient(
       payload?: unknown,
       serviceOptions?: AISServiceOptions,
     ): Promise<unknown> {
+      const startFence = fence.snapshot()
       const reply = await postGatewayJson(
         cfg,
         '/ais/invoke',
@@ -772,7 +790,7 @@ export function createIgnitionGatewayClient(
         serviceOptions,
       )
       if (serviceOptions?.mode === 'mutation' || serviceOptions?.fence !== undefined) {
-        fence.touch()
+        fence.touch(startFence.epoch, startFence.generation)
       }
       return reply
     },
@@ -782,8 +800,15 @@ export function createIgnitionGatewayClient(
       files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
       fileOptions?: OrchestrationFileOptions,
     ): Promise<unknown> {
+      const startFence = fence.snapshot()
       const reply = await postGatewayFiles(cfg, name, payload, files, fileOptions)
-      fence.touch()
+      const isReadOnlyDownload =
+        (files === null || files.length === 0) &&
+        fileOptions?.mode === 'read' &&
+        fileOptions?.fence === undefined
+      if (!isReadOnlyDownload) {
+        fence.touch(startFence.epoch, startFence.generation)
+      }
       return reply
     },
   }

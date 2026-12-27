@@ -379,19 +379,26 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
     }
   }
 
+  private static final java.util.Set<String> DEFINITIVE_TAG_WRITE_REJECTION_CODES =
+      java.util.Set.of(
+          "bad_accessdenied",
+          "bad_readonly",
+          "bad_notwritable",
+          "bad_notfound",
+          "bad_disabled",
+          "bad_outofrange",
+          "bad_unsupported",
+          "bad_typemismatch",
+          "bad_unauthorized",
+          "error_typeconversion",
+          "error_configuration");
+
   private static boolean isDefinitiveTagWriteRejection(QualityCode code) {
     if (code == null || code.getName() == null) {
       return false;
     }
-    String name = code.getName().trim().toLowerCase();
-    return name.contains("accessdenied")
-        || name.contains("readonly")
-        || name.contains("notwritable")
-        || name.contains("typemismatch")
-        || name.contains("outofrange")
-        || name.contains("unsupported")
-        || name.contains("notfound")
-        || name.contains("disabled");
+    String normalized = code.getName().trim().toLowerCase(java.util.Locale.ROOT);
+    return DEFINITIVE_TAG_WRITE_REJECTION_CODES.contains(normalized);
   }
 
   private String verifyServerTagSnapshotAndPublish(String stationKey, TagAllowlistPolicy policy) {

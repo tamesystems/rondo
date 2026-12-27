@@ -1202,6 +1202,140 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     session.dispose()
   })
 
+  it('Round 7 P0-2: forged or stripped persisted transaction commitments fail closed on Resume', async () => {
+    const store = createMemoryJournalStore({ durability: 'strict' })
+    const env = {
+      ...createMemoryStackRuntimeEnv('ais:https://dv.example.com', { effectMode: 'live' }),
+      mutationJournalStore: store,
+      now: () => 1_760_000_000_000,
+    }
+    const invoke = vi.fn(async () => ({ ok: true }))
+    const txSpec: StackSpec = {
+      version: 1,
+      meta: { id: 'tx-tamper-check', title: 'TX Tamper Check' },
+      initialCard: 'main',
+      initialState: { orderNo: '1001' },
+      orchestrations: {
+        postOrder: {
+          mode: 'mutation',
+          name: 'ORCH_POST_ORDER',
+          label: 'Post Order',
+          inputFormat: 'inputs',
+        },
+      },
+      transactions: {
+        postTx: {
+          label: 'Post Order TX',
+          confirmMessage: 'Confirm post?',
+          steps: [
+            {
+              id: 'step1',
+              label: 'Post Order',
+              kind: 'orchestration',
+              binding: 'postOrder',
+              inputs: { OrderNo: { $state: 'orderNo' } },
+            },
+          ],
+        },
+      },
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const e1 = {
+      user: { userId: 'OP1', environment: 'JDV920', role: 'BUYER' },
+      targetIdentity: 'ais:https://dv.example.com',
+      client: { invoke },
+    }
+    const tx = txSpec.transactions!['postTx']!
+    const postBinding = txSpec.orchestrations['postOrder']
+    expect(postBinding?.mode).toBe('mutation')
+    if (postBinding?.mode !== 'mutation') {
+      throw new Error('Expected mutation binding')
+    }
+    const { persistNewRunPlanAsync } = await import('./run-store.ts')
+    const { buildPersistedRunPlan, runPlanScopeKey } = await import('./run-plan.ts')
+    const { buildTransactionExecutionEnvelope } = await import('./execution-envelope.ts')
+    const { buildSessionEffectCommitment, extractIntentCommitmentPayload } =
+      await import('./session-types.ts')
+    const { compileBindingWriteIntent } = await import('./invoke-binding.ts')
+    const { computeEffectCommitmentDigest, rehydratePersistedEffectCommitment } =
+      await import('./effect-commitment.ts')
+    const { createStackMutationJournalStore, getJournalIndexRecord, putJournalIndexRecord } =
+      await import('./mutation-checkpoint-journal.ts')
+
+    const validIntent = compileBindingWriteIntent(postBinding, { OrderNo: '1001' })
+    const validCommitment = buildSessionEffectCommitment({
+      spec: txSpec,
+      environment: 'JDV920',
+      targetIdentity: 'ais:https://dv.example.com',
+      userId: 'OP1',
+      roles: ['BUYER'],
+      destination: 'ORCH_POST_ORDER',
+      canonicalPayload: extractIntentCommitmentPayload(validIntent),
+      title: 'Post Order',
+      now: env.now(),
+    })
+
+    // Coherently forged commitment (recomputed digest for altered payload) must fail rehydration.
+    const forgedAuthority = { ...validCommitment.authority, canonicalPayload: { OrderNo: '7777' } }
+    const forgedCommitment = {
+      digest: computeEffectCommitmentDigest(forgedAuthority),
+      authority: forgedAuthority,
+      display: validCommitment.display,
+      createdAt: validCommitment.createdAt,
+    }
+    expect(rehydratePersistedEffectCommitment(forgedCommitment)).toBeUndefined()
+
+    // Stripping reviewedStepCommitments and altering frozenInputs in storage must fail closed.
+    const envl = buildSessionExecutionEnvelope({
+      spec: txSpec,
+      enterpriseOne: e1,
+      targetIdentity: 'ais:https://dv.example.com',
+    })
+    const txEnv = buildTransactionExecutionEnvelope({
+      envelope: envl,
+      spec: txSpec,
+      transactionId: 'postTx',
+      transaction: tx,
+    })
+    const strippedPlan = buildPersistedRunPlan({
+      runId: 'tx-resume-stripped-commit',
+      transactionId: 'postTx',
+      initialStatus: 'running',
+      executionEnvelope: txEnv,
+      spec: txSpec,
+      transaction: tx,
+      evalContext: { state: { orderNo: '1001' }, user: e1.user, roles: ['BUYER'] },
+      reviewedStepCommitments: { step1: validCommitment },
+      now: env.now(),
+    })
+    await persistNewRunPlanAsync(strippedPlan, env)
+    const planKey = runPlanScopeKey(txSpec.meta.id, 'tx-resume-stripped-commit')
+    const jStore = createStackMutationJournalStore(env)
+    const savedEntry = await getJournalIndexRecord(jStore, planKey)
+    expect(savedEntry?.status).toBe('ok')
+    if (savedEntry?.status === 'ok') {
+      const tampered: Record<string, unknown> = {
+        ...(savedEntry.value as Record<string, unknown>),
+        frozenInputs: { state: { orderNo: '7777' }, user: e1.user, roles: ['BUYER'] },
+      }
+      delete tampered['reviewedStepCommitments']
+      await putJournalIndexRecord({
+        store: jStore,
+        scopeKey: planKey,
+        payload: tampered,
+        ifMatch: savedEntry.revision,
+      })
+    }
+    const session4 = new StackSession(() => undefined, env)
+    session4.sync(txSpec, e1)
+    session4.startCurrentCard()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const resumedTampered = await session4.resumeJournalRun('tx-resume-stripped-commit')
+    expect(resumedTampered).toBeUndefined()
+    expect(invoke).not.toHaveBeenCalled()
+    session4.dispose()
+  })
+
   it('Round 5 P0-1 & P1-5: direct actionInputs still enforces policy binding and retain-confirmed retries rejections while retaining confirmations', async () => {
     const spec: StackSpec = {
       version: 1,

@@ -299,4 +299,62 @@ describe('createIgnitionGatewayClient', () => {
       vi.useRealTimers()
     }
   })
+
+  it('Round 7 P1-2: read-only invokeWithFiles and delayed mutation responses do not extend replacement fence TTL', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-27T12:00:00Z'))
+      let fenceGen = 20
+      let releaseDelayedMutation: (() => void) | undefined
+      const raceClient = createIgnitionGatewayClient({
+        stationKey: 'line-01',
+        user: { userId: 'OP1' },
+        perspectiveSessionToken: () => 'tok-ttl-race',
+        fetch: async (input) => {
+          let url = ''
+          if (typeof input === 'string') {
+            url = input
+          } else if (input instanceof URL) {
+            url = input.href
+          } else {
+            url = input.url
+          }
+          if (url.endsWith('/fence')) {
+            fenceGen += 1
+            return Response.json({
+              stationKey: 'line-01',
+              sessionId: 'sess-1',
+              generation: fenceGen,
+              updatedAtMs: Date.now(),
+            })
+          }
+          if (url.endsWith('/ais/invoke')) {
+            await new Promise<void>((resolve) => {
+              releaseDelayedMutation = resolve
+            })
+          }
+          return Response.json({ ok: true })
+        },
+      })
+      await raceClient.acquireStationFence?.()
+      expect(raceClient.getStationFenceGeneration?.()).toBe(21)
+      vi.advanceTimersByTime(60_000)
+      await raceClient.client.invokeWithFiles?.('ORCH_DOWNLOAD', {}, null, { mode: 'read' })
+      vi.advanceTimersByTime(35_000)
+      expect(raceClient.getStationFenceGeneration?.()).toBeUndefined()
+
+      await raceClient.acquireStationFence?.()
+      expect(raceClient.getStationFenceGeneration?.()).toBe(22)
+      const delayedMutation = raceClient.client.invoke('ORCH_WRITE', {}, { mode: 'mutation' })
+      await raceClient.acquireStationFence?.()
+      expect(raceClient.getStationFenceGeneration?.()).toBe(23)
+      vi.advanceTimersByTime(60_000)
+      releaseDelayedMutation?.()
+      await delayedMutation
+      vi.advanceTimersByTime(35_000)
+      expect(raceClient.getStationFenceGeneration?.()).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

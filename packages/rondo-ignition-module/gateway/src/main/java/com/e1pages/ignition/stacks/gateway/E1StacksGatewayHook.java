@@ -72,8 +72,14 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     AisProxyClient proxyClient = new AisProxyClient(sessionVault, checkpointStore, secretResolver);
     this.routeCore =
         new E1StacksRouteCore(
-            profileRegistry, proxyClient, checkpointStore, "8.3", trustFile, gatewayTagPolicy,
-            paths -> readTagQualities(context.getTagManager(), paths));
+            profileRegistry,
+            proxyClient,
+            checkpointStore,
+            "8.3",
+            trustFile,
+            gatewayTagPolicy,
+            paths -> readTagQualities(context.getTagManager(), paths),
+            sessionVault);
     LOG.info("Initialized E1 Stacks Gateway services (SQLite WAL+FULL + SecretProvider ready).");
   }
 
@@ -664,7 +670,8 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
         scopeKeyHeader,
         attemptIdHeader,
         revisionHeader,
-        expectedRevisionHeader);
+        expectedRevisionHeader,
+        perspectiveToken);
   }
 
   private static String readCsrfCookie(HttpServletRequest req) {

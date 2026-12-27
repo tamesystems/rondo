@@ -92,7 +92,43 @@ public final class E1StacksRouteCore {
       String scopeKeyHeader,
       String attemptIdHeader,
       String revisionHeader,
-      String expectedRevisionHeader) {
+      String expectedRevisionHeader,
+      String perspectiveToken) {
+
+    public HttpReq(
+        String method,
+        String profileHeader,
+        String stationHeader,
+        String csrfHeader,
+        String expectedCsrfToken,
+        boolean authenticated,
+        AisProxyClient.CallerAuth caller,
+        String bodyJson,
+        String lockNameHeader,
+        String lockFenceHeader,
+        String lockOwnerHeader,
+        String scopeKeyHeader,
+        String attemptIdHeader,
+        String revisionHeader,
+        String expectedRevisionHeader) {
+      this(
+          method,
+          profileHeader,
+          stationHeader,
+          csrfHeader,
+          expectedCsrfToken,
+          authenticated,
+          caller,
+          bodyJson,
+          lockNameHeader,
+          lockFenceHeader,
+          lockOwnerHeader,
+          scopeKeyHeader,
+          attemptIdHeader,
+          revisionHeader,
+          expectedRevisionHeader,
+          "");
+    }
 
     public HttpReq(
         String method,
@@ -193,6 +229,7 @@ public final class E1StacksRouteCore {
   private final Path trustConfigFile;
   private final TagAllowlistPolicy tagPolicy;
   private final TagQualityReader tagQualityReader;
+  private final AisSessionVault sessionVault;
 
   private static final java.util.Set<String> SUPERVISOR_ROLES =
       java.util.Set.of(
@@ -237,6 +274,26 @@ public final class E1StacksRouteCore {
       Path trustConfigFile,
       TagAllowlistPolicy tagPolicy,
       TagQualityReader tagQualityReader) {
+    this(
+        profileRegistry,
+        aisProxyClient,
+        checkpointStore,
+        gatewayVersion,
+        trustConfigFile,
+        tagPolicy,
+        tagQualityReader,
+        null);
+  }
+
+  public E1StacksRouteCore(
+      ProfileRegistry profileRegistry,
+      AisProxyClient aisProxyClient,
+      CheckpointStore checkpointStore,
+      String gatewayVersion,
+      Path trustConfigFile,
+      TagAllowlistPolicy tagPolicy,
+      TagQualityReader tagQualityReader,
+      AisSessionVault sessionVault) {
     this.tagPolicy = Objects.requireNonNull(tagPolicy);
     this.tagQualityReader = Objects.requireNonNull(tagQualityReader);
     this.profileRegistry = Objects.requireNonNull(profileRegistry, "profileRegistry is required");
@@ -244,6 +301,7 @@ public final class E1StacksRouteCore {
     this.checkpointStore = Objects.requireNonNull(checkpointStore, "checkpointStore is required");
     this.gatewayVersion = gatewayVersion != null ? gatewayVersion : "8.3";
     this.trustConfigFile = trustConfigFile;
+    this.sessionVault = sessionVault;
   }
 
   public HttpRes handleTrustConfig(HttpReq req) {
@@ -484,8 +542,23 @@ public final class E1StacksRouteCore {
           "UNAUTHORIZED",
           "Acquiring a station fence requires an authenticated HMI or servlet session identity.");
     }
-    CheckpointStore.StationFenceAcquireResult res =
-        checkpointStore.tryAcquireStationFence(cleanStation, callerSession);
+    CheckpointStore.StationFenceAcquireResult res;
+    String perspectiveToken = req.perspectiveToken() != null ? req.perspectiveToken().trim() : "";
+    if (sessionVault != null && !perspectiveToken.isEmpty()) {
+      res =
+          sessionVault.runIfPerspectiveTokenActive(
+              perspectiveToken,
+              callerSession,
+              () -> checkpointStore.tryAcquireStationFence(cleanStation, callerSession));
+      if (res == null) {
+        return HttpRes.error(
+            401,
+            "UNAUTHORIZED",
+            "Perspective session token was revoked before station fence acquisition.");
+      }
+    } else {
+      res = checkpointStore.tryAcquireStationFence(cleanStation, callerSession);
+    }
     if (!res.acquired()) {
       return HttpRes.error(
           409,

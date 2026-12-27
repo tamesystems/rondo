@@ -541,12 +541,18 @@ function publish(
 }
 
 /** Removes a tag this run made, and says truthfully whether that worked. */
-function untag(tools: Tools, tag: string, why: string): never {
+function untag(
+  tools: Tools,
+  tag: string,
+  why: string,
+  options?: { readonly hasExistingZip?: boolean },
+): never {
   const removed = tools.git(['tag', '-d', tag]) !== undefined
+  const zipNote = options?.hasExistingZip ? 'with an unqualified or mismatched zip' : 'with no zip'
   throw new Error(
     removed
       ? `${why} The tag ${tag} was removed, so nothing was released. Fix it, commit, and run the release again.`
-      : `${why} The tag ${tag} couldn't be removed, so it's still there, with no zip. Fix the problem and run: pnpm release finish. Or remove the tag with: git tag -d ${tag}`,
+      : `${why} The tag ${tag} couldn't be removed, so it's still there, ${zipNote}. Fix the problem and run: pnpm release finish. Or remove the tag with: git tag -d ${tag}`,
   )
 }
 
@@ -1330,7 +1336,7 @@ function finishRelease(tools: Tools, request: Request): number {
   } catch (error: unknown) {
     if (ignitionRequired) {
       const reason = error instanceof Error ? error.message : String(error)
-      untag(tools, `v${version}`, reason)
+      untag(tools, `v${version}`, reason, { hasExistingZip: preExistingZip })
     }
     throw error
   }

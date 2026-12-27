@@ -73,7 +73,12 @@ import {
   refreshApprovalPolicyContext,
   type ReviewedSessionAuthority,
 } from './session-types.ts'
-import { rehydratePersistedEffectCommitment, type EffectCommitment } from './effect-commitment.ts'
+import {
+  computeCanonicalDigest,
+  getTrustedRunReview,
+  rehydratePersistedEffectCommitment,
+  type EffectCommitment,
+} from './effect-commitment.ts'
 import type {
   BindingExpr,
   MutationBinding,
@@ -400,6 +405,111 @@ async function enforceStepApprovalAtDispatch(options: {
   return pep.allowed ? undefined : makeApprovalDeniedResult(pep.reason)
 }
 
+function assertTrustedPlanReviewIntegrity(
+  plan: RP.PersistedRunPlan,
+  effectiveReviewedAuthority: ReviewedSessionAuthority | undefined,
+): ReturnType<typeof getTrustedRunReview> {
+  const trustedReview = getTrustedRunReview(plan.specId, plan.runId)
+  if (trustedReview === undefined) {
+    return undefined
+  }
+  if (computeCanonicalDigest(plan.frozenInputs) !== trustedReview.frozenInputsDigest) {
+    throw new JdeConfigurationError(
+      'Refusing write dispatch: persisted transaction inputs do not match the operator-reviewed plan; review and confirm again.',
+      { domainCode: 'COMMITMENT_MISMATCH' },
+    )
+  }
+  if (
+    trustedReview.reviewedAuthorityDigest !== undefined &&
+    computeCanonicalDigest(effectiveReviewedAuthority) !== trustedReview.reviewedAuthorityDigest
+  ) {
+    throw new JdeConfigurationError(
+      'Refusing write dispatch: persisted review authority does not match the operator-reviewed plan; review and confirm again.',
+      { domainCode: 'COMMITMENT_MISMATCH' },
+    )
+  }
+  return trustedReview
+}
+
+function requiresReviewedStepCommitment(
+  plan: RP.PersistedRunPlan,
+  trustedReview: ReturnType<typeof getTrustedRunReview>,
+  effectiveReviewedAuthority: ReviewedSessionAuthority | undefined,
+  effectiveReviewedStepCommitments: Readonly<Record<string, EffectCommitment>> | undefined,
+): boolean {
+  return (
+    trustedReview !== undefined ||
+    plan.reviewRequired === true ||
+    effectiveReviewedAuthority !== undefined ||
+    effectiveReviewedStepCommitments !== undefined
+  )
+}
+
+function isRequiredStaticStep(
+  spec: StackSpec,
+  transaction: NonNullable<StackSpec['transactions']>[string],
+  stepId: string | undefined,
+  requiresReview: boolean,
+): string | undefined {
+  if (!requiresReview || stepId === undefined) {
+    return undefined
+  }
+  const stepSpec = transaction.steps.find((s) => s.id === stepId)
+  return stepSpec !== undefined && isStaticCommittedMutationStep(spec, stepSpec)
+    ? stepSpec.id
+    : undefined
+}
+
+function resolveVerifiedStepCommitment(options: {
+  readonly spec: StackSpec
+  readonly transaction: NonNullable<StackSpec['transactions']>[string]
+  readonly plan: RP.PersistedRunPlan
+  readonly stepId: string | undefined
+  readonly effectiveReviewedAuthority: ReviewedSessionAuthority | undefined
+  readonly effectiveReviewedStepCommitments: Readonly<Record<string, EffectCommitment>> | undefined
+}): EffectCommitment | undefined {
+  const {
+    spec,
+    transaction,
+    plan,
+    stepId,
+    effectiveReviewedAuthority,
+    effectiveReviewedStepCommitments,
+  } = options
+  const trustedReview = assertTrustedPlanReviewIntegrity(plan, effectiveReviewedAuthority)
+  const rawReviewedCommitment =
+    stepId !== undefined ? effectiveReviewedStepCommitments?.[stepId] : undefined
+  const rehydrated =
+    rawReviewedCommitment !== undefined
+      ? rehydratePersistedEffectCommitment(rawReviewedCommitment)
+      : undefined
+  const requiredStepId = isRequiredStaticStep(
+    spec,
+    transaction,
+    stepId,
+    requiresReviewedStepCommitment(
+      plan,
+      trustedReview,
+      effectiveReviewedAuthority,
+      effectiveReviewedStepCommitments,
+    ),
+  )
+  if (requiredStepId === undefined) {
+    return rehydrated ?? rawReviewedCommitment
+  }
+  const expectedDigest = trustedReview?.stepCommitmentDigests[requiredStepId]
+  if (
+    rehydrated === undefined ||
+    (expectedDigest !== undefined && rehydrated.digest !== expectedDigest)
+  ) {
+    throw new JdeConfigurationError(
+      'Refusing write dispatch: reviewed effect commitment is missing or does not match the operator-reviewed transaction; review and confirm again.',
+      { domainCode: 'COMMITMENT_MISMATCH' },
+    )
+  }
+  return rehydrated
+}
+
 function buildTransactionHooks(
   host: SessionControllerHost,
   ticket: SessionWorkTicket,
@@ -481,12 +591,14 @@ function buildTransactionHooks(
         | { readonly stepId?: unknown; readonly intent?: unknown }
         | undefined
       const stepId = typeof attemptRec?.stepId === 'string' ? attemptRec.stepId : undefined
-      const rawReviewedCommitment =
-        stepId !== undefined ? effectiveReviewedStepCommitments?.[stepId] : undefined
-      const reviewedCommitment =
-        rawReviewedCommitment !== undefined
-          ? (rehydratePersistedEffectCommitment(rawReviewedCommitment) ?? rawReviewedCommitment)
-          : undefined
+      const reviewedCommitment = resolveVerifiedStepCommitment({
+        spec,
+        transaction,
+        plan,
+        stepId,
+        effectiveReviewedAuthority,
+        effectiveReviewedStepCommitments,
+      })
       const { commitment, currentAuthority } = buildDispatchedEffectCommitmentPair({
         spec,
         e1,
@@ -1585,6 +1697,23 @@ function stepDependsOnPriorStepOutputs(
   return serialized.includes('steps.') || serialized.includes('"$step"')
 }
 
+function isStaticCommittedMutationStep(
+  spec: StackSpec,
+  step: NonNullable<StackSpec['transactions']>[string]['steps'][number],
+): step is Extract<
+  NonNullable<StackSpec['transactions']>[string]['steps'][number],
+  { kind: 'orchestration' }
+> {
+  if (
+    step.kind !== 'orchestration' ||
+    step.repeatingRowsPath !== undefined ||
+    stepDependsOnPriorStepOutputs(step)
+  ) {
+    return false
+  }
+  return spec.orchestrations[step.binding]?.mode === 'mutation'
+}
+
 function buildStaticStepCommitments(options: {
   readonly spec: StackSpec
   readonly tx: NonNullable<StackSpec['transactions']>[string]
@@ -1598,11 +1727,7 @@ function buildStaticStepCommitments(options: {
 }): Readonly<Record<string, EffectCommitment>> {
   const commitments: Record<string, EffectCommitment> = {}
   for (const step of options.tx.steps) {
-    if (
-      step.kind !== 'orchestration' ||
-      step.repeatingRowsPath !== undefined ||
-      stepDependsOnPriorStepOutputs(step)
-    ) {
+    if (!isStaticCommittedMutationStep(options.spec, step)) {
       continue
     }
     const binding = options.spec.orchestrations[step.binding]

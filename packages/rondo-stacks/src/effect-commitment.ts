@@ -14,6 +14,31 @@ import type { StackSpec } from './spec.ts'
 declare const EFFECT_COMMITMENT_BRAND: unique symbol
 
 const COMMITMENT_REGISTRY = new WeakSet<object>()
+const ISSUED_COMMITMENTS_BY_DIGEST = new Map<string, EffectCommitment>()
+const MAX_ISSUED_COMMITMENTS = 4096
+
+export interface TrustedRunReviewRecord {
+  readonly frozenInputsDigest: string
+  readonly reviewedAuthorityDigest?: string | undefined
+  readonly stepCommitmentDigests: Readonly<Record<string, string>>
+}
+
+const TRUSTED_RUN_REVIEWS = new Map<string, TrustedRunReviewRecord>()
+const MAX_TRUSTED_RUN_REVIEWS = 2048
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (!map.has(key) && map.size >= maxSize) {
+    const oldest = map.keys().next()
+    if (!oldest.done) {
+      map.delete(oldest.value)
+    }
+  }
+  map.set(key, value)
+}
+
+function trustedRunReviewKey(specId: string, runId: string): string {
+  return `${specId.trim()}\0${runId.trim()}`
+}
 
 export interface EffectCommitmentAuthority {
   readonly origin: string
@@ -64,6 +89,11 @@ export function computeRoleSetHash(roles: readonly string[] | undefined): string
     ),
   ].sort()
   return sha256Jcs(normalized)
+}
+
+/** Computes a deterministic JCS+SHA-256 digest of any canonical JSON value. */
+export function computeCanonicalDigest(value: unknown): string {
+  return sha256Jcs(value)
 }
 
 /** Computes a deterministic JCS+SHA-256 digest of a `StackSpec` definition. */
@@ -133,7 +163,49 @@ export function buildEffectCommitment(options: {
     createdAt: options.now ?? Date.now(),
   }) as unknown as EffectCommitment
   COMMITMENT_REGISTRY.add(commitment)
+  setBoundedMap(ISSUED_COMMITMENTS_BY_DIGEST, digest, commitment, MAX_ISSUED_COMMITMENTS)
   return commitment
+}
+
+/**
+ * Binds an operator-reviewed transaction run's frozen inputs, authority, and step commitment
+ * digests into the trusted in-memory registry (write-once per `specId` + `runId`).
+ */
+export function recordTrustedRunReview(options: {
+  readonly specId: string
+  readonly runId: string
+  readonly frozenInputs: unknown
+  readonly reviewedAuthority?: unknown
+  readonly reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>> | undefined
+}): void {
+  const key = trustedRunReviewKey(options.specId, options.runId)
+  if (TRUSTED_RUN_REVIEWS.has(key)) {
+    return
+  }
+  const stepCommitmentDigests: Record<string, string> = {}
+  if (options.reviewedStepCommitments !== undefined) {
+    for (const [stepId, commitment] of Object.entries(options.reviewedStepCommitments)) {
+      if (isEffectCommitment(commitment)) {
+        stepCommitmentDigests[stepId] = commitment.digest
+      }
+    }
+  }
+  const record: TrustedRunReviewRecord = Object.freeze({
+    frozenInputsDigest: sha256Jcs(options.frozenInputs),
+    ...(options.reviewedAuthority !== undefined
+      ? { reviewedAuthorityDigest: sha256Jcs(options.reviewedAuthority) }
+      : {}),
+    stepCommitmentDigests: Object.freeze(stepCommitmentDigests),
+  })
+  setBoundedMap(TRUSTED_RUN_REVIEWS, key, record, MAX_TRUSTED_RUN_REVIEWS)
+}
+
+/** Returns the trusted in-memory review record for a transaction run, if created in this runtime. */
+export function getTrustedRunReview(
+  specId: string,
+  runId: string,
+): TrustedRunReviewRecord | undefined {
+  return TRUSTED_RUN_REVIEWS.get(trustedRunReviewKey(specId, runId))
 }
 
 /** Runtime anti-forgery check proving `value` was constructed by `buildEffectCommitment`. */
@@ -199,10 +271,19 @@ function parsePersistedAuthority(raw: unknown): EffectCommitmentAuthority | unde
   }
 }
 
+function hasValidPersistedDisplay(raw: unknown): boolean {
+  return (
+    isPlainCommitmentRecord(raw) &&
+    typeof raw['title'] === 'string' &&
+    readPersistedFacts(raw['facts']) !== undefined
+  )
+}
+
 /**
  * Validates and rehydrates a persisted `EffectCommitment` loaded from a durable `PersistedRunPlan`.
- * Recomputes and verifies the canonical digest before re-registering in `COMMITMENT_REGISTRY` so
- * JSON deserialization preserves valid operator commitments while rejecting any tampered record.
+ * Only resolves to an unforgeable commitment previously issued by `buildEffectCommitment` in this
+ * trusted runtime whose canonical digest matches the persisted authority; tampered or unissued
+ * persisted records fail closed and return `undefined`.
  */
 export function rehydratePersistedEffectCommitment(raw: unknown): EffectCommitment | undefined {
   if (isEffectCommitment(raw)) {
@@ -218,22 +299,17 @@ export function rehydratePersistedEffectCommitment(raw: unknown): EffectCommitme
     typeof createdAt !== 'number' ||
     !Number.isFinite(createdAt) ||
     authority === undefined ||
-    !isPlainCommitmentRecord(display) ||
-    typeof display['title'] !== 'string'
+    !hasValidPersistedDisplay(display)
   ) {
     return undefined
   }
-  const facts = readPersistedFacts(display['facts'])
-  if (facts === undefined) {
+  if (computeEffectCommitmentDigest(authority) !== digest) {
     return undefined
   }
-  const rebuilt = buildEffectCommitment({
-    ...authority,
-    title: display['title'],
-    facts,
-    now: createdAt,
-  })
-  return rebuilt.digest === digest ? rebuilt : undefined
+  const issued = ISSUED_COMMITMENTS_BY_DIGEST.get(digest)
+  return issued !== undefined && computeEffectCommitmentDigest(issued.authority) === digest
+    ? issued
+    : undefined
 }
 
 /**
