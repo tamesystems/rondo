@@ -3694,6 +3694,7 @@ const confirmFactValue = css({
   fontWeight: 600,
   color: color.text,
   overflowWrap: 'anywhere',
+  whiteSpace: 'pre-wrap',
 })
 const confirmOfflineNote = css({ marginBottom: '10px' })
 const confirmCopy = css({

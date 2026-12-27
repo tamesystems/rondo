@@ -392,4 +392,73 @@ describe('R9-C Perspective client ComponentStoreDelegate tag write results', () 
       mounted.unmount()
     }
   })
+
+  it('Round 13 P1-6: reused enterpriseOne override across station switch never publishes stale acquisition generation', async () => {
+    let releaseFirstAcquire: (() => void) | undefined
+    let acquireCalls = 0
+    let currentGen: number | undefined
+    const acquiredGenerations: number[] = []
+    const sharedOverride = {
+      connectionProfile: 'default',
+      stationKey: 'line-01',
+      targetIdentity: 'ignition:/data/e1-stacks|default|shared',
+      user: { userId: 'OP1', environment: 'JDV920', role: 'SHOP_FLOOR' },
+      client: {
+        invoke: async () => ({}),
+      },
+      setUser: () => undefined,
+      authenticateSession: async () => ({
+        userId: 'OP1',
+        environment: 'JDV920',
+        role: 'SHOP_FLOOR',
+      }),
+      checkHealth: async () => ({
+        ok: true,
+        connectionProfile: 'default',
+        aisReachable: true,
+        sqliteReady: true,
+      }),
+      getStationFenceGeneration: () => currentGen,
+      setStationFenceGeneration: (gen: number | undefined) => {
+        currentGen = gen
+      },
+      acquireStationFence: async () => {
+        acquireCalls += 1
+        if (acquireCalls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstAcquire = resolve
+          })
+          return { stationKey: 'line-01', sessionId: 'sess-1', generation: 88, updatedAtMs: 1 }
+        }
+        currentGen = 3
+        return { stationKey: 'line-02', sessionId: 'sess-1', generation: 3, updatedAtMs: 2 }
+      },
+    }
+    const mounted = mountBridge({
+      stationKey: 'line-01',
+      enterpriseOne: sharedOverride,
+      onStationFenceAcquired: (gen) => {
+        acquiredGenerations.push(gen)
+      },
+    })
+    try {
+      const staleWrite = mounted.bridge.writeTag('completeAck', true)
+      await vi.waitFor(() => expect(releaseFirstAcquire).toBeDefined())
+
+      // Switch station while reusing the exact same enterpriseOne override object
+      ;(mounted.bridge.props.props as { stationKey: string }).stationKey = 'line-02'
+      mounted.bridge.componentDidUpdate()
+      await vi.waitFor(() => expect(acquiredGenerations).toContain(3))
+
+      // Late completion of line-01 acquire (gen 88) MUST NOT publish 88 or overwrite line-02!
+      releaseFirstAcquire?.()
+      await expect(staleWrite).resolves.toMatchObject({
+        status: 'rejected',
+        message: expect.stringMatching(/station or perspective session changed/i),
+      })
+      expect(acquiredGenerations).not.toContain(88)
+    } finally {
+      mounted.unmount()
+    }
+  })
 })

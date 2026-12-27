@@ -330,6 +330,7 @@ interface HostConnections {
   lastAppliedHostRolesKey: string | undefined
   lastAppliedHostUserKey: string | undefined
   lastSyncedPropOpCtxKey: string | undefined
+  lastSyncedPropEntitlementsKey: string | undefined
   reauthOverrideActive: boolean
   trust: GatewayTrustState
 }
@@ -360,6 +361,7 @@ function createInitialHostConnections(tagBridge: PerspectiveTagBridge): HostConn
     lastAppliedHostRolesKey: undefined,
     lastAppliedHostUserKey: undefined,
     lastSyncedPropOpCtxKey: undefined,
+    lastSyncedPropEntitlementsKey: undefined,
     reauthOverrideActive: false,
     trust: {
       loaded: false,
@@ -431,6 +433,7 @@ async function ensureGatewayStationFence(
   conn: HostConnections,
   onStationFenceAcquired?: (generation: number) => void,
 ): Promise<number | undefined> {
+  const expectedConnKey = conn.key
   const existing = base.getStationFenceGeneration?.()
   if (existing !== undefined && existing > 0) {
     return existing
@@ -439,7 +442,7 @@ async function ensureGatewayStationFence(
     return undefined
   }
   const acquired = await base.acquireStationFence()
-  if (conn.e1 !== base) {
+  if (conn.e1 !== base || conn.key !== expectedConnKey) {
     return undefined
   }
   onStationFenceAcquired?.(acquired.generation)
@@ -668,21 +671,24 @@ function maybeEagerAcquireStationFence(
   }
 }
 
-function ensureHostConnections(
+function syncHostBaseEnterpriseOne(
   conn: HostConnections,
   props: E1StackPlayerProps,
+  keyChanged: boolean,
   onSessionExpired: () => void,
-): { readonly e1: IgnitionGatewayEnterpriseOne; readonly runtimeEnv: IgnitionRuntimeEnv } {
-  const key = connectionKeyFor(props)
-  const keyChanged = conn.key !== key
-  const runtimeEnv = resetRuntimeEnvForKey(conn, props, key, keyChanged)
+): IgnitionGatewayEnterpriseOne {
   if (props.enterpriseOne !== undefined) {
-    if (conn.e1 !== props.enterpriseOne) {
+    if (conn.e1 !== props.enterpriseOne || keyChanged) {
+      if (keyChanged && conn.e1 === props.enterpriseOne) {
+        props.enterpriseOne.setStationFenceGeneration?.(undefined)
+      }
       conn.e1 = props.enterpriseOne
       conn.lastSyncedPropUserKey = propUserFingerprint(props.user)
       conn.fencedE1 = undefined
     }
-  } else if (conn.e1 === undefined || keyChanged) {
+    return conn.e1
+  }
+  if (conn.e1 === undefined || keyChanged) {
     conn.e1 = createIgnitionGatewayClient({
       basePath: props.basePath,
       connectionProfile: props.connectionProfile,
@@ -695,19 +701,30 @@ function ensureHostConnections(
     })
     conn.lastSyncedPropUserKey = propUserFingerprint(props.user)
     conn.fencedE1 = undefined
-  } else {
-    syncHostUserIfChanged(conn, props.user)
+    return conn.e1
   }
+  syncHostUserIfChanged(conn, props.user)
+  return conn.e1
+}
+
+function ensureHostConnections(
+  conn: HostConnections,
+  props: E1StackPlayerProps,
+  onSessionExpired: () => void,
+): { readonly e1: IgnitionGatewayEnterpriseOne; readonly runtimeEnv: IgnitionRuntimeEnv } {
+  const key = connectionKeyFor(props)
+  const keyChanged = conn.key !== key
+  const runtimeEnv = resetRuntimeEnvForKey(conn, props, key, keyChanged)
+  const activeBase = syncHostBaseEnterpriseOne(conn, props, keyChanged, onSessionExpired)
   conn.snapshotGuardInput = props.snapshotGuardInput
   conn.onStationFenceAcquired = props.onStationFenceAcquired
   if (conn.fencedE1 === undefined) {
     conn.fencedE1 = wrapIgnitionFencedEnterpriseOne(
-      conn.e1,
+      activeBase,
       conn,
       props.snapshotGuardInput,
       props.onStationFenceAcquired,
     )
-    const activeBase = conn.e1
     props.registerAcquireStationFence?.(() =>
       ensureGatewayStationFence(activeBase, conn, props.onStationFenceAcquired),
     )
@@ -879,7 +896,7 @@ function submitInlineReauth(
       if (baseForController !== undefined) {
         conn.hostController?.completeReauth(
           wrapEffectiveHostEnterpriseOne(baseForController, effectiveRoles),
-          latestProps.operatingContext,
+          stripStaleOperatingContextEntitlements(latestProps.operatingContext),
         )
       }
       render()
@@ -999,6 +1016,20 @@ function mergeHostPropOperatingContext(
     : propCtx
 }
 
+function stripStaleOperatingContextEntitlements(
+  propCtx: HostOperatingContext | undefined,
+): HostOperatingContext | undefined {
+  if (propCtx === undefined || propCtx.entitlements === undefined) {
+    return propCtx
+  }
+  const { entitlements: _drop, ...rest } = propCtx
+  return rest
+}
+
+function propEntitlementsFingerprint(ctx: HostOperatingContext | undefined): string {
+  return ctx?.entitlements !== undefined ? ctx.entitlements.join(',') : '__unset__'
+}
+
 function ensureIgnitionHostController(
   conn: HostConnections,
   e1: IgnitionGatewayEnterpriseOne,
@@ -1009,10 +1040,12 @@ function ensureIgnitionHostController(
   const effectiveRolesKey = propRolesFingerprint(effectiveRoles)
   const currentUserKey = propUserFingerprint(e1.user)
   const opCtxKey = propOperatingContextFingerprint(props.operatingContext)
+  const entitlementsKey = propEntitlementsFingerprint(props.operatingContext)
   if (conn.hostController === undefined) {
     conn.lastAppliedHostRolesKey = effectiveRolesKey
     conn.lastAppliedHostUserKey = currentUserKey
     conn.lastSyncedPropOpCtxKey = opCtxKey
+    conn.lastSyncedPropEntitlementsKey = entitlementsKey
     conn.hostController = createStackHostController({
       mode: props.mode === 'catalog' ? 'catalog' : 'baked',
       enterpriseOne: wrapEffectiveHostEnterpriseOne(e1, effectiveRoles),
@@ -1024,15 +1057,21 @@ function ensureIgnitionHostController(
     effectiveRolesKey !== conn.lastAppliedHostRolesKey ||
     currentUserKey !== conn.lastAppliedHostUserKey
   ) {
+    const nextOpCtx =
+      entitlementsKey === conn.lastSyncedPropEntitlementsKey
+        ? stripStaleOperatingContextEntitlements(props.operatingContext)
+        : props.operatingContext
     conn.lastAppliedHostRolesKey = effectiveRolesKey
     conn.lastAppliedHostUserKey = currentUserKey
     conn.lastSyncedPropOpCtxKey = opCtxKey
+    conn.lastSyncedPropEntitlementsKey = entitlementsKey
     conn.hostController.completeReauth(
       wrapEffectiveHostEnterpriseOne(e1, effectiveRoles),
-      props.operatingContext,
+      nextOpCtx,
     )
   } else if (props.operatingContext !== undefined && opCtxKey !== conn.lastSyncedPropOpCtxKey) {
     conn.lastSyncedPropOpCtxKey = opCtxKey
+    conn.lastSyncedPropEntitlementsKey = entitlementsKey
     conn.hostController.setOperatingContext(
       mergeHostPropOperatingContext(conn.hostController, props.operatingContext),
     )

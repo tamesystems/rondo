@@ -10,6 +10,7 @@ import {
 import {
   isSensitiveFieldKey,
   JdeConfigurationError,
+  redactDiagnosticValue,
   REDACTED_VALUE,
   redactInlineSecrets,
 } from '@tamesystems/jde-wire'
@@ -2359,18 +2360,21 @@ function summarizeOrchestrationStepInputs(
   }
   return {
     ...baseInputs,
-    repeatingRows: JSON.stringify(prepared.frozenPayload),
+    repeatingRows: JSON.stringify(redactDiagnosticValue(prepared.frozenPayload)),
   }
 }
 
-function formatPlannedStepInputsForConfirmation(inputs: Readonly<Record<string, unknown>>): string {
+function formatPlannedStepInputsForConfirmation(
+  inputs: Readonly<Record<string, unknown>>,
+  stepKind?: NonNullable<StackSpec['transactions']>[string]['steps'][number]['kind'],
+): string {
   const entries = Object.entries(inputs)
   if (entries.length === 0) {
     return ''
   }
   return entries
     .map(([key, value]) => {
-      if (key === 'zpl' && typeof value === 'string') {
+      if (stepKind === 'printLabel' && key === 'zpl' && typeof value === 'string') {
         // Print confirmation must show the exact unredacted ZPL text sent to the printer.
         return `${key}=${value}`
       }
@@ -2397,9 +2401,9 @@ function summarizeForEachStepInputs(
     units: stagedForEachUnits.length,
     unitPayloads: stagedForEachUnits
       .map((u) => {
-        const inputsPart = formatPlannedStepInputsForConfirmation(u.resolvedInputs)
+        const inputsPart = formatPlannedStepInputsForConfirmation(u.resolvedInputs, 'forEach')
         if (u.mappedPayload !== undefined) {
-          const payloadPart = redactInlineSecrets(JSON.stringify(u.mappedPayload))
+          const payloadPart = JSON.stringify(redactDiagnosticValue(u.mappedPayload))
           return `${u.unitKey}(${inputsPart ? `${inputsPart}, ` : ''}payload=${payloadPart})`
         }
         return `${u.unitKey}(${inputsPart})`
@@ -2778,7 +2782,7 @@ function collectPlannedTransactionStepsAndFacts(options: {
     if (isMutatingPlannedStep(step, info.isMutation) && !isAlreadyConfirmed) {
       baseFacts.push({
         key: `Step ${idx + 1} (${info.destination})`,
-        value: formatPlannedStepInputsForConfirmation(info.resolvedInputs) || step.label,
+        value: formatPlannedStepInputsForConfirmation(info.resolvedInputs, step.kind) || step.label,
       })
     }
     return {

@@ -2418,6 +2418,70 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     expect(factsText).toContain('SEVENTH-STEP-VISIBLE')
     bigSession.dismissConfirm()
 
+    // Round 13 P1: Non-print orchestration input named `zpl` and sensitive `forEach` tuples MUST stay redacted!
+    const redactSpec: StackSpec = {
+      version: 1,
+      meta: { id: 'r13-redact-confirm', title: 'R13 Redact Confirm' },
+      initialCard: 'main',
+      initialState: {
+        rows: [{ lineNo: 'R1', pw: 'secret-tuple-999' }],
+        children: [{ lineNo: 'R1', childSku: 'SKU-OK' }],
+      },
+      orchestrations: {
+        mStep: {
+          mode: 'mutation',
+          name: 'ORCH_M',
+          label: 'Mutate',
+          inputFormat: 'inputs',
+          confirmMessage: 'Ok?',
+        },
+        repStep: {
+          mode: 'mutation',
+          name: 'ORCH_REP',
+          label: 'Repeating',
+          inputFormat: 'repeating',
+          confirmMessage: 'Ok?',
+        },
+      },
+      transactions: {
+        redactTx: {
+          label: 'Redact TX',
+          confirmMessage: 'Confirm redact?',
+          steps: [
+            {
+              id: 'o1',
+              label: 'O1',
+              kind: 'orchestration',
+              binding: 'mStep',
+              inputs: { zpl: 'password=orch-secret-777' },
+            },
+            {
+              id: 'f1',
+              label: 'F1',
+              kind: 'forEach',
+              rowsPath: 'rows',
+              itemKeyFields: ['lineNo'],
+              binding: 'repStep',
+              inputs: { lineNo: { $item: 'lineNo' }, password: { $item: 'pw' } },
+              childRowsPath: 'children',
+              repeatingInputs: { ChildSku: { $item: 'childSku' } },
+            },
+          ],
+        },
+      },
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const redactSession = new StackSession(() => undefined, env)
+    redactSession.sync(redactSpec, e1)
+    await redactSession.runTransaction('redactTx')
+    const redactFacts = (redactSession.snapshot.pendingConfirm?.facts ?? [])
+      .map((f) => `${f.key}: ${f.value}`)
+      .join('\n')
+    expect(redactFacts).not.toContain('orch-secret-777')
+    expect(redactFacts).not.toContain('secret-tuple-999')
+    expect(redactFacts).toContain('SKU-OK')
+    redactSession.dispose()
+
     // Trigger pauseTx via button action; Step 1 succeeds and Step 2 pauses for review ->
     // action.onFailure MUST NOT run!
     await bigSession.runActions([
