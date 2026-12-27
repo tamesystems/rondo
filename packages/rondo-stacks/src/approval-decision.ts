@@ -25,25 +25,68 @@ export interface ApprovalDecisionOutcome {
   readonly hoursRemaining: number | undefined
 }
 
-function parseApprovalAmount(value: unknown): number | undefined {
-  if (typeof value === 'number') {
-    if (Number.isFinite(value) && value >= 0) {
-      return value
-    }
-    return undefined
+function parseExactDecimalParts(raw: string): {
+  readonly matched: boolean
+  readonly sig: string
+  readonly exp: number
+} {
+  const match = /^\+?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw)
+  const intPart = match?.[1] ?? ''
+  const fracPart = match?.[2] ?? ''
+  const exp = match?.[3] !== undefined ? Number.parseInt(match[3], 10) : 0
+  const combined = `${intPart}${fracPart}`
+  const trimmedLeading = combined.replace(/^0+/, '')
+  const sig = trimmedLeading.replace(/0+$/, '')
+  const leadingZeros = combined.length - trimmedLeading.length
+  return {
+    matched: match !== null,
+    sig,
+    exp: sig === '' ? Number.NEGATIVE_INFINITY : intPart.length + exp - leadingZeros,
   }
-  if (typeof value === 'string') {
-    const cleaned = value.replaceAll(',', '').trim()
-    if (cleaned === '') {
-      return undefined
-    }
-    const parsed = Number(cleaned)
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      return parsed
-    }
-    return undefined
+}
+
+function parseApprovalAmount(raw: string): number | undefined {
+  const parts = parseExactDecimalParts(raw)
+  const numeric = Number(raw)
+  if (parts.matched && Number.isFinite(numeric)) {
+    return numeric
   }
   return undefined
+}
+
+function isGreaterExactDecimal(aExp: number, aSig: string, bExp: number, bSig: string): boolean {
+  if (aExp > bExp) {
+    return true
+  }
+  if (aExp < bExp) {
+    return false
+  }
+  return aSig > bSig
+}
+
+function resolveApprovalTierExact(
+  tiers: readonly ApprovalTierSpec[],
+  rawAmount: string,
+): ApprovalTierSpec | undefined {
+  const exactAmount = parseExactDecimalParts(rawAmount)
+  let bestTier: ApprovalTierSpec | undefined
+  let bestExp = Number.POSITIVE_INFINITY
+  let bestSig = ''
+  for (const tier of tiers) {
+    const max = typeof tier.maxAmount === 'number' ? tier.maxAmount : Number.NaN
+    if (Number.isFinite(max) && max >= 0) {
+      const maxParts = parseExactDecimalParts(String(max))
+      if (
+        !isGreaterExactDecimal(exactAmount.exp, exactAmount.sig, maxParts.exp, maxParts.sig) &&
+        isGreaterExactDecimal(bestExp, bestSig, maxParts.exp, maxParts.sig)
+      ) {
+        bestTier = tier
+        bestExp = maxParts.exp
+        bestSig = maxParts.sig
+      }
+    }
+  }
+  return bestTier ?? tiers.find((tier) => tier.maxAmount === undefined)
 }
 
 /** Selects the lowest tier whose `maxAmount` covers `amount`, or the unbounded top tier; refuses invalid amounts. */
@@ -54,19 +97,7 @@ export function resolveApprovalTier(
   if (!Number.isFinite(amount) || amount < 0) {
     return undefined
   }
-  const bounded: { readonly tier: ApprovalTierSpec; readonly max: number }[] = []
-  for (const tier of tiers) {
-    const max = tier.maxAmount
-    if (typeof max === 'number' && Number.isFinite(max) && max >= 0) {
-      bounded.push({ tier, max })
-    }
-  }
-  bounded.sort((a, b) => a.max - b.max)
-  const matchedTier = bounded.find((entry) => amount <= entry.max)?.tier
-  if (matchedTier !== undefined) {
-    return matchedTier
-  }
-  return tiers.find((tier) => tier.maxAmount === undefined)
+  return resolveApprovalTierExact(tiers, String(amount))
 }
 
 function evaluateSla(
@@ -127,7 +158,13 @@ function authorizeTier(
 
 /** Evaluates tier selection, role authority, and SLA countdown over plain values (pure, deterministic). */
 export function decideApproval(input: ApprovalDecisionInput): ApprovalDecisionOutcome {
-  const amount = parseApprovalAmount(input.amountValue)
+  let rawAmount = ''
+  if (typeof input.amountValue === 'number') {
+    rawAmount = String(input.amountValue)
+  } else if (typeof input.amountValue === 'string') {
+    rawAmount = input.amountValue.replaceAll(',', '').trim()
+  }
+  const amount = parseApprovalAmount(rawAmount)
   if (amount === undefined) {
     return {
       amount: 0,
@@ -141,7 +178,7 @@ export function decideApproval(input: ApprovalDecisionInput): ApprovalDecisionOu
       hoursRemaining: undefined,
     }
   }
-  const tier = resolveApprovalTier(input.tiers, amount)
+  const tier = resolveApprovalTierExact(input.tiers, rawAmount)
   const authorization =
     tier === undefined
       ? {

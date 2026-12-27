@@ -1,9 +1,14 @@
 import {
   buildStackTrustManifest,
   readStackTrustManifestGlobal,
+  trustManifestToVerifyOptions,
   type StackTrustManifest,
 } from '@tamesystems/rondo-host'
-import { deriveEd25519PublicKeyHex } from '@tamesystems/rondo-stacks'
+import {
+  deriveEd25519PublicKeyHex,
+  resolveHostTrustPolicy,
+  type VerifyStackEnvelopeOptions,
+} from '@tamesystems/rondo-stacks'
 
 // Public-only transport from the Promotion wizard's generated key pair to the Classic Page
 // export modal. The private key never enters this store or anything persisted by Studio.
@@ -133,4 +138,34 @@ export function resolveStudioPinnedPublicKeys(options?: {
     keys[activeKeyId] = activePub
   }
   return Object.keys(keys).length > 0 ? keys : undefined
+}
+
+/** Reads the boot-pinned `StackTrustManifest` when loaded on the page global. */
+export function readBootTrustManifest(): StackTrustManifest | undefined {
+  const manifest = readStackTrustManifestGlobal()
+  return manifest.status === 'ok' ? manifest.manifest : undefined
+}
+
+/**
+ * Resolves full `VerifyStackEnvelopeOptions` for Studio publish and rollback paths, always
+ * preserving boot-pinned `trust-manifest.js` key lifecycle metadata (`keyStates`, `revokedKeyIds`,
+ * `keyNotAfter`, `allowedEnvironments`) whenever a boot or explicit trust manifest is present.
+ */
+export function resolveStudioTrustVerifyOptions(
+  environment: string,
+  options?: {
+    readonly trustManifest?: StackTrustManifest | undefined
+    readonly signingKeyId?: string | undefined
+    readonly signingPrivateKeyHex?: string | undefined
+    readonly generatedPublicKeyHex?: string | undefined
+  },
+): VerifyStackEnvelopeOptions | undefined {
+  const manifest = options?.trustManifest ?? readBootTrustManifest()
+  if (manifest !== undefined) {
+    return trustManifestToVerifyOptions(manifest)
+  }
+  const pinnedKeys = resolveStudioPinnedPublicKeys(options)
+  return pinnedKeys !== undefined
+    ? resolveHostTrustPolicy(environment, { publicKeys: pinnedKeys })
+    : undefined
 }

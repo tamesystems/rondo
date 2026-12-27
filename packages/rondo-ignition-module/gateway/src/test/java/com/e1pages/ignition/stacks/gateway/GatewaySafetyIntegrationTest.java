@@ -1584,20 +1584,38 @@ final class GatewaySafetyIntegrationTest {
     assertTrue(staticHbRes.bodyJson().contains("STATIC_HEARTBEAT"));
     assertEquals(1, aisCalls.get());
 
-    // 4. Force-unlock revokes Session B (gen 2 -> 3) and blocks further invokes with STALE_FENCE_TOKEN.
+    // 4. Non-supervisor force-unlock is rejected with 403 FORBIDDEN; supervisor succeeds and revokes Session B.
     heartbeatCounter.set(2L);
-    E1StacksRouteCore.HttpRes unlockRes =
+    E1StacksRouteCore.HttpRes forbiddenUnlock =
         fencedCore.handleForceUnlockStation(
             authedReqForSession(
-                "sess-admin",
+                "sess-op",
                 "POST",
                 "csrf-token-123",
-                "{\"reason\":\"Shift change\"}",
+                "{\"actorId\":\"SPOOFED_ADMIN\",\"reason\":\"Unauthorized\"}",
                 "",
                 "",
                 ""),
             "line-hb");
+    assertEquals(403, forbiddenUnlock.statusCode(), forbiddenUnlock.bodyJson());
+    assertTrue(forbiddenUnlock.bodyJson().contains("FORBIDDEN"));
+
+    E1StacksRouteCore.HttpRes unlockRes =
+        fencedCore.handleForceUnlockStation(
+            new E1StacksRouteCore.HttpReq(
+                "POST",
+                "default",
+                "line-hb",
+                "csrf-token-123",
+                "csrf-token-123",
+                true,
+                new AisProxyClient.CallerAuth(
+                    "sess-sup", "PLANT_SUP1", "", "JDV920", "PLANT_SUPERVISOR"),
+                "{\"actorId\":\"SPOOFED_ADMIN\",\"reason\":\"Shift change\"}"),
+            "line-hb");
     assertEquals(200, unlockRes.statusCode(), unlockRes.bodyJson());
+    assertTrue(unlockRes.bodyJson().contains("PLANT_SUP1"));
+    assertFalse(unlockRes.bodyJson().contains("SPOOFED_ADMIN"));
     E1StacksRouteCore.HttpRes afterUnlockRes =
         fencedCore.handleInvoke(
             authedReqForSession(

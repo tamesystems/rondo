@@ -269,6 +269,34 @@ function tryExactSumRows(
   return exactNumericResult(sumExactDecimals(exactValues))
 }
 
+const MAX_EXACT_DIV_EXTRA_SCALE = 12
+
+function tryExactDiv(leftRaw: unknown, rightRaw: unknown): number | string | undefined {
+  const a = parseExactDecimal(leftRaw, { allowCurrencyAndCommas: true })
+  const b = parseExactDecimal(rightRaw, { allowCurrencyAndCommas: true })
+  if (a.kind !== 'valid' || b.kind !== 'valid' || b.value.unscaled === 0n) {
+    return undefined
+  }
+  // Align scales so (num / den) / 10^baseScale equals the exact rational value of a / b.
+  let num = a.value.unscaled
+  let den = b.value.unscaled
+  if (den < 0n) {
+    num = -num
+    den = -den
+  }
+  if (a.value.scale < b.value.scale) {
+    num *= 10n ** BigInt(b.value.scale - a.value.scale)
+  }
+  const baseScale = Math.max(0, a.value.scale - b.value.scale)
+  for (let extra = 0; extra <= MAX_EXACT_DIV_EXTRA_SCALE; extra += 1) {
+    const scaledNum = num * 10n ** BigInt(extra)
+    if (scaledNum % den === 0n) {
+      return exactNumericResult({ unscaled: scaledNum / den, scale: baseScale + extra })
+    }
+  }
+  return undefined
+}
+
 function evaluateMathExpr(
   math: {
     readonly op: 'add' | 'sub' | 'mul' | 'div'
@@ -280,7 +308,12 @@ function evaluateMathExpr(
 ): number | string | null {
   const leftVal = evaluateExprInternal(math.left, ctx, visiting)
   const rightVal = evaluateExprInternal(math.right, ctx, visiting)
-  if (math.op !== 'div') {
+  if (math.op === 'div') {
+    const exactDiv = tryExactDiv(leftVal, rightVal)
+    if (exactDiv !== undefined) {
+      return exactDiv
+    }
+  } else {
     const exact = tryExactMath(math.op, leftVal, rightVal)
     if (exact !== undefined) {
       return exact

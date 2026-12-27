@@ -198,6 +198,31 @@ export interface CoordinatorAdmissionLease {
  * Web Locks when available). Call `lease.release()` as soon as the durable claim is persisted
  * (e.g. inside `runDurableEffect({ admit })`) so network dispatch never holds the admission lock.
  */
+function resolveCoordinatorLockManager(
+  env: Pick<StackRuntimeEnv, 'locks'> | undefined,
+): ReturnType<StackRuntimeEnv['locks']> {
+  if (env !== undefined) {
+    return env.locks()
+  }
+  const nav = (globalThis as { readonly navigator?: { readonly locks?: unknown } }).navigator
+  const webLocks = nav?.locks as
+    | {
+        readonly request?: <T>(name: string, cb: () => Promise<T> | T) => Promise<T>
+      }
+    | undefined
+  const requestLock = webLocks?.request
+  if (typeof requestLock !== 'function') {
+    return undefined
+  }
+  return {
+    request: <T>(
+      name: string,
+      _options: unknown,
+      callback: (lock: { readonly name: string }) => Promise<T> | T,
+    ): Promise<T> => requestLock.call(webLocks, name, () => callback({ name })) as Promise<T>,
+  }
+}
+
 export async function acquireDurableScopeAdmissionLock(
   store: JournalStore,
   env: Pick<StackRuntimeEnv, 'locks'> | undefined,
@@ -205,7 +230,7 @@ export async function acquireDurableScopeAdmissionLock(
 ): Promise<CoordinatorAdmissionLease> {
   const key = scopeCoordinatorKey(scope)
   const releaseLocal = await acquireInProcessLock(store, key)
-  const locks = env?.locks()
+  const locks = resolveCoordinatorLockManager(env)
   if (locks === undefined) {
     return { release: releaseLocal }
   }

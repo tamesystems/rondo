@@ -1,4 +1,7 @@
 import { isCompleteEnvelope } from '@tamesystems/jde-wire'
+import type { EnterpriseOne } from '@tamesystems/rondo-host'
+
+import { isOfflineMockEnterpriseOne, isReadOnlyHost } from './effect-realm.ts'
 
 import type {
   BulkLedgerRecord,
@@ -211,6 +214,26 @@ export function buildSessionCurrentAuthority(options: {
   }
 }
 
+function formatCompactScalarEntry(value: unknown): string {
+  if (typeof value === 'string') {
+    return value.trim()
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  return value === null || value === undefined ? '' : JSON.stringify(value)
+}
+
+function summarizeRecordFact(rec: Readonly<Record<string, unknown>>): string | undefined {
+  const parts = Object.entries(rec)
+    .map(([k, v]) => {
+      const text = formatCompactScalarEntry(v)
+      return text !== '' ? `${k}=${text}` : undefined
+    })
+    .filter((entry): entry is string => entry !== undefined)
+  return parts.length > 0 ? `{${parts.join(', ')}}` : undefined
+}
+
 function summarizeConfirmationFactValue(value: unknown): string | undefined {
   if (typeof value === 'string') {
     const trimmed = value.trim()
@@ -220,18 +243,22 @@ function summarizeConfirmationFactValue(value: unknown): string | undefined {
     return String(value)
   }
   if (Array.isArray(value)) {
-    return `${value.length} row(s)`
+    const previews = value
+      .map((row) =>
+        typeof row === 'object' && row !== null && !Array.isArray(row)
+          ? summarizeRecordFact(row as Readonly<Record<string, unknown>>)
+          : formatCompactScalarEntry(row),
+      )
+      .filter((entry): entry is string => entry !== undefined && entry !== '')
+    return previews.length > 0
+      ? `${value.length} row(s): ${previews.join('; ')}`
+      : `${value.length} row(s)`
   }
   if (typeof value === 'object' && value !== null) {
-    const keys = Object.keys(value as Record<string, unknown>)
-    return keys.length > 0
-      ? `{${keys.slice(0, 3).join(', ')}${keys.length > 3 ? ', …' : ''}}`
-      : undefined
+    return summarizeRecordFact(value as Readonly<Record<string, unknown>>)
   }
   return undefined
 }
-
-const MAX_DISPLAYED_CONFIRMATION_FACTS = 12
 
 export function collectConfirmationFacts(
   resolvedInputs: Readonly<Record<string, unknown>>,
@@ -243,14 +270,90 @@ export function collectConfirmationFacts(
       allFacts.push({ key, value: summary })
     }
   }
-  if (allFacts.length <= MAX_DISPLAYED_CONFIRMATION_FACTS) {
-    return allFacts
-  }
-  const omitted = allFacts.length - (MAX_DISPLAYED_CONFIRMATION_FACTS - 1)
+  return allFacts
+}
+
+export function sameNormalizedRoleList(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+): boolean {
+  const a = left ?? []
+  const b = right ?? []
+  return a.length === b.length && a.every((role, idx) => role === b[idx])
+}
+
+function hostAuthorityFingerprint(e1: EnterpriseOne): string {
   return [
-    ...allFacts.slice(0, MAX_DISPLAYED_CONFIRMATION_FACTS - 1),
-    { key: 'Additional inputs', value: `+${omitted} more field(s)` },
-  ]
+    e1.user.userId,
+    e1.user.environment ?? '',
+    e1.user.role ?? '',
+    e1.targetIdentity ?? '',
+    isReadOnlyHost(e1) ? 'ro' : 'rw',
+    isOfflineMockEnterpriseOne(e1) ? 'mock' : 'live',
+  ].join('\0')
+}
+
+export function hasHostAuthorityChanged(
+  prevE1: EnterpriseOne | undefined,
+  nextE1: EnterpriseOne,
+  prevRoles: readonly string[] | undefined,
+  nextRoles: readonly string[] | undefined,
+): boolean {
+  if (!sameNormalizedRoleList(prevRoles, nextRoles)) {
+    return true
+  }
+  if (prevE1 === undefined) {
+    return false
+  }
+  return hostAuthorityFingerprint(prevE1) !== hostAuthorityFingerprint(nextE1)
+}
+
+export function extractIntentCommitmentPayload(intent: unknown): unknown {
+  if (typeof intent !== 'object' || intent === null) {
+    return {}
+  }
+  const rec = intent as Readonly<Record<string, unknown>>
+  if ('payload' in rec && rec['payload'] !== undefined) {
+    return rec['payload']
+  }
+  if ('request' in rec && rec['request'] !== undefined) {
+    return rec['request']
+  }
+  return intent
+}
+
+export function buildDispatchedEffectCommitmentPair(options: {
+  readonly spec: StackSpec
+  readonly e1: EnterpriseOne
+  readonly fallbackTargetIdentity?: string | undefined
+  readonly roles?: readonly string[] | undefined
+  readonly branchPlant?: string | undefined
+  readonly destination: string
+  readonly title: string
+  readonly intent: unknown
+  readonly now: number
+}): {
+  readonly commitment: EffectCommitment
+  readonly currentAuthority: EffectCommitmentAuthority
+} {
+  const canonicalPayload = extractIntentCommitmentPayload(options.intent)
+  const fallbackRoles = options.e1.user.role ? [options.e1.user.role] : []
+  const roles =
+    options.roles !== undefined && options.roles.length > 0 ? options.roles : fallbackRoles
+  const base = {
+    spec: options.spec,
+    environment: options.e1.user.environment ?? '',
+    targetIdentity: options.e1.targetIdentity ?? options.fallbackTargetIdentity,
+    userId: options.e1.user.userId,
+    roles,
+    branchPlant: options.branchPlant,
+    destination: options.destination,
+    canonicalPayload,
+  }
+  return {
+    currentAuthority: buildSessionCurrentAuthority(base),
+    commitment: buildSessionEffectCommitment({ ...base, title: options.title, now: options.now }),
+  }
 }
 
 export function maybeBuildConfirmationCommitment(options: {
@@ -309,6 +412,51 @@ export function buildSessionEffectCommitment(options: {
 }
 
 export type ActionRunOutcome = 'completed' | 'halted' | 'suspended'
+
+export function buildJasCollaborateNotices(email: boolean, subject: string) {
+  if (email) {
+    return {
+      blank: 'Cannot open EnterpriseOne email',
+      ok: ['Opened EnterpriseOne email', `Prepared Collaborate email "${subject}".`] as const,
+      refused: [
+        'Could not open EnterpriseOne email',
+        `EnterpriseOne did not open Collaborate email "${subject}". Check EnterpriseOne and try again.`,
+      ] as const,
+      preview: [
+        'Email action preview',
+        'Sending shell-native emails requires the EnterpriseOne JAS host (sendEmailRequest).',
+      ] as const,
+    }
+  }
+  return {
+    blank: 'Cannot request meeting invite',
+    ok: [
+      'Requested meeting invite (.ics)',
+      `Requested EnterpriseOne iCalendar invite for "${subject}".`,
+    ] as const,
+    refused: [
+      'Could not request meeting invite (.ics)',
+      `EnterpriseOne did not open the iCalendar invite for "${subject}". Check EnterpriseOne and try again.`,
+    ] as const,
+    preview: [
+      'Meeting invite preview',
+      'Requesting shell-native meeting invites requires the EnterpriseOne JAS host (sendMeetingInviteRequest).',
+    ] as const,
+  }
+}
+
+export function buildOpenFastPathNotices(command: string): {
+  readonly ok: readonly [string, string]
+  readonly fallback: readonly [string, string]
+} {
+  return {
+    ok: [`Opened ${command}`, `Sent Fast Path ${command} to EnterpriseOne.`],
+    fallback: [
+      `Fast Path preview (${command})`,
+      'Fast Path navigation requires the EnterpriseOne JAS host (doFastPath).',
+    ],
+  }
+}
 
 export function buildOpenE1UbeNotices(
   ubeId: string,

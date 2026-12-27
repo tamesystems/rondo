@@ -248,10 +248,13 @@ import { pasteTargetRow } from './table-row-model.ts'
 import { collectTableValidationErrors, readAllowedUrlParams } from './table-utils.ts'
 import {
   buildBlockedShellHostFeedback,
+  buildJasCollaborateNotices,
   buildMutationCurrentAuthority,
   buildOpenE1UbeNotices,
+  buildOpenFastPathNotices,
   collectConfirmationFacts,
   countRenderedRows,
+  hasHostAuthorityChanged,
   INITIAL_RECONCILE_CHECK,
   isFlowControlAction,
   isUiStateAction,
@@ -1062,6 +1065,12 @@ export class StackSession {
     roles?: readonly string[],
   ): boolean {
     const guardedHost = enforceEffectRealmHost(this.#env, enterpriseOne)
+    const authorityChanged = hasHostAuthorityChanged(
+      this.#e1,
+      guardedHost,
+      this.#activeRoles,
+      roles,
+    )
     this.#e1 = guardedHost
     this.#spec = spec
     this.#activeRoles = roles
@@ -1077,6 +1086,10 @@ export class StackSession {
       this.#activeUrlSearch === urlSearch &&
       this.#activeEnvelopeKey === nextEnvelopeKey
     ) {
+      if (authorityChanged) {
+        this.#advanceEpoch()
+        this.#pendingConfirm = undefined
+      }
       if (!spec.cards.some((card) => card.id === this.#currentCardId)) {
         this.#currentCardId = spec.initialCard
       }
@@ -4340,6 +4353,7 @@ export class StackSession {
     const pep = enforceSessionApprovalPep({
       spec: ticket.spec,
       bindingKey: action.binding,
+      decision: action.approvalDecision,
       resolvedInputs,
       ctx: this.context(item),
       envelope: ticket.envelope,
@@ -5188,21 +5202,12 @@ export class StackSession {
     }
     const openFastPath = this.#e1?.openFastPath
     if (
-      this.#blockShellHostIfRestricted(
-        `openFastPath (${action.command})`,
-        openFastPath !== undefined,
-      )
+      this.#blockShellHostIfRestricted(`openFastPath (${action.command})`, Boolean(openFastPath))
     ) {
       return false
     }
-    return this.#finishShellLaunch(
-      openFastPath?.(action.command) === true,
-      [`Opened ${action.command}`, `Sent Fast Path ${action.command} to EnterpriseOne.`],
-      [
-        `Fast Path preview (${action.command})`,
-        'Fast Path navigation requires the EnterpriseOne JAS host (doFastPath).',
-      ],
-    )
+    const n = buildOpenFastPathNotices(action.command)
+    return this.#finishShellLaunch(openFastPath?.(action.command) === true, n.ok, n.fallback)
   }
 
   /** Closes the active UBE PDF preview modal/sheet. */
@@ -5430,38 +5435,6 @@ export class StackSession {
     )
   }
 
-  #jasCollaborateNotices(email: boolean, subject: string) {
-    if (email) {
-      return {
-        blank: 'Cannot open EnterpriseOne email',
-        ok: ['Opened EnterpriseOne email', `Prepared Collaborate email "${subject}".`] as const,
-        refused: [
-          'Could not open EnterpriseOne email',
-          `EnterpriseOne did not open Collaborate email "${subject}". Check EnterpriseOne and try again.`,
-        ] as const,
-        preview: [
-          'Email action preview',
-          'Sending shell-native emails requires the EnterpriseOne JAS host (sendEmailRequest).',
-        ] as const,
-      }
-    }
-    return {
-      blank: 'Cannot request meeting invite',
-      ok: [
-        'Requested meeting invite (.ics)',
-        `Requested EnterpriseOne iCalendar invite for "${subject}".`,
-      ] as const,
-      refused: [
-        'Could not request meeting invite (.ics)',
-        `EnterpriseOne did not open the iCalendar invite for "${subject}". Check EnterpriseOne and try again.`,
-      ] as const,
-      preview: [
-        'Meeting invite preview',
-        'Requesting shell-native meeting invites requires the EnterpriseOne JAS host (sendMeetingInviteRequest).',
-      ] as const,
-    }
-  }
-
   #dispatchJasCollaborate(
     action: Extract<StackAction, { type: 'sendE1Email' | 'sendE1MeetingInvite' }>,
     base: {
@@ -5492,7 +5465,7 @@ export class StackSession {
     const ctx = this.context(item)
     const formTitle = evaluateText(action.formTitle, ctx).trim()
     const parameterizedURL = evaluateText(action.parameterizedURL, ctx).trim()
-    const copy = this.#jasCollaborateNotices(
+    const copy = buildJasCollaborateNotices(
       action.type === 'sendE1Email',
       formTitle || parameterizedURL,
     )

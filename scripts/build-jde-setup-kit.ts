@@ -531,11 +531,11 @@ const LIGHTHOUSE_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
   // WF 4: AP 3-Way Match Voucher Exceptions
   udoContract(
     'ORCH_GET_AP_EXCEPTIONS',
-    'Query F0411 AP voucher exceptions with variance amounts and SLA timestamps.',
+    'Query F0411 AP voucher exceptions with variance amounts, originator (TORG), and SLA timestamps.',
     'query',
     ['AP_ANALYST'],
     'DATA_REQUEST',
-    'DataRequest F0411 returning DOC, VINV, AN8, AG, VARIANCE_AMOUNT, PSTC, SUBMITTED_AT',
+    'DataRequest F0411 returning DOC, VINV, AN8, AG, VARIANCE_AMOUNT, PSTC, TORG, SUBMITTED_AT',
     [{ name: 'Company', type: 'String', required: false }],
   ),
   udoContract(
@@ -547,6 +547,7 @@ const LIGHTHOUSE_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
     'FormRequest P0411_W0411A Voucher Decision',
     [
       { name: 'VoucherNumber', type: 'String', required: true },
+      { name: 'RequesterUserId', type: 'String', required: true },
       { name: 'Decision', type: 'String', required: true },
       { name: 'Reason', type: 'String', required: false },
     ],

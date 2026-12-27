@@ -150,6 +150,9 @@ describe('RunSimulatorBar wrapSimulatedEnterpriseOne', () => {
       base,
       { network: 'dryRun', environment: 'JPD920', userId: 'PROD_OP' },
       new Set(['ORCH_MUTATE']),
+      undefined,
+      undefined,
+      new Set(['ORCH_READ']),
     )
     // Unmodeled invoke under identity override is blocked fail-closed by the ReadOnlyHost membrane;
     // explicit mode: 'read' succeeds while mutations stay dry-run.
@@ -395,9 +398,11 @@ describe('Flow Map extraction & Duplicate selection patches', () => {
       { ...defaultSimulatorConfig(base), network: 'dryRun' },
       new Set(['ORCH_WRITE']),
       (entry) => traces.push(entry),
+      undefined,
+      new Set(['ORCH_READ']),
     )
 
-    await wrapped.client.invoke('ORCH_READ', { branch: '30' })
+    await wrapped.client.invoke('ORCH_READ', { branch: '30' }, { mode: 'read' })
     await wrapped.client.invoke('ORCH_WRITE', { order: '101' })
 
     expect(traces).toHaveLength(2)

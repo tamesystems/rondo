@@ -1171,7 +1171,11 @@ function useAndroidHostLifecycle(options: {
           const renewed = await task()
           const prevEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
           hostControllerRef.current?.completeReauth(renewed.enterpriseOne)
-          const nextEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
+          const nextSnap = hostControllerRef.current?.getSnapshot()
+          const nextEpoch = nextSnap?.scopeEpoch ?? 0
+          if (nextSnap?.operatingContext !== undefined) {
+            setOperatingContext(nextSnap.operatingContext)
+          }
           options.onSessionRenewed(renewed.enterpriseOne, renewed.session, nextEpoch !== prevEpoch)
           setReauthReason(undefined)
           lastAuthErrorRef.current = undefined
@@ -1202,7 +1206,8 @@ function useAndroidHostLifecycle(options: {
   const switchBranchPlant = (branchPlant: string): boolean => {
     const ok = hostControllerRef.current?.switchBranchPlant(branchPlant) ?? true
     if (ok) {
-      setOperatingContext((prev) => ({ ...prev, branchPlant: branchPlant.trim() }))
+      const nextCtx = hostControllerRef.current?.getSnapshot().operatingContext
+      setOperatingContext(nextCtx ?? ((prev) => ({ ...prev, branchPlant: branchPlant.trim() })))
     }
     return ok
   }
@@ -1746,6 +1751,26 @@ function mapPhotoUploadStatus(
   return outcome === 'rejected' ? 'failure' : 'unknown'
 }
 
+function resolvePhotoOutboxSessionIdentity(
+  e1: EnterpriseOne | undefined,
+  env: StackRuntimeEnv,
+):
+  | { readonly userId: string; readonly environment: string; readonly targetIdentity: string }
+  | undefined {
+  if (e1 === undefined) {
+    return undefined
+  }
+  const targetIdentity = e1.targetIdentity?.trim() || env.targetIdentity?.trim() || ''
+  if (targetIdentity === '') {
+    return undefined
+  }
+  return {
+    userId: e1.user.userId,
+    environment: e1.user.environment ?? '',
+    targetIdentity,
+  }
+}
+
 function useOfflinePhotoOutboxDrain(options: {
   readonly providedOutbox: OfflinePhotoOutbox | undefined
   readonly runtimeEnv: StackRuntimeEnv
@@ -1761,21 +1786,17 @@ function useOfflinePhotoOutboxDrain(options: {
   useEffect(() => {
     const e1 = options.enterpriseOne
     const client = e1?.client
+    const env = options.runtimeEnv
+    const currentSessionIdentity = resolvePhotoOutboxSessionIdentity(e1, env)
     if (
       !options.isOnline ||
       options.demoMode ||
-      e1 === undefined ||
-      client?.callAISService === undefined
+      client?.callAISService === undefined ||
+      currentSessionIdentity === undefined
     ) {
       return
     }
     let active = true
-    const env = options.runtimeEnv
-    const currentSessionIdentity = {
-      userId: e1.user.userId,
-      environment: e1.user.environment ?? '',
-      targetIdentity: env.targetIdentity ?? '',
-    }
     void photoOutbox
       .drain({
         isOnline: options.isOnline,

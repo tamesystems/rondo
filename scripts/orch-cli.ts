@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -174,6 +182,34 @@ async function compareRecord(
   }
 }
 
+function writeFileAtomic(targetPath: string, content: string): void {
+  mkdirSync(dirname(targetPath), { recursive: true })
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now().toString(36)}`
+  try {
+    writeFileSync(tmpPath, content, 'utf8')
+    renameSync(tmpPath, targetPath)
+  } catch (caught: unknown) {
+    try {
+      if (existsSync(tmpPath)) {
+        unlinkSync(tmpPath)
+      }
+    } catch {
+      // Preserve primary write failure.
+    }
+    throw caught
+  }
+}
+
+function parseBaselineMetaJson(rawText: string, basePath: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(rawText)
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(
+      `Invalid 3-way baseline "${basePath}": expected a JSON object matching UDO metaData.`,
+    )
+  }
+  return parsed as Record<string, unknown>
+}
+
 async function runThreeWayDiffForRecords(
   client: StudioReadClient,
   dir: string,
@@ -197,7 +233,7 @@ async function runThreeWayDiffForRecords(
           `Missing 3-way baseline "${basePath}". Run "orch pull" first to seed .rondo-base before using --three-way or --absorb.`,
         )
       }
-      const baseMeta = JSON.parse(readFileSync(basePath, 'utf8')) as Record<string, unknown>
+      const baseMeta = parseBaselineMetaJson(readFileSync(basePath, 'utf8'), basePath)
       const plan = planThreeWayGitOpsMerge({
         base: baseMeta,
         desired: rec.udo.metaData,
@@ -205,19 +241,16 @@ async function runThreeWayDiffForRecords(
       })
       if (absorb) {
         const absorbed = absorbLiveStudioEdits(plan, remote.metaData)
-        // P1 #8: Serialize and write ALL desired Git files BEFORE advancing `.rondo-base` so an
-        // interrupted or failed absorb never advances the baseline ahead of desired files.
+        // P1 #8: Serialize and atomically write ALL desired Git files BEFORE advancing `.rondo-base`
+        // so an interrupted or failed absorb never leaves partial files or advances the baseline early.
         const files = serializeUdoToGitFiles(rec.componentId, {
           ...rec.udo,
           metaData: absorbed.nextDesired as Record<string, unknown>,
         })
         for (const f of files) {
-          const out = join(dir, f.path)
-          mkdirSync(dirname(out), { recursive: true })
-          writeFileSync(out, f.content, 'utf8')
+          writeFileAtomic(join(dir, f.path), f.content)
         }
-        mkdirSync(dirname(basePath), { recursive: true })
-        writeFileSync(basePath, `${JSON.stringify(absorbed.nextBase, null, 2)}\n`, 'utf8')
+        writeFileAtomic(basePath, `${JSON.stringify(absorbed.nextBase, null, 2)}\n`)
         lines.push(
           `ABSORBED ${rec.componentId}/${rec.udo.omwObjectName} (${absorbed.absorbedPaths.length} path(s))`,
         )

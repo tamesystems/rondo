@@ -1291,6 +1291,8 @@ function hydrateStudioMetadataInBackground(
         try {
           assertEditableDocPatches(st.doc)
         } catch (err: unknown) {
+          // Invalidate any in-flight Save document ticket captured before toolsVersion arrived.
+          st.docLoadId += 1
           st.notice = {
             tone: 'warning',
             headline: 'Draft edits require verified Tools evidence before save',

@@ -103,6 +103,7 @@ import { DiscoverPanel } from './DiscoverPanel.tsx'
 import { JdeSetupHealthModal } from './JdeSetupHealthModal.tsx'
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
 import { loadPublishedStackForRemix } from './remix-loader.ts'
+import { readBootTrustManifest } from './signing-pins.ts'
 import {
   clearDraftCatalog,
   duplicateStackSpec,
@@ -799,7 +800,10 @@ function resolveRunStageEffectMode(view: ActiveViewOptions): 'simulation' | 'pre
   if (view.isOfflineMock) {
     return 'simulation'
   }
-  if (hasSimulatorIdentityOverride(view.simulator, view.e1)) {
+  if (
+    view.simulator.network === 'dryRun' ||
+    hasSimulatorIdentityOverride(view.simulator, view.e1)
+  ) {
     return 'preview'
   }
   return 'live'
@@ -941,7 +945,7 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
         onClearTraces={options.onClearTraces}
         onFixBindingInDesign={options.onFixBindingInDesign}
         onJumpSelection={options.onInspectTarget}
-        onOverrideStateKey={options.onOverrideStateKey}
+        onOverrideStateKey={options.isOfflineMock ? options.onOverrideStateKey : undefined}
       />
       {renderRunStageHeader(
         activeStack,
@@ -2936,6 +2940,7 @@ function renderWorkbenchGovernanceModals(
         <PromotionWizardModal
           spec={activeStack}
           enterpriseOne={e1}
+          trustManifest={readBootTrustManifest()}
           onClose={() => {
             st.activeOverlay = WORKBENCH_OVERLAY_NONE
             onRender()

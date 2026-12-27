@@ -911,6 +911,28 @@ const ORCHESTRATION_IDENTITY_KEYS: ReadonlySet<string> = new Set([
   'category',
 ])
 
+const ORCHESTRATION_ARRAY_CONTAINERS: ReadonlySet<string> = new Set([
+  'orchestrationSteps',
+  'inputTypes',
+  'variableTypes',
+])
+
+function isAllowedOrchestrationPatchPath(path: WirePatch['path'], toolsVersion: string): boolean {
+  const first = path[0]
+  const rootPath = first !== undefined ? formatWirePath([first]) : formatWirePath(path)
+  if (ORCHESTRATION_IDENTITY_KEYS.has(rootPath)) {
+    return path.length <= 1
+  }
+  if (!isWirePathEditable('orchestration', rootPath, toolsVersion)) {
+    return false
+  }
+  if (path.length <= 1) {
+    return true
+  }
+  // Only verified array containers allow indexed descendant edits; scalar roots reject nested paths.
+  return ORCHESTRATION_ARRAY_CONTAINERS.has(rootPath) && typeof path[1] === 'number'
+}
+
 function assertEditableOrchestrationPatches(
   doc: OrchestrationWorkbenchDoc,
   delta: readonly WirePatch[],
@@ -919,13 +941,10 @@ function assertEditableOrchestrationPatches(
     return
   }
   for (const patch of delta) {
-    const first = patch.path[0]
-    const rootPath = first !== undefined ? formatWirePath([first]) : formatWirePath(patch.path)
-    if (ORCHESTRATION_IDENTITY_KEYS.has(rootPath)) {
-      continue
-    }
-    if (!isWirePathEditable('orchestration', rootPath, doc.toolsVersion)) {
-      throw new Error(`Refused non-editable orchestration wire patch at "${rootPath}".`)
+    if (!isAllowedOrchestrationPatchPath(patch.path, doc.toolsVersion)) {
+      throw new Error(
+        `Refused non-editable orchestration wire patch at "${formatWirePath(patch.path)}".`,
+      )
     }
   }
 }

@@ -57,14 +57,78 @@ function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+const READ_ONLY_FORMSERVICE_KEYS = new Set([
+  'formName',
+  'version',
+  'formServiceAction',
+  'formInputs',
+  'returnControlIDs',
+  'maxPageSize',
+  'findOnEntry',
+  'outputType',
+  'formServiceDemo',
+  'deviceName',
+  'aliasNaming',
+  'bypassFormServiceEREvent',
+  'stopOnWarning',
+  'formActions',
+])
+
+const READ_ONLY_FORM_ACTION_COMMANDS = new Set([
+  'SetControlValue',
+  'SetQBEValue',
+  'SetCheckboxValue',
+  'SetComboValue',
+  'SetRadioButton',
+])
+
+const READ_ONLY_FORM_ACTION_KEYS = new Set(['command', 'controlID', 'value'])
+
+function isReadOnlyFormActionItem(item: unknown): boolean {
+  if (!isPlainObjectRecord(item)) {
+    return false
+  }
+  const cmd = item['command']
+  if (typeof cmd !== 'string' || !READ_ONLY_FORM_ACTION_COMMANDS.has(cmd)) {
+    return false
+  }
+  for (const [key, val] of Object.entries(item)) {
+    if (!READ_ONLY_FORM_ACTION_KEYS.has(key)) {
+      return false
+    }
+    if (val !== null && val !== undefined && typeof val === 'object') {
+      return false
+    }
+  }
+  return true
+}
+
+function isReadOnlyFormServicePayload(payload: unknown): boolean {
+  if (!isPlainObjectRecord(payload) || payload['formServiceAction'] !== 'R') {
+    return false
+  }
+  for (const [key, val] of Object.entries(payload)) {
+    if (!READ_ONLY_FORMSERVICE_KEYS.has(key)) {
+      return false
+    }
+    if (key === 'formActions' && val !== null && val !== undefined) {
+      if (!Array.isArray(val) || !val.every(isReadOnlyFormActionItem)) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
 /**
  * Default-deny read-only classifier for AIS servlet calls (`callAISService`).
- * Returns `true` ONLY for allowlisted read-only services, Form Service `formServiceAction: 'R'`,
+ * Returns `true` ONLY for allowlisted read-only services, Form Service `formServiceAction: 'R'`
+ * with allowlisted read-only fields/actions (mirroring Ignition Gateway `E1StacksRouteCore`),
  * and Data Service `dataServiceType: 'BROWSE'`. Unknown services and `/widget.ais` return `false`.
  */
 export function isReadOnlyAisServiceCall(service: string, payload?: unknown): boolean {
   if (service === FORM_SERVICE) {
-    return isPlainObjectRecord(payload) && payload['formServiceAction'] === 'R'
+    return isReadOnlyFormServicePayload(payload)
   }
   if (service === DATA_SERVICE) {
     return isPlainObjectRecord(payload) && payload['dataServiceType'] === 'BROWSE'

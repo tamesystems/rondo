@@ -209,12 +209,26 @@ function matchesPhotoSession(
   if (entrySession === undefined) {
     return false
   }
-  return (
-    entrySession.userId.trim().toUpperCase() === currentSession.userId.trim().toUpperCase() &&
-    entrySession.environment.trim().toUpperCase() ===
-      currentSession.environment.trim().toUpperCase() &&
-    entrySession.targetIdentity.trim() === currentSession.targetIdentity.trim()
-  )
+  const entryUser = entrySession.userId.trim().toUpperCase()
+  const currentUser = currentSession.userId.trim().toUpperCase()
+  const entryEnv = entrySession.environment.trim().toUpperCase()
+  const currentEnv = currentSession.environment.trim().toUpperCase()
+  const entryTarget = entrySession.targetIdentity.trim().replace(/^ais:/i, '').replace(/\/+$/, '')
+  const currentTarget = currentSession.targetIdentity
+    .trim()
+    .replace(/^ais:/i, '')
+    .replace(/\/+$/, '')
+  if (
+    entryUser === '' ||
+    currentUser === '' ||
+    entryEnv === '' ||
+    currentEnv === '' ||
+    entryTarget === '' ||
+    currentTarget === ''
+  ) {
+    return false
+  }
+  return entryUser === currentUser && entryEnv === currentEnv && entryTarget === currentTarget
 }
 
 function hasOtherPendingFileRef(
@@ -320,6 +334,16 @@ export function createOfflinePhotoOutbox(options: {
   const fs = options.fs ?? createExpoPhotoFileSystemAdapter()
   const now = options.now ?? (() => Date.now())
   let seq = 0
+  let opTail: Promise<unknown> = Promise.resolve()
+
+  const runSerialized = <T>(work: () => Promise<T>): Promise<T> => {
+    const nextOp = opTail.then(work, work)
+    opTail = nextOp.then(
+      () => undefined,
+      () => undefined,
+    )
+    return nextOp
+  }
 
   const loadEntries = async (): Promise<OfflinePhotoEntry[]> => {
     const store = options.storage()
@@ -338,29 +362,33 @@ export function createOfflinePhotoOutbox(options: {
   }
 
   return {
-    async enqueue(input: EnqueueOfflinePhotoInput): Promise<OfflinePhotoEntry> {
-      const sha256 = await computeSha256Hex(input.bytes)
-      const fileUri = await fs.writeBytes(sha256, input.bytes)
-      const ts = now()
-      seq += 1
-      const entry: OfflinePhotoEntry = {
-        id: `photo-${ts}-${seq}`,
-        sha256,
-        fileUri,
-        fileName: input.fileName,
-        mimeType: input.mimeType,
-        byteLength: input.bytes.byteLength,
-        moStructure: input.moStructure,
-        moKey: [...input.moKey],
-        ...(input.sessionIdentity !== undefined ? { sessionIdentity: input.sessionIdentity } : {}),
-        status: 'queued',
-        createdAtMs: ts,
-        updatedAtMs: ts,
-      }
-      const entries = await loadEntries()
-      entries.push(entry)
-      await saveEntries(entries)
-      return entry
+    enqueue(input: EnqueueOfflinePhotoInput): Promise<OfflinePhotoEntry> {
+      return runSerialized(async () => {
+        const sha256 = await computeSha256Hex(input.bytes)
+        const fileUri = await fs.writeBytes(sha256, input.bytes)
+        const ts = now()
+        seq += 1
+        const entry: OfflinePhotoEntry = {
+          id: `photo-${ts}-${seq}`,
+          sha256,
+          fileUri,
+          fileName: input.fileName,
+          mimeType: input.mimeType,
+          byteLength: input.bytes.byteLength,
+          moStructure: input.moStructure,
+          moKey: [...input.moKey],
+          ...(input.sessionIdentity !== undefined
+            ? { sessionIdentity: input.sessionIdentity }
+            : {}),
+          status: 'queued',
+          createdAtMs: ts,
+          updatedAtMs: ts,
+        }
+        const entries = await loadEntries()
+        entries.push(entry)
+        await saveEntries(entries)
+        return entry
+      })
     },
 
     async list(): Promise<readonly OfflinePhotoEntry[]> {
@@ -376,60 +404,64 @@ export function createOfflinePhotoOutbox(options: {
       return digest === entry.sha256 ? bytes : undefined
     },
 
-    async drain({
+    drain({
       isOnline,
       currentSessionIdentity,
       isSessionLive,
       upload,
     }): Promise<DrainOfflinePhotoResult> {
-      const entries = await loadEntries()
-      if (!isOnline) {
-        const remaining = entries.filter((e) => e.status !== 'uploaded').length
-        return { uploaded: 0, failed: 0, remaining }
-      }
-      const uploadedIds = new Set<string>()
-      let uploaded = 0
-      let failed = 0
-      let skippedWrongSession = 0
-      const next: OfflinePhotoEntry[] = []
-      for (const entry of entries) {
-        const res = await drainSinglePhotoEntry({
-          entry,
-          entries,
-          uploadedIds,
-          fs,
-          now,
-          currentSessionIdentity,
-          isSessionLive,
-          upload,
-        })
-        next.push(res.nextEntry)
-        if (res.status === 'uploaded') {
-          uploaded += 1
-        } else if (res.status === 'failed') {
-          failed += 1
-        } else if (res.status === 'skipped') {
-          skippedWrongSession += 1
+      return runSerialized(async () => {
+        const entries = await loadEntries()
+        if (!isOnline) {
+          const remaining = entries.filter((e) => e.status !== 'uploaded').length
+          return { uploaded: 0, failed: 0, remaining }
         }
-      }
-      await saveEntries(next)
-      const remaining = next.filter((e) => e.status !== 'uploaded').length
-      return {
-        uploaded,
-        failed,
-        remaining,
-        ...(skippedWrongSession > 0 ? { skippedWrongSession } : {}),
-      }
+        const uploadedIds = new Set<string>()
+        let uploaded = 0
+        let failed = 0
+        let skippedWrongSession = 0
+        const next: OfflinePhotoEntry[] = []
+        for (const entry of entries) {
+          const res = await drainSinglePhotoEntry({
+            entry,
+            entries,
+            uploadedIds,
+            fs,
+            now,
+            currentSessionIdentity,
+            isSessionLive,
+            upload,
+          })
+          next.push(res.nextEntry)
+          if (res.status === 'uploaded') {
+            uploaded += 1
+          } else if (res.status === 'failed') {
+            failed += 1
+          } else if (res.status === 'skipped') {
+            skippedWrongSession += 1
+          }
+        }
+        await saveEntries(next)
+        const remaining = next.filter((e) => e.status !== 'uploaded').length
+        return {
+          uploaded,
+          failed,
+          remaining,
+          ...(skippedWrongSession > 0 ? { skippedWrongSession } : {}),
+        }
+      })
     },
 
-    async purgeUploaded(): Promise<number> {
-      const entries = await loadEntries()
-      const kept = entries.filter((e) => e.status !== 'uploaded')
-      const removed = entries.length - kept.length
-      if (removed > 0) {
-        await saveEntries(kept)
-      }
-      return removed
+    purgeUploaded(): Promise<number> {
+      return runSerialized(async () => {
+        const entries = await loadEntries()
+        const kept = entries.filter((e) => e.status !== 'uploaded')
+        const removed = entries.length - kept.length
+        if (removed > 0) {
+          await saveEntries(kept)
+        }
+        return removed
+      })
     },
   }
 }

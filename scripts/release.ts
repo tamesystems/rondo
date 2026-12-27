@@ -450,7 +450,23 @@ function withReceiptArg(step: Step, receiptPath: string): Step {
   return { ...step, args: [...step.args, `--receipt=${receiptPath}`] }
 }
 
-function publish(tools: Tools, version: string, commit: string): string {
+function stampOptionalIgnitionRelease(tools: Tools, version: string): void {
+  if (tools.env.E1_RELEASE_WITH_IGNITION !== '1') {
+    return
+  }
+  const modl = stampIgnitionModl(tools.root, version, tools.env)
+  if (!modl.ok) {
+    throw new Error(`Ignition .modl release stamping failed: ${modl.message}`)
+  }
+  tools.write(`${modl.message}\n`)
+}
+
+function publish(
+  tools: Tools,
+  version: string,
+  commit: string,
+  onBuildAndSmokePassed?: () => void,
+): string {
   const zip = join(tools.root, 'release', packageName(version))
   const [build, smoke, pack] = steps(tools.root).build
   if (build === undefined || smoke === undefined || pack === undefined) {
@@ -472,19 +488,14 @@ function publish(tools: Tools, version: string, commit: string): string {
       throw new Error('The browser smoke check failed.')
     }
     unchanged(tools, commit, 'while it built')
+    onBuildAndSmokePassed?.()
     if (!tools.run(withReceiptArg(pack, receiptPath)) || !existsSync(zip)) {
       throw new Error('The package failed.')
     }
   } finally {
     rmSync(receiptPath, { force: true })
   }
-  if (tools.env.E1_RELEASE_WITH_IGNITION === '1') {
-    const modl = stampIgnitionModl(tools.root, version, tools.env)
-    if (!modl.ok) {
-      throw new Error(`Ignition .modl release stamping failed: ${modl.message}`)
-    }
-    tools.write(`${modl.message}\n`)
-  }
+  stampOptionalIgnitionRelease(tools, version)
   return zip
 }
 
@@ -731,11 +742,22 @@ function writeAndAdmitQualificationStatement(options: {
     )
   }
   const checkSteps = steps(options.tools.root).checks
+  const artifactPaths = [options.zip]
+  for (const signed of [true, false]) {
+    const modlPath = join(
+      options.tools.root,
+      'release',
+      ignitionModlFilename(options.version, signed),
+    )
+    if (existsSync(modlPath)) {
+      artifactPaths.push(modlPath)
+    }
+  }
   const statement = buildQualificationStatement({
     root: options.tools.root,
     version: options.version,
     commit: options.commit,
-    artifactPaths: [options.zip],
+    artifactPaths,
     gateReceipts: options.gateReceipts,
   })
   const signing = readReleaseSigningEnv(options.tools.env)
@@ -962,14 +984,19 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
   tools.must(['tag', '-a', tag, '--cleanup=verbatim', '-m', notes, repository.commit])
   // Until the zip is saved, a failure takes the tag back; after, the release stands.
   let zip: string
+  let buildAndSmokePassed = false
   try {
-    zip = publish(tools, version, repository.commit)
+    zip = publish(tools, version, repository.commit, () => {
+      buildAndSmokePassed = true
+    })
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error)
     if (existsSync(join(tools.root, 'release', packageName(version)))) {
-      const savedZip = join(tools.root, 'release', packageName(version))
-      saveGateReceipts(tools.root, repository.commit, gateReceipts)
-      saveQualifiedArtifactReceipt(tools.root, repository.commit, version, savedZip)
+      if (buildAndSmokePassed) {
+        const savedZip = join(tools.root, 'release', packageName(version))
+        saveGateReceipts(tools.root, repository.commit, gateReceipts)
+        saveQualifiedArtifactReceipt(tools.root, repository.commit, version, savedZip)
+      }
       throw new Error(
         `${reason} The zip for ${version} was saved, so the release stands with its tag. Run: pnpm release finish`,
         { cause: error },

@@ -448,11 +448,27 @@ public final class E1StacksRouteCore {
     return HttpRes.json(200, out);
   }
 
+  private static boolean isSupervisorRole(String role) {
+    if (role == null || role.isBlank()) {
+      return false;
+    }
+    String upper = role.trim().toUpperCase(java.util.Locale.ROOT);
+    return upper.contains("SUPERVISOR")
+        || upper.contains("ADMIN")
+        || upper.contains("CONTROLS_ENG");
+  }
+
   /** Revokes the active station fence across all sessions and records an immutable audit row. */
   public HttpRes handleForceUnlockStation(HttpReq req, String stationKey) {
     HttpRes guard = enforceSessionAndCsrf(req, true);
     if (guard != null) {
       return guard;
+    }
+    if (!isSupervisorRole(req.caller().role())) {
+      return HttpRes.error(
+          403,
+          "FORBIDDEN",
+          "Force-unlocking an active HMI station requires a supervisor or admin role.");
     }
     String cleanStation = pickFirstNonBlank(stationKey, req.stationHeader());
     if (cleanStation.isEmpty()) {
@@ -460,9 +476,9 @@ public final class E1StacksRouteCore {
     }
     JsonObject body = parseObject(req.bodyJson());
     String actorId =
-        pickFirstNonBlank(
-            readString(body, "actorId"),
-            req.caller().userId() != null ? req.caller().userId() : req.caller().sessionId());
+        req.caller().userId() != null && !req.caller().userId().isBlank()
+            ? req.caller().userId().trim()
+            : req.caller().sessionId();
     String reason = readString(body, "reason");
     CheckpointStore.StationForceUnlockAudit audit =
         checkpointStore.forceUnlockStation(cleanStation, actorId, reason);
@@ -534,25 +550,31 @@ public final class E1StacksRouteCore {
         continue;
       }
       Object raw = qualities != null ? qualities.get(tag.key()) : null;
-      if (raw instanceof TagAllowlistPolicy.TagReading reading
-          && reading.value() instanceof Number num) {
-        long current = num.longValue();
-        String counterKey = (stationKey != null ? stationKey.trim() : "") + "::" + tag.key();
-        Long previous = lastHeartbeatCounters.get(counterKey);
-        if (previous != null && current <= previous) {
-          return HttpRes.error(
-              409,
-              "STATIC_HEARTBEAT",
-              "PLC heartbeat tag '"
-                  + tag.key()
-                  + "' counter did not increment ("
-                  + previous
-                  + " -> "
-                  + current
-                  + "); static or frozen PLC blocks JDE mutation.");
-        }
-        lastHeartbeatCounters.put(counterKey, current);
+      if (!(raw instanceof TagAllowlistPolicy.TagReading reading)
+          || !(reading.value() instanceof Number num)) {
+        return HttpRes.error(
+            409,
+            "STATIC_HEARTBEAT",
+            "PLC heartbeat tag '"
+                + tag.key()
+                + "' must report an incrementing numeric counter; non-numeric or missing heartbeat blocks JDE mutation.");
       }
+      long current = num.longValue();
+      String counterKey = (stationKey != null ? stationKey.trim() : "") + "::" + tag.key();
+      Long previous = lastHeartbeatCounters.get(counterKey);
+      if (current <= 0L || (previous != null && current <= previous)) {
+        return HttpRes.error(
+            409,
+            "STATIC_HEARTBEAT",
+            "PLC heartbeat tag '"
+                + tag.key()
+                + "' counter did not increment ("
+                + (previous != null ? previous : 0L)
+                + " -> "
+                + current
+                + "); static or frozen PLC blocks JDE mutation.");
+      }
+      lastHeartbeatCounters.put(counterKey, current);
     }
     return null;
   }

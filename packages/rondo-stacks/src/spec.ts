@@ -333,6 +333,8 @@ export type StackAction =
       readonly autoLoad?: boolean | undefined
       /** State path holding detail rows for `inputFormat: 'repeating'` bindings. */
       readonly repeatingRowsPath?: string | undefined
+      /** Explicit approval decision intent (`'approve' | 'reject'`) for shared approval/reject bindings. */
+      readonly approvalDecision?: 'approve' | 'reject' | undefined
       /** Per-row input bindings evaluated with `$item` for `inputFormat: 'repeating'` bindings. */
       readonly repeatingInputs?: Readonly<Record<string, BindingExpr>> | undefined
       /** Optional maximum repeating detail rows allowed before dispatch. */
@@ -1237,6 +1239,18 @@ export interface ApprovalPolicySpec {
   readonly label: string
   readonly amountExpr: BindingExpr
   readonly tiers: readonly ApprovalTierSpec[]
+  /** Optional expression resolving the originating requester user ID for SOX separation of duties. */
+  readonly requesterExpr?: BindingExpr | undefined
+  /** When true, fail closed if requester identity is absent (cannot verify approver !== requester). */
+  readonly requireRequesterForSod?: boolean | undefined
+  /** Optional read-only query refreshed right before evaluating and dispatching an approval decision. */
+  readonly refreshBeforeDecision?:
+    | {
+        readonly binding: string
+        readonly inputs?: Readonly<Record<string, BindingExpr>> | undefined
+        readonly targetStateKey: string
+      }
+    | undefined
   /** Require a non-empty justification before rejecting (defaults to `true`). */
   readonly requireReasonOnReject?: boolean | undefined
   readonly approveBinding: string

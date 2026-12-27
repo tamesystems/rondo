@@ -325,8 +325,8 @@ const browserJournalCache = new Map<string, JournalStore>()
 function resolveDefaultBrowserNamespace(): string {
   try {
     const loc = globalThis.location
-    if (loc !== undefined && typeof loc.origin === 'string' && typeof loc.pathname === 'string') {
-      const raw = `${loc.origin}${loc.pathname}`.trim()
+    if (loc !== undefined && typeof loc.origin === 'string') {
+      const raw = loc.origin.trim()
       if (raw !== '' && raw !== 'null') {
         return raw.slice(0, 240)
       }
@@ -534,11 +534,26 @@ function extractScopeKeyDestination(
   return undefined
 }
 
+function normalizeComparableTargetIdentity(raw: string | undefined): string | undefined {
+  if (raw === undefined) {
+    return undefined
+  }
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return undefined
+  }
+  const withoutPrefix = trimmed.replace(/^ais:/i, '').replace(/\/+$/, '')
+  return withoutPrefix.toLowerCase()
+}
+
 function matchesDestinationField(
   expected: string | undefined,
   actual: string | undefined,
+  normalizeTarget = false,
 ): boolean {
-  return expected === undefined || actual === undefined || actual === expected
+  const left = normalizeTarget ? normalizeComparableTargetIdentity(expected) : expected
+  const right = normalizeTarget ? normalizeComparableTargetIdentity(actual) : actual
+  return left === undefined || right === undefined || right === left
 }
 
 /**
@@ -561,7 +576,7 @@ function matchesBlockingDestination(
   const recordTarget = envDest?.targetIdentity ?? keyDest?.targetIdentity
   return (
     matchesDestinationField(destination.environment, recordEnv) &&
-    matchesDestinationField(destination.targetIdentity, recordTarget)
+    matchesDestinationField(destination.targetIdentity, recordTarget, true)
   )
 }
 

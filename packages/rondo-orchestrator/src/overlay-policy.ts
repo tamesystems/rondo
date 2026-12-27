@@ -61,6 +61,14 @@ function optionalNonEmptyString(
   return val
 }
 
+const BLANKET_SELECTOR_PROBES: readonly string[] = [
+  '',
+  '___UNRELATED_PROBE_ALPHA___',
+  'metadata.completelyUnrelatedFieldXYZ',
+  'connection.host.9999',
+  'orchestrationSteps[0].id',
+]
+
 function isBlanketWildcardPattern(pattern: string | undefined): boolean {
   if (pattern === undefined) {
     return true
@@ -69,8 +77,20 @@ function isBlanketWildcardPattern(pattern: string | undefined): boolean {
   if (trimmed === '') {
     return true
   }
-  // Reject match-all wildcard/regex patterns that would silently suppress every diff.
-  return /^(?:\*+|\^?\.\*\$?|\^?\.\+\$?|\*\*\/\*)$/.test(trimmed)
+  if (/^(?:\*+|\*\*\/\*)$/.test(trimmed)) {
+    return true
+  }
+  let re: RegExp
+  try {
+    re = new RegExp(trimmed, 'i')
+  } catch {
+    throw new Error(`Invalid OverlayPolicy regex selector "${trimmed}".`)
+  }
+  // Reject any regex matching the empty string or matching every unrelated probe (e.g. .*, .+, .?, ^, $, [\s\S]*, [^0]*).
+  if (re.test('')) {
+    return true
+  }
+  return BLANKET_SELECTOR_PROBES.slice(1).every((probe) => re.test(probe))
 }
 
 function parseOverlayRule(item: unknown, index: number): OverlayPolicyRule {

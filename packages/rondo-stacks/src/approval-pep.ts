@@ -135,17 +135,25 @@ function firstNonEmptyString(values: readonly unknown[]): string | undefined {
 
 function resolveRequesterUserId(
   explicit: string | undefined,
+  policy: ApprovalPolicySpec,
   ctx: EvalContext,
   resolvedInputs: Readonly<Record<string, unknown>>,
 ): string | undefined {
+  const fromExpr =
+    policy.requesterExpr !== undefined ? evaluateExpr(policy.requesterExpr, ctx) : undefined
   return firstNonEmptyString([
     explicit,
+    fromExpr,
     resolvedInputs['requesterUserId'],
     resolvedInputs['RequesterUserId'],
+    resolvedInputs['F0411_TORG'],
+    resolvedInputs['TORG'],
     ctx.state['requesterUserId'],
     ctx.state['RequesterUserId'],
     ctx.item?.['requesterUserId'],
     ctx.item?.['RequesterUserId'],
+    ctx.item?.['F0411_TORG'],
+    ctx.item?.['TORG'],
     ctx.item?.['SUBMITTED_BY'],
   ])
 }
@@ -243,6 +251,20 @@ function checkRejectionReasonRequired(
  * (`approver !== requester`), and required rejection reason, then mints an opaque, single-use,
  * payload-hash-bound `ApprovalGrant`.
  */
+function checkSodViolation(
+  policy: ApprovalPolicySpec,
+  approverUserId: string,
+  requesterUserId: string | undefined,
+): string | undefined {
+  if (policy.requireRequesterForSod === true && requesterUserId === undefined) {
+    return 'Separation of duties requires a non-empty requester identity; cannot verify approver differs from requester.'
+  }
+  if (isSelfApproval(approverUserId, requesterUserId)) {
+    return 'Self-approval is blocked by separation of duties; a different authorized operator must approve.'
+  }
+  return undefined
+}
+
 export function evaluateAndMintApprovalGrant(options: {
   readonly policyId: string
   readonly policy: ApprovalPolicySpec
@@ -259,12 +281,9 @@ export function evaluateAndMintApprovalGrant(options: {
   const { policyId, policy, bindingKey, decision, payload, ctx, envelope } = options
   const approverUserId = envelope.userId.trim()
   const requesterUserId = options.requesterUserId?.trim() || undefined
-  if (isSelfApproval(approverUserId, requesterUserId)) {
-    return {
-      ok: false,
-      reason:
-        'Self-approval is blocked by separation of duties; a different authorized operator must approve.',
-    }
+  const sodErr = checkSodViolation(policy, approverUserId, requesterUserId)
+  if (sodErr !== undefined) {
+    return { ok: false, reason: sodErr }
   }
   const amountValue =
     options.amountOverride === undefined
@@ -402,6 +421,7 @@ export function enforceSessionApprovalPep(options: {
   }
   const requesterUserId = resolveRequesterUserId(
     options.requesterUserId,
+    governed.policy,
     options.ctx,
     options.resolvedInputs,
   )

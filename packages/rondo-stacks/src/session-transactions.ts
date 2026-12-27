@@ -65,6 +65,7 @@ import type { EffectScope } from './scope-key.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
 import type { PreparedActionEnvelope } from './session-dispatch-gate.ts'
 import { resolveInputs, summarizeInputs } from './session-helpers.ts'
+import { buildDispatchedEffectCommitmentPair } from './session-types.ts'
 import type {
   BindingExpr,
   MutationBinding,
@@ -414,8 +415,23 @@ function buildTransactionHooks(
           return makeApprovalDeniedResult(pep.reason)
         }
       }
+      const { commitment, currentAuthority } = buildDispatchedEffectCommitmentPair({
+        spec,
+        e1,
+        fallbackTargetIdentity: host.env.targetIdentity,
+        roles: host.context().roles,
+        branchPlant: ticket.branchPlant,
+        destination: binding.name,
+        title: binding.label,
+        intent: (attempt.payload as { readonly intent?: unknown } | undefined)?.intent,
+        now: host.env.now(),
+      })
       return host.withCloseGuard(true, () =>
-        invokeMutation(e1, binding, attempt, { effectMode: host.env.effectMode }),
+        invokeMutation(e1, binding, attempt, {
+          effectMode: host.env.effectMode,
+          commitment,
+          currentAuthority,
+        }),
       )
     },
     onApplyTargetState: (stateKey: string, value: unknown) => {

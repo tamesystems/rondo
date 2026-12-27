@@ -170,8 +170,8 @@
     {
       "id": "rondo-stacks:approval-decision",
       "file": "packages/rondo-stacks/src/approval-decision.ts",
-      "total": 68,
-      "killed": 68,
+      "total": 73,
+      "killed": 73,
       "crashed": 0,
       "compileError": 0,
       "survived": 0,

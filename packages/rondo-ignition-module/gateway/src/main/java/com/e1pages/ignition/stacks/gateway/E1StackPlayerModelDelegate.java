@@ -32,6 +32,8 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
   private final AisSessionVault sessionVault;
   private final TagAllowlistPolicy gatewayTagPolicy;
   private final CheckpointStore checkpointStore;
+  private final java.util.concurrent.ConcurrentHashMap<String, Long> lastHeartbeatCounters =
+      new java.util.concurrent.ConcurrentHashMap<>();
   private volatile String boundSessionId = "";
   private volatile String boundUserId = "";
   private volatile String boundEnvironment = "";
@@ -191,6 +193,29 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
     String attemptId = readPayloadString(payload, "attemptId");
     String ackSeqId = readPayloadString(payload, "ackSeqId");
     String stationKey = readStationKey();
+    long suppliedFenceGen =
+        payload != null && payload.has("stationFenceGeneration") && !payload.get("stationFenceGeneration").isJsonNull()
+            ? payload.get("stationFenceGeneration").getAsLong()
+            : 0L;
+
+    if (checkpointStore != null && !stationKey.isEmpty()) {
+      Optional<CheckpointStore.StationFenceRecord> activeFence =
+          checkpointStore.getStationFence(stationKey);
+      if (activeFence.isPresent()) {
+        CheckpointStore.StationFenceRecord fence = activeFence.get();
+        if (fence.activeSessionId().isEmpty()
+            || !fence.activeSessionId().equals(boundSessionId)
+            || (suppliedFenceGen > 0L && suppliedFenceGen != fence.generation())) {
+          rejectWrite(
+              tagKey,
+              requestId,
+              "STALE_FENCE_TOKEN: Station '"
+                  + stationKey
+                  + "' fence lease belongs to another session or was force-unlocked.");
+          return;
+        }
+      }
+    }
 
     if (checkpointStore != null
         && !stationKey.isEmpty()
@@ -204,6 +229,12 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
     }
 
     TagAllowlistPolicy policy = buildEffectiveTagPolicy();
+    String snapshotError = verifyServerTagSnapshotAndPublish(stationKey, policy);
+    if (snapshotError != null) {
+      log.warnf("Blocked Perspective writeTag for '%s': %s", tagKey, snapshotError);
+      rejectWrite(tagKey, requestId, snapshotError);
+      return;
+    }
     Map<String, String> designerOutputs = readDesignerTagOutputs();
     TagAllowlistPolicy.Decision decision =
         policy.authorizeWrite(tagKey, designerOutputs, claimedTagPath);
@@ -266,6 +297,82 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
       }
       log.errorf("Failed parsing or writing Ignition tag path '%s'", decision.resolvedTagPath(), ex);
       rejectWrite(tagKey, requestId, ex.getMessage());
+    }
+  }
+
+  private String verifyServerTagSnapshotAndPublish(String stationKey, TagAllowlistPolicy policy) {
+    if (policy == null || gatewayContext == null || gatewayContext.getTagManager() == null) {
+      return null;
+    }
+    Map<String, String> requiredPaths = policy.requiredReadPaths();
+    if (requiredPaths.isEmpty()) {
+      return null;
+    }
+    List<String> keys = new java.util.ArrayList<>(requiredPaths.keySet());
+    List<TagPath> paths = new java.util.ArrayList<>(keys.size());
+    try {
+      for (String key : keys) {
+        paths.add(TagPathParser.parse(requiredPaths.get(key)));
+      }
+      List<QualifiedValue> values =
+          gatewayContext
+              .getTagManager()
+              .readAsync(paths)
+              .get(3, java.util.concurrent.TimeUnit.SECONDS);
+      Map<String, Object> readings = new LinkedHashMap<>();
+      JsonObject serverTagsJson = new JsonObject();
+      Long latestHeartbeat = null;
+      long latestHbTs = 0L;
+      for (int i = 0; i < keys.size(); i++) {
+        String key = keys.get(i);
+        QualifiedValue qv = i < values.size() ? values.get(i) : null;
+        long ts = qv != null && qv.getTimestamp() != null ? qv.getTimestamp().getTime() : 0L;
+        Object val = qv != null ? qv.getValue() : null;
+        int qCode = qv != null && qv.getQuality() != null ? qv.getQuality().getCode() : 0;
+        readings.put(key, new TagAllowlistPolicy.TagReading(qCode, ts, val));
+        JsonObject tagEntry = new JsonObject();
+        TagAllowlistPolicy.NormalizedQuality norm = TagAllowlistPolicy.normalizeQuality(qCode);
+        tagEntry.addProperty("quality", norm.name().toLowerCase(java.util.Locale.ROOT));
+        if (val instanceof Number n) {
+          tagEntry.addProperty("value", n);
+        } else if (val instanceof Boolean b) {
+          tagEntry.addProperty("value", b);
+        } else if (val != null) {
+          tagEntry.addProperty("value", val.toString());
+        }
+        serverTagsJson.add(key, tagEntry);
+        TagAllowlistPolicy.DeclaredTag decl = policy.declaredTags().get(key);
+        if (decl != null && decl.heartbeat()) {
+          if (!(val instanceof Number num)) {
+            return "STATIC_HEARTBEAT: PLC heartbeat tag '" + key + "' must be an incrementing number.";
+          }
+          long current = num.longValue();
+          String counterKey = (stationKey != null ? stationKey.trim() : "") + "::" + key;
+          Long prev = lastHeartbeatCounters.get(counterKey);
+          if (current <= 0L || (prev != null && current <= prev)) {
+            return "STATIC_HEARTBEAT: PLC heartbeat tag '" + key + "' did not increment.";
+          }
+          lastHeartbeatCounters.put(counterKey, current);
+          latestHeartbeat = current;
+          latestHbTs = ts;
+        }
+      }
+      if (latestHeartbeat != null) {
+        JsonObject snap = new JsonObject();
+        JsonObject hbObj = new JsonObject();
+        hbObj.addProperty("counter", latestHeartbeat);
+        hbObj.addProperty("observedAtMs", latestHbTs);
+        snap.add("currentHeartbeat", hbObj);
+        snap.add("serverTags", serverTagsJson);
+        fireEvent("onServerTagSnapshot", snap);
+      }
+      TagAllowlistPolicy.Decision quality = policy.verifyMutationInputQualities(readings);
+      return quality.allowed() ? null : quality.reason();
+    } catch (Exception ex) {
+      if (ex instanceof InterruptedException) {
+        Thread.currentThread().interrupt();
+      }
+      return "Gateway could not verify server PLC tag quality before tag write: " + ex.getMessage();
     }
   }
 

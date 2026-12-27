@@ -682,18 +682,34 @@ function resolveDecisionSlaLabel(
   return 'SLA Active'
 }
 
-function buildDecisionCallAction(
+function buildDecisionActionSequence(
+  policy: ApprovalPolicySpec,
   binding: string,
   inputs: ApprovalPolicySpec['approveInputs'],
   reasonKey: string,
-): StackAction {
-  return {
+  approvalDecision: 'approve' | 'reject',
+): readonly StackAction[] {
+  const callAction: StackAction = {
     type: 'callOrchestration',
     binding,
     inputs,
+    approvalDecision,
     confirm: true,
     onSuccess: [{ type: 'setState', key: reasonKey, value: '' }],
   }
+  const refresh = policy.refreshBeforeDecision
+  if (refresh === undefined) {
+    return [callAction]
+  }
+  return [
+    {
+      type: 'callOrchestration',
+      binding: refresh.binding,
+      inputs: refresh.inputs ?? {},
+      targetStateKey: refresh.targetStateKey,
+    },
+    callAction,
+  ]
 }
 
 function formatDecisionEscalationNote(
@@ -725,9 +741,13 @@ function buildRejectActions(
   if (rejectBinding === '') {
     return []
   }
-  return [
-    buildDecisionCallAction(rejectBinding, policy.rejectInputs ?? policy.approveInputs, reasonKey),
-  ]
+  return buildDecisionActionSequence(
+    policy,
+    rejectBinding,
+    policy.rejectInputs ?? policy.approveInputs,
+    reasonKey,
+    'reject',
+  )
 }
 
 function buildDecisionSlaBadge(
@@ -812,9 +832,13 @@ export function resolveDecisionBarViewModel(
     ...reason,
     canApprove,
     canReject,
-    approveActions: [
-      buildDecisionCallAction(policy.approveBinding, policy.approveInputs, reason.reasonKey),
-    ],
+    approveActions: buildDecisionActionSequence(
+      policy,
+      policy.approveBinding,
+      policy.approveInputs,
+      reason.reasonKey,
+      'approve',
+    ),
     rejectActions: buildRejectActions(policy, reason.rejectBinding, reason.reasonKey),
   }
 }

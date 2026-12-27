@@ -33,6 +33,7 @@ import {
 import { effectScopeKey } from './scope-key.ts'
 import { type StackSpec } from './spec.ts'
 import {
+  deriveEd25519PublicKeyHex,
   isNonProductionJdeEnvironment,
   signStackSpecEd25519,
   stackSignatureRequired,
@@ -1216,13 +1217,37 @@ function isSigningKeyExpired(
   return Number.isFinite(expiryMs) && Number.isFinite(nowMs) && nowMs > expiryMs
 }
 
+function checkPublishSigningPinMatch(
+  signing: StackSigningConfig,
+  publicKeys: Readonly<Record<string, string>> | undefined,
+): string | undefined {
+  if (publicKeys === undefined || Object.keys(publicKeys).length === 0) {
+    return undefined
+  }
+  const keyId = signing.keyId.trim()
+  const pinned = publicKeys[keyId]?.trim().toLowerCase()
+  if (pinned === undefined || pinned === '') {
+    return `Signing key "${keyId}" is not pinned in the trusted manifest and cannot sign catalog publishes. Nothing was sent to JD Edwards.`
+  }
+  try {
+    const derived = deriveEd25519PublicKeyHex(signing.privateKeyHex).trim().toLowerCase()
+    if (derived !== pinned) {
+      return `Signing key "${keyId}" does not match the pinned public key in the trusted manifest. Nothing was sent to JD Edwards.`
+    }
+  } catch (caught: unknown) {
+    return `Ed25519 signing key "${keyId}" is invalid: ${errorDetail(caught)} Nothing was sent to JD Edwards.`
+  }
+  return undefined
+}
+
 function checkPublishSigningKeyLifecycle(
-  keyId: string,
+  signing: StackSigningConfig,
   verifyOptions: VerifyStackEnvelopeOptions | undefined,
 ): string | undefined {
   if (verifyOptions === undefined) {
     return undefined
   }
+  const keyId = signing.keyId.trim()
   if (verifyOptions.revokedKeyIds?.includes(keyId) === true) {
     return `Signing key "${keyId}" is revoked and cannot sign new catalog publishes. Nothing was sent to JD Edwards.`
   }
@@ -1235,7 +1260,7 @@ function checkPublishSigningKeyLifecycle(
   if (isSigningKeyExpired(notAfter, verifyOptions.trustedTimestampAt)) {
     return `Signing key "${keyId}" expired at ${notAfter} and cannot sign new catalog publishes. Nothing was sent to JD Edwards.`
   }
-  return undefined
+  return checkPublishSigningPinMatch(signing, verifyOptions.publicKeys)
 }
 
 function resolvePublishPayload(
@@ -1263,7 +1288,7 @@ function resolvePublishPayload(
         'Ed25519 signing requires both a 64-character hex private key and a key ID. Nothing was sent to JD Edwards.',
     }
   }
-  const keyLifecycleErr = checkPublishSigningKeyLifecycle(signing.keyId, options.verifyOptions)
+  const keyLifecycleErr = checkPublishSigningKeyLifecycle(signing, options.verifyOptions)
   if (keyLifecycleErr !== undefined) {
     return { ok: false, message: keyLifecycleErr }
   }

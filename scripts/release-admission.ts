@@ -341,6 +341,7 @@ function validateEvidenceAndGuarantees(
 function validateGateReceipts(
   receipts: readonly QualificationGateReceipt[],
   requiredGateIds: readonly string[],
+  expectedCommit: string | undefined,
   failures: string[],
 ): void {
   const byId = new Map<string, QualificationGateReceipt>()
@@ -349,6 +350,17 @@ function validateGateReceipts(
     if (receipt.status !== 'passed' || receipt.exitCode !== 0) {
       failures.push(
         `Gate receipt "${receipt.id}" did not pass (status=${receipt.status}, exitCode=${receipt.exitCode}).`,
+      )
+    }
+    if (
+      expectedCommit !== undefined &&
+      expectedCommit.trim() !== '' &&
+      receipt.inputDigest !== undefined &&
+      receipt.inputDigest.trim() !== '' &&
+      receipt.inputDigest !== expectedCommit.trim()
+    ) {
+      failures.push(
+        `Gate receipt "${receipt.id}" inputDigest mismatch: expected ${expectedCommit.trim()}, found ${receipt.inputDigest}.`,
       )
     }
   }
@@ -387,7 +399,12 @@ export function admitReleaseByDigest(options: AdmitReleaseOptions): ReleaseAdmis
     options.requiredGuarantees ?? REQUIRED_RELEASE_GUARANTEES,
     failures,
   )
-  validateGateReceipts(statement.predicate.gateReceipts, options.requiredGateIds, failures)
+  validateGateReceipts(
+    statement.predicate.gateReceipts,
+    options.requiredGateIds,
+    options.expectedCommit,
+    failures,
+  )
 
   if (options.requireSignature === true || options.publicKeyPem !== undefined) {
     if (options.signedEnvelope === undefined || options.publicKeyPem === undefined) {

@@ -85,6 +85,14 @@ jobs:
           import { resolve } from 'node:path'
           const parsed = JSON.parse(readFileSync('/tmp/eas-build.json', 'utf8'))
           const builds = Array.isArray(parsed) ? parsed : [parsed]
+          if (process.env.EAS_PLATFORM === 'ios') {
+            const ios = builds.find((build) => build?.platform === 'ios')
+            if (typeof ios?.artifacts?.buildUrl !== 'string' || ios.artifacts.buildUrl === '') {
+              console.error('::error::Signed iOS release artifact missing from EAS build output.')
+              process.exit(1)
+            }
+            process.exit(0)
+          }
           const android = builds.find((build) => build?.platform === 'android')
           const url = android?.artifacts?.buildUrl
           if (typeof url !== 'string' || url === '') {
@@ -102,6 +110,7 @@ jobs:
           writeFileSync(resolve(outDir, 'artifact-sha256.txt'), `${sha256}\n`)
           NODE
       - name: Upload signed release artifact with SHA-256
+        if: ${{ inputs.platform != 'ios' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e1-player-android-signed-release
@@ -111,6 +120,7 @@ jobs:
   maestro-android-e2e:
     name: Android Emulator Maestro E2E Smoke (signed release)
     needs: eas-signed-build
+    if: ${{ inputs.platform != 'ios' }}
     runs-on: macos-15
     timeout-minutes: 35
     steps:
@@ -183,6 +193,7 @@ jobs:
     needs:
       - eas-signed-build
       - maestro-android-e2e
+    if: ${{ inputs.platform != 'ios' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -16,6 +16,7 @@ import {
   isReadOnlyAisServiceCall,
   loadJdeUserRoles,
   runStackSmokeChecklist,
+  VERIFIED_READ_ONLY_ORCHESTRATIONS,
   walkBlockTree,
   type SmokeCheckStatus,
   type StackSelection,
@@ -276,6 +277,7 @@ export function wrapSimulatedEnterpriseOne(
   mutationNames?: ReadonlySet<string>,
   onTrace?: (trace: SimulatorCallTrace) => void,
   bindings?: StackSpec['orchestrations'],
+  verifiedReadOnlyOrchestrations?: ReadonlySet<string>,
 ): EnterpriseOne {
   if (!isSimulatorActive(sim, base) && onTrace === undefined) {
     return base
@@ -356,17 +358,17 @@ export function wrapSimulatedEnterpriseOne(
       }
     })
   }
-  if (hasIdentityOverride) {
-    // Strip all shell/write capabilities via the OCap ReadOnlyHost membrane and layer the
-    // simulator fault/trace wrapper strictly over the membrane's read-only client so ReadOnlyHost
-    // branding and stripped shell capability metadata are preserved without double-wrapping.
-    return createReadOnlyHostMembrane(base, {
-      reason:
-        'Simulator identity/role overrides run in RehearsalRealm and cannot dispatch live writes.',
+  const shouldMembrane =
+    hasIdentityOverride || (!isOfflineMockEnterpriseOne(base) && sim.network === 'dryRun')
+  if (shouldMembrane) {
+    return buildSimulatedReadOnlyHost({
+      base,
+      hasIdentityOverride,
       user,
-      readCafeOneInterconnect: readCafeOneOverride,
-      wrapReadOnlyClient: wrapClient,
-    }).enterpriseOne
+      verifiedReadOnlyOrchestrations,
+      readCafeOneOverride,
+      wrapClient,
+    })
   }
   return {
     ...base,
@@ -374,6 +376,26 @@ export function wrapSimulatedEnterpriseOne(
     ...(readCafeOneOverride !== undefined ? { readCafeOneInterconnect: readCafeOneOverride } : {}),
     client: wrapClient(base.client),
   }
+}
+
+function buildSimulatedReadOnlyHost(options: {
+  readonly base: EnterpriseOne
+  readonly hasIdentityOverride: boolean
+  readonly user: EnterpriseOne['user']
+  readonly verifiedReadOnlyOrchestrations: ReadonlySet<string> | undefined
+  readonly readCafeOneOverride: EnterpriseOne['readCafeOneInterconnect'] | undefined
+  readonly wrapClient: (sourceClient: EnterpriseOne['client']) => EnterpriseOne['client']
+}): EnterpriseOne {
+  return createReadOnlyHostMembrane(options.base, {
+    reason: options.hasIdentityOverride
+      ? 'Simulator identity/role overrides run in RehearsalRealm and cannot dispatch live writes.'
+      : 'Safe dry-run runs in RehearsalRealm and cannot dispatch live writes or shell launches.',
+    user: options.user,
+    allowedReadOrchestrations:
+      options.verifiedReadOnlyOrchestrations ?? VERIFIED_READ_ONLY_ORCHESTRATIONS,
+    readCafeOneInterconnect: options.readCafeOneOverride,
+    wrapReadOnlyClient: options.wrapClient,
+  }).enterpriseOne
 }
 
 export interface RunSimulatorBarProps {
@@ -905,6 +927,84 @@ function renderStateName(label: string | undefined, key: string) {
   )
 }
 
+function collectApprovalStateKeys(spec: StackSpec | undefined): ReadonlySet<string> {
+  const keys = new Set<string>()
+  const text = JSON.stringify(spec?.approvals ?? {})
+  for (const match of text.matchAll(/\{\{\s*state\.([A-Za-z0-9_]+)/g)) {
+    if (match[1] !== undefined) {
+      keys.add(match[1])
+    }
+  }
+  for (const match of text.matchAll(/"\$state"\s*:\s*"([A-Za-z0-9_]+)/g)) {
+    if (match[1] !== undefined) {
+      keys.add(match[1])
+    }
+  }
+  return keys
+}
+
+function isScalarStateValue(val: unknown): val is null | undefined | string | number | boolean {
+  return (
+    val === null ||
+    val === undefined ||
+    typeof val === 'string' ||
+    typeof val === 'number' ||
+    typeof val === 'boolean'
+  )
+}
+
+function renderLiveStateEntry(options: {
+  readonly key: string
+  readonly val: unknown
+  readonly label: string | undefined
+  readonly spec: StackSpec | undefined
+  readonly protectedApprovalKeys: ReadonlySet<string>
+  readonly onJumpSelection: ((selection: StackSelection) => void) | undefined
+  readonly onOverrideStateKey: ((key: string, value: string) => void) | undefined
+}) {
+  const { key, val, label, spec, protectedApprovalKeys, onJumpSelection, onOverrideStateKey } =
+    options
+  const name = label && label !== key ? `${label} (${key})` : key
+  const info = summarizeStateValue(val)
+  if (info.expandable) {
+    return (
+      <details key={key} mix={traceCard}>
+        <summary mix={stateSummaryRow}>
+          {renderStateName(label, key)}
+          <span mix={stateBadge}>{info.summary}</span>
+        </summary>
+        {renderStateLineageChips(key, spec, onJumpSelection)}
+        <div mix={statePreWrap}>
+          <pre mix={tracePre}>{safeJsonPreview(val)}</pre>
+        </div>
+      </details>
+    )
+  }
+  const scalarVal = isScalarStateValue(val) ? val : undefined
+  const canOverride =
+    isScalarStateValue(val) && Boolean(onOverrideStateKey) && !protectedApprovalKeys.has(key)
+  return (
+    <div key={key} mix={stateFlatCard}>
+      <div mix={stateFlatRow}>
+        {renderStateName(label, key)}
+        {canOverride && onOverrideStateKey ? (
+          <div mix={stateOverrideWrap}>
+            <TextInput
+              size="xs"
+              ariaLabel={`Override live value for ${name}`}
+              value={scalarVal === null || scalarVal === undefined ? '' : String(scalarVal)}
+              onChange={(nextVal) => onOverrideStateKey(key, nextVal)}
+            />
+          </div>
+        ) : (
+          <span mix={stateScalar}>{info.summary}</span>
+        )}
+      </div>
+      {renderStateLineageChips(key, spec, onJumpSelection)}
+    </div>
+  )
+}
+
 function renderLiveStatePanel(options: {
   readonly liveState: Readonly<Record<string, unknown>> | undefined
   readonly activeCardTitle: string | undefined
@@ -929,6 +1029,7 @@ function renderLiveStatePanel(options: {
     })
   }
   const entries = Object.entries(liveState ?? {}).filter(([k]) => !k.startsWith('__'))
+  const protectedApprovalKeys = collectApprovalStateKeys(spec)
   return (
     <div mix={traceWrap} aria-label="Live Stack state">
       <div mix={debuggerSplitGrid}>
@@ -942,51 +1043,17 @@ function renderLiveStatePanel(options: {
             <p mix={traceEmpty}>No live values yet. Interact with fields or run a lookup below.</p>
           ) : (
             <div mix={stateList}>
-              {entries.map(([key, val]) => {
-                const label = labels.get(key)
-                const name = label && label !== key ? `${label} (${key})` : key
-                const info = summarizeStateValue(val)
-                const isScalar =
-                  val === null ||
-                  val === undefined ||
-                  typeof val === 'string' ||
-                  typeof val === 'number' ||
-                  typeof val === 'boolean'
-                if (info.expandable) {
-                  return (
-                    <details key={key} mix={traceCard}>
-                      <summary mix={stateSummaryRow}>
-                        {renderStateName(label, key)}
-                        <span mix={stateBadge}>{info.summary}</span>
-                      </summary>
-                      {renderStateLineageChips(key, spec, onJumpSelection)}
-                      <div mix={statePreWrap}>
-                        <pre mix={tracePre}>{safeJsonPreview(val)}</pre>
-                      </div>
-                    </details>
-                  )
-                }
-                return (
-                  <div key={key} mix={stateFlatCard}>
-                    <div mix={stateFlatRow}>
-                      {renderStateName(label, key)}
-                      {isScalar && onOverrideStateKey ? (
-                        <div mix={stateOverrideWrap}>
-                          <TextInput
-                            size="xs"
-                            ariaLabel={`Override live value for ${name}`}
-                            value={val === null || val === undefined ? '' : String(val)}
-                            onChange={(nextVal) => onOverrideStateKey(key, nextVal)}
-                          />
-                        </div>
-                      ) : (
-                        <span mix={stateScalar}>{info.summary}</span>
-                      )}
-                    </div>
-                    {renderStateLineageChips(key, spec, onJumpSelection)}
-                  </div>
-                )
-              })}
+              {entries.map(([key, val]) =>
+                renderLiveStateEntry({
+                  key,
+                  val,
+                  label: labels.get(key),
+                  spec,
+                  protectedApprovalKeys,
+                  onJumpSelection,
+                  onOverrideStateKey,
+                }),
+              )}
             </div>
           )}
         </div>

@@ -877,6 +877,7 @@ function buildApQueueCard(): StackCard {
               confirm: true,
               inputs: {
                 VoucherNumber: { $item: 'F0411_DOC' },
+                RequesterUserId: { $item: 'F0411_TORG' },
                 Decision: 'APPROVE',
                 DecisionNote: 'Bulk approved within AP tolerance',
               },
@@ -1072,17 +1073,21 @@ export function buildApVoucherExceptionsStack(existingIds: ReadonlySet<string>):
       voucherApproval: {
         label: 'AP Voucher Exception Approval',
         amountExpr: { $state: 'selectedVoucher.F0411_AG' },
+        requesterExpr: { $state: 'selectedVoucher.F0411_TORG' },
+        requireRequesterForSod: true,
         reasonStateKey: 'decisionNote',
         requireReasonOnReject: true,
         approveBinding: 'decideVoucher',
         rejectBinding: 'decideVoucher',
         approveInputs: {
           VoucherNumber: { $state: 'selectedVoucher.F0411_DOC' },
+          RequesterUserId: { $state: 'selectedVoucher.F0411_TORG' },
           Decision: 'APPROVE',
           DecisionNote: { $state: 'decisionNote' },
         },
         rejectInputs: {
           VoucherNumber: { $state: 'selectedVoucher.F0411_DOC' },
+          RequesterUserId: { $state: 'selectedVoucher.F0411_TORG' },
           Decision: 'REJECT',
           DecisionNote: { $state: 'decisionNote' },
         },

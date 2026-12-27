@@ -1,4 +1,10 @@
-import { assert, type EnterpriseOne } from '@tamesystems/rondo-host'
+import {
+  assert,
+  readStackTrustManifestGlobal,
+  trustManifestToVerifyOptions,
+  type EnterpriseOne,
+  type StackTrustManifest,
+} from '@tamesystems/rondo-host'
 import {
   buildSessionExecutionEnvelope,
   publishJdeStackSpec,
@@ -7,6 +13,7 @@ import {
   type SessionExecutionEnvelope,
   type StackSigningConfig,
   type StackSpec,
+  type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks/core'
 
 export type StudioPromotionEnvironment = 'JDV920' | 'JPY920' | 'JPD920'
@@ -27,6 +34,8 @@ export interface StudioQuickPublishForm {
   readonly reviewedEnvelope: SessionExecutionEnvelope
   readonly journalStore: NonNullable<PublishStackOptions['journalStore']>
   readonly admit: () => boolean
+  readonly trustManifest?: StackTrustManifest | undefined
+  readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
 }
 
 export function resolvePublishSigning(
@@ -53,6 +62,12 @@ export function buildStudioQuickPublishOptions(input: StudioQuickPublishForm): P
   })
   const targetEnv = input.targetEnv
   const releaseSummary = `[${targetEnv}:${input.publishStatus.toUpperCase()}] ${input.notes.trim() || 'Published from Rondo Studio'}`
+  const bootManifest = readStackTrustManifestGlobal()
+  const activeManifest =
+    input.trustManifest ?? (bootManifest.status === 'ok' ? bootManifest.manifest : undefined)
+  const verifyOptions =
+    input.verifyOptions ??
+    (activeManifest !== undefined ? trustManifestToVerifyOptions(activeManifest) : undefined)
   return {
     category: input.category,
     role: input.role,
@@ -62,6 +77,7 @@ export function buildStudioQuickPublishOptions(input: StudioQuickPublishForm): P
     notes: releaseSummary,
     orchestrationName: input.orchName,
     signing: resolvePublishSigning(input),
+    ...(verifyOptions !== undefined ? { verifyOptions } : {}),
     reviewedLiveText: input.reviewedLiveText,
     expectedEnvelope,
     currentEnvelope,

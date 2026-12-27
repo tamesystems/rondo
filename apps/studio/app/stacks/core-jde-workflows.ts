@@ -243,8 +243,35 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
     approvals: {
       poApprovalPolicy: {
         label: 'PO Approval Policy',
-        amountExpr: '{{state.selectedOrderTotal}}',
+        amountExpr: {
+          $find: {
+            from: 'pendingApprovals',
+            where: {
+              op: 'eq',
+              left: { $item: 'OrderNumber' },
+              right: { $state: 'selectedOrderNumber' },
+            },
+            field: 'OrderTotal',
+          },
+        },
+        requesterExpr: {
+          $find: {
+            from: 'pendingApprovals',
+            where: {
+              op: 'eq',
+              left: { $item: 'OrderNumber' },
+              right: { $state: 'selectedOrderNumber' },
+            },
+            field: 'RequesterUserId',
+          },
+        },
+        requireRequesterForSod: true,
         requireReasonOnReject: true,
+        refreshBeforeDecision: {
+          binding: 'loadPendingApprovals',
+          inputs: { BranchPlant: '{{state.branchPlant}}' },
+          targetStateKey: 'pendingApprovals',
+        },
         tiers: [
           { id: 'buyer', label: 'Buyer (<= $25,000)', maxAmount: 25_000, role: 'BUYER_APPROVER' },
           { id: 'director', label: 'Director (> $25,000)', role: 'FIN_DIRECTOR' },
@@ -253,15 +280,55 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
         rejectBinding: 'decidePoApproval',
         approveInputs: {
           OrderNumber: '{{state.selectedOrderNumber}}',
-          OrderType: '{{state.selectedOrderType}}',
-          RequesterUserId: '{{state.selectedRequesterUserId}}',
+          OrderType: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'eq',
+                left: { $item: 'OrderNumber' },
+                right: { $state: 'selectedOrderNumber' },
+              },
+              field: 'OrderType',
+            },
+          },
+          RequesterUserId: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'eq',
+                left: { $item: 'OrderNumber' },
+                right: { $state: 'selectedOrderNumber' },
+              },
+              field: 'RequesterUserId',
+            },
+          },
           Decision: 'APPROVE',
           ApproverRemark: '{{state.approverRemark}}',
         },
         rejectInputs: {
           OrderNumber: '{{state.selectedOrderNumber}}',
-          OrderType: '{{state.selectedOrderType}}',
-          RequesterUserId: '{{state.selectedRequesterUserId}}',
+          OrderType: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'eq',
+                left: { $item: 'OrderNumber' },
+                right: { $state: 'selectedOrderNumber' },
+              },
+              field: 'OrderType',
+            },
+          },
+          RequesterUserId: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'eq',
+                left: { $item: 'OrderNumber' },
+                right: { $state: 'selectedOrderNumber' },
+              },
+              field: 'RequesterUserId',
+            },
+          },
           Decision: 'REJECT',
           ApproverRemark: '{{state.approverRemark}}',
         },
@@ -326,13 +393,6 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
             ],
             rowActions: [
               { type: 'setState', key: 'selectedOrderNumber', value: { $item: 'OrderNumber' } },
-              { type: 'setState', key: 'selectedOrderType', value: { $item: 'OrderType' } },
-              {
-                type: 'setState',
-                key: 'selectedRequesterUserId',
-                value: { $item: 'RequesterUserId' },
-              },
-              { type: 'setState', key: 'selectedOrderTotal', value: { $item: 'OrderTotal' } },
             ],
           },
           {

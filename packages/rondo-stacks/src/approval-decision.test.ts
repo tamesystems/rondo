@@ -118,6 +118,7 @@ describe('Tier-0 approval decision kernel', () => {
       { id: 'neg', label: 'Neg', role: 'A', maxAmount: -5 },
       { id: 'str', label: 'Str', role: 'A', maxAmount: '100' as never },
     ]
+    expect(resolveApprovalTier(invalidBounds, 0)).toBeUndefined()
     expect(resolveApprovalTier(invalidBounds, 10)).toBeUndefined()
     expect(
       resolveApprovalTier([...invalidBounds, { id: 'top', label: 'Top', role: 'TOP' }], 10)?.id,
@@ -467,5 +468,83 @@ describe('Tier-0 approval decision kernel', () => {
       ),
       { numRuns: 500 },
     )
+  })
+
+  it('compares exact decimal boundaries without IEEE-754 rounding errors', () => {
+    const tiers: readonly ApprovalTierSpec[] = [
+      { id: 'mid', label: 'Mid', role: 'MID', maxAmount: 25_000.5 },
+      { id: 'low', label: 'Low', role: 'LOW', maxAmount: 25_000 },
+      { id: 'top', label: 'Top', role: 'TOP' },
+    ]
+    expect(
+      decide({ tiers, amountValue: '25000.00', operatorRoles: ['LOW'] }).requiredTier?.id,
+    ).toBe('low')
+    expect(
+      decide({ tiers, amountValue: '25000.000000000001', operatorRoles: ['LOW'] }).requiredTier?.id,
+    ).toBe('mid')
+    expect(
+      decide({ tiers, amountValue: '25000.500000000001', operatorRoles: ['MID'] }).requiredTier?.id,
+    ).toBe('top')
+    expect(decide({ tiers, amountValue: '1e2', operatorRoles: ['LOW'] }).requiredTier?.id).toBe(
+      'low',
+    )
+    expect(decide({ tiers, amountValue: '1e5', operatorRoles: ['TOP'] }).requiredTier?.id).toBe(
+      'top',
+    )
+    expect(decide({ tiers, amountValue: '5e-2', operatorRoles: ['LOW'] }).requiredTier?.id).toBe(
+      'low',
+    )
+    expect(decide({ tiers, amountValue: '1e500', operatorRoles: ['TOP'] }).hasAmount).toBe(false)
+    expect(
+      decide({
+        tiers: [
+          { id: 'a', label: 'A', role: 'A', maxAmount: 9 },
+          { id: 'b', label: 'B', role: 'B', maxAmount: 10 },
+        ],
+        amountValue: '9.5',
+        operatorRoles: ['B'],
+      }).requiredTier?.id,
+    ).toBe('b')
+    expect(
+      decide({
+        tiers: [
+          { id: 'a', label: 'A', role: 'A', maxAmount: 10.2 },
+          { id: 'b', label: 'B', role: 'B', maxAmount: 10.1 },
+        ],
+        amountValue: '10.15',
+        operatorRoles: ['A'],
+      }).requiredTier?.id,
+    ).toBe('a')
+    expect(
+      decide({
+        tiers: [
+          { id: 'zero', label: 'Zero', role: 'Z', maxAmount: 0 },
+          { id: 'tiny', label: 'Tiny', role: 'A', maxAmount: 0.005 },
+          { id: 'small', label: 'Small', role: 'B', maxAmount: 0.05 },
+        ],
+        amountValue: '0.005',
+        operatorRoles: ['A'],
+      }).requiredTier?.id,
+    ).toBe('tiny')
+    expect(
+      decide({
+        tiers: [
+          { id: 'tiny', label: 'Tiny', role: 'A', maxAmount: 0.005 },
+          { id: 'small', label: 'Small', role: 'B', maxAmount: 0.05 },
+        ],
+        amountValue: '0.006',
+        operatorRoles: ['B'],
+      }).requiredTier?.id,
+    ).toBe('small')
+    expect(
+      decide({
+        tiers: [
+          { id: 'first', label: 'First', role: 'A', maxAmount: 100 },
+          { id: 'second', label: 'Second', role: 'B', maxAmount: 100 },
+        ],
+        amountValue: '100',
+        operatorRoles: ['A'],
+      }).requiredTier?.id,
+    ).toBe('first')
   })
 })

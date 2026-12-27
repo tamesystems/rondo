@@ -5,7 +5,6 @@ import {
   createAisTokenAuthClient,
   GIT_PROVIDER_PRESETS,
   isOutcomeUnknownError,
-  trustManifestToVerifyOptions,
   type EnterpriseOne,
   type GitProviderKind,
   type OpenGitPullRequestInput,
@@ -60,7 +59,11 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
-import { resolveStudioPinnedPublicKeys, saveSigningPublicKey } from './signing-pins.ts'
+import {
+  resolveStudioPinnedPublicKeys,
+  resolveStudioTrustVerifyOptions,
+  saveSigningPublicKey,
+} from './signing-pins.ts'
 import { resolveStudioCatalogJournal } from './studio-catalog-journal.ts'
 
 export interface TargetAisConnectRequest {
@@ -250,7 +253,13 @@ function resolveTargetDestination(
     }
     return {
       ok: true,
-      target: { enterpriseOne: conn.enterpriseOne, targetIdentity: conn.aisBaseUrl },
+      target: {
+        enterpriseOne: conn.enterpriseOne,
+        targetIdentity: resolveTargetIdentity({
+          enterpriseOne: conn.enterpriseOne,
+          targetIdentity: conn.aisBaseUrl,
+        }),
+      },
     }
   }
   if (profile.aisBaseUrl.trim() !== '') {
@@ -789,21 +798,12 @@ function resolvePromotionVerifyOptions(
   st: WizardState,
   trustManifest: StackTrustManifest | undefined,
 ): VerifyStackEnvelopeOptions | undefined {
-  const pinnedKeys = resolveStudioPinnedPublicKeys({
+  return resolveStudioTrustVerifyOptions(environment, {
+    trustManifest,
     signingKeyId: st.signingKeyId,
     signingPrivateKeyHex: st.signingPrivateKeyHex,
     generatedPublicKeyHex: st.generatedSigningPublicKeyHex,
   })
-  if (trustManifest !== undefined) {
-    const manifestOpts = trustManifestToVerifyOptions(trustManifest)
-    return {
-      ...manifestOpts,
-      publicKeys: { ...pinnedKeys, ...manifestOpts.publicKeys },
-    }
-  }
-  return pinnedKeys !== undefined
-    ? resolveHostTrustPolicy(environment, { publicKeys: pinnedKeys })
-    : undefined
 }
 
 function roleOrDefault(role: string | undefined): string {

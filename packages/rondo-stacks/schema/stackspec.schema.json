@@ -64,6 +64,33 @@
             },
             "minItems": 1
           },
+          "requesterExpr": {
+            "$ref": "#/$defs/BindingExpr"
+          },
+          "requireRequesterForSod": {
+            "type": "boolean"
+          },
+          "refreshBeforeDecision": {
+            "type": "object",
+            "required": ["binding", "targetStateKey"],
+            "properties": {
+              "binding": {
+                "type": "string",
+                "minLength": 1
+              },
+              "inputs": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/BindingExpr"
+                }
+              },
+              "targetStateKey": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false
+          },
           "requireReasonOnReject": {
             "type": "boolean"
           },
@@ -171,6 +198,9 @@
                     },
                     "repeatingRowsPath": {
                       "type": "string"
+                    },
+                    "approvalDecision": {
+                      "enum": ["approve", "reject"]
                     },
                     "repeatingInputs": {
                       "type": "object",
@@ -4545,6 +4575,9 @@
             },
             "repeatingRowsPath": {
               "type": "string"
+            },
+            "approvalDecision": {
+              "enum": ["approve", "reject"]
             },
             "repeatingInputs": {
               "type": "object",

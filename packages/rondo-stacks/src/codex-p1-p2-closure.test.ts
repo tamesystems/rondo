@@ -19,12 +19,14 @@ import {
   executeIntent,
   generateEd25519SigningKeyPair,
   HELD_ORDERS_STACK,
+  isReadOnlyAisServiceCall,
   isStackEntitled,
   publishJdeStackSpec,
   StackSession,
   type StackSpec,
   type TableBulkActionSpec,
 } from './core.ts'
+import { decideApproval } from './approval-decision.ts'
 import { sameOperatingContext } from './host-controller.ts'
 import { findBlockingScopeClaimAsync } from './mutation-checkpoint-journal.ts'
 import { collectConfirmationFacts } from './session-types.ts'
@@ -269,16 +271,23 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
       lines: [{ sku: 'A' }, { sku: 'B' }, { sku: 'C' }],
       meta: { warehouse: 'M30', priority: 1 },
     })
-    expect(facts).toHaveLength(12)
-    expect(facts.at(-1)).toEqual({ key: 'Additional inputs', value: '+2 more field(s)' })
+    expect(facts).toHaveLength(13)
+    expect(facts).toContainEqual({
+      key: 'lines',
+      value: '3 row(s): {sku=A}; {sku=B}; {sku=C}',
+    })
+    expect(facts).toContainEqual({ key: 'meta', value: '{warehouse=M30, priority=1}' })
 
     const compactFacts = collectConfirmationFacts({
       orderNumber: '45001',
       lines: [{ sku: 'A' }, { sku: 'B' }, { sku: 'C' }],
       meta: { warehouse: 'M30', priority: 1 },
     })
-    expect(compactFacts).toContainEqual({ key: 'lines', value: '3 row(s)' })
-    expect(compactFacts).toContainEqual({ key: 'meta', value: '{warehouse, priority}' })
+    expect(compactFacts).toContainEqual({
+      key: 'lines',
+      value: '3 row(s): {sku=A}; {sku=B}; {sku=C}',
+    })
+    expect(compactFacts).toContainEqual({ key: 'meta', value: '{warehouse=M30, priority=1}' })
   })
 
   it('P1 #4: Classic Pages openE1Ube obeys live entitlement preflight before invoking JAS runUbe', async () => {
@@ -382,6 +391,38 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
         ctx,
       ),
     ).toBe(true)
+    // Exact division preserves precision past MAX_SAFE_INTEGER and exact tier comparisons refuse 25000.000000000001 <= 25000.
+    expect(evaluateExpr({ $math: { op: 'div', left: '9007199254740993', right: 1 } }, ctx)).toBe(
+      '9007199254740993',
+    )
+    const tierOutcome = decideApproval({
+      tiers: [
+        { id: 'buyer', label: 'Buyer', role: 'BUYER', maxAmount: 25_000 },
+        { id: 'director', label: 'Director', role: 'FIN_DIRECTOR' },
+      ],
+      amountValue: '25000.000000000001',
+      operatorRoles: ['BUYER'],
+      submittedAtMs: undefined,
+      nowMs: Date.now(),
+    })
+    expect(tierOutcome.requiredTier?.id).toBe('director')
+    expect(tierOutcome.authorized).toBe(false)
+
+    // P2 #1: Form Service read-only classifier rejects mutating DoAction even when formServiceAction is 'R'.
+    expect(
+      isReadOnlyAisServiceCall('/formservice.ais', {
+        formName: 'P4310_W4310A',
+        formServiceAction: 'R',
+        formActions: [{ command: 'DoAction', controlID: '12' }],
+      }),
+    ).toBe(false)
+    expect(
+      isReadOnlyAisServiceCall('/formservice.ais', {
+        formName: 'P4310_W4310A',
+        formServiceAction: 'R',
+        formActions: [{ command: 'SetControlValue', controlID: '14', value: '45001' }],
+      }),
+    ).toBe(true)
   })
 
   it('P2 #1: bidirectional catalog <-> runtime blocking works across branch-scoped runtime and branchless catalog claims', async () => {
@@ -410,7 +451,7 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
       'ORCH_APPROVE_PO',
     )
 
-    // Direction A: active branchless catalog claim blocks branch-scoped runtime scan.
+    // Direction A: active branchless catalog claim with bare URL blocks branch-scoped runtime scan using ais: URL.
     await runDurableEffect({
       store,
       scopeKey: catalogScope,
@@ -427,7 +468,7 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
       store,
       { stackId, branchPlant: 'M30' },
       runtimeScope,
-      { environment: jdeEnv, targetIdentity: target },
+      { environment: jdeEnv, targetIdentity: `ais:${target}/` },
     )
     expect(blockedRuntime?.scopeKey).toBe(catalogScope)
 

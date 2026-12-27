@@ -10,7 +10,7 @@ import {
 
 describe('Codex P1 #7 & P2 #2 Closure — OverlayPolicy Wildcard Rejection & Save-Time Tools Evidence Revalidation', () => {
   it('P1 #7: parseOverlayPolicy rejects blanket wildcard patterns that suppress all drift', () => {
-    for (const pattern of ['*', '**', '.*', '.+', '**/*']) {
+    for (const pattern of ['*', '**', '.*', '.+', '**/*', '.?', '^', '$', '[\\s\\S]*', '[^0]*']) {
       expect(() =>
         parseOverlayPolicy({
           version: 1,

@@ -53,6 +53,7 @@ import {
   summarizeInputs,
   type CallAction,
 } from './session-helpers.ts'
+import { buildDispatchedEffectCommitmentPair } from './session-types.ts'
 import type {
   MutationBinding,
   OrchestrationBinding,
@@ -339,8 +340,21 @@ async function runAdmittedBulkRowEffect(options: {
       createId: () => createUniqueToken('bl-rev'),
       isRejectedError: isThrownNotSentRejection,
       dispatch: async (attempt): Promise<DispatchResult<InvokeBindingReplied>> => {
+        const { commitment, currentAuthority } = buildDispatchedEffectCommitmentPair({
+          spec: ticket.spec,
+          e1,
+          fallbackTargetIdentity: host.env.targetIdentity,
+          roles: host.context().roles,
+          branchPlant: ticket.branchPlant,
+          destination: binding.name,
+          title: binding.label,
+          intent: ledgerPayload.intent,
+          now: host.env.now(),
+        })
         const invoked = await invokeMutation(e1, binding, attempt, {
           effectMode: host.env.effectMode,
+          commitment,
+          currentAuthority,
         })
         if (invoked.kind === 'replied') {
           capturedReply = invoked.reply

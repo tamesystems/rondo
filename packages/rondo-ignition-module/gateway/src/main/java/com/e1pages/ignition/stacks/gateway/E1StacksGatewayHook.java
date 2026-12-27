@@ -453,6 +453,32 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
         .mount();
 
     routes
+        .newRoute("/stations/:station/fence")
+        .method(HttpMethod.POST)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req -> routeCore.handleAcquireStationFence(req, ctx.getParameter("station"))))
+        .mount();
+
+    routes
+        .newRoute("/stations/:station/force-unlock")
+        .method(HttpMethod.POST)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req -> routeCore.handleForceUnlockStation(req, ctx.getParameter("station"))))
+        .mount();
+
+    routes
         .newRoute("/catalog")
         .method(HttpMethod.GET)
         .type(RouteGroup.TYPE_JSON)
