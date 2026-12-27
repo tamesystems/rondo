@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Pure HTTP route controller for {@code /data/e1-stacks/*}. Enforces authenticated sessions,
@@ -460,9 +461,10 @@ public final class E1StacksRouteCore {
     ParsedOperationFence fence = readOperationFence(req, meta);
     Optional<String> strictSingleRequestJson =
         parseSingleRequestMultipartPart(contentType, rawMultipartBody);
+    JsonObject strictMeta = null;
     boolean strictMetaMatches = false;
     if (strictSingleRequestJson.isPresent()) {
-      JsonObject strictMeta = parseObject(strictSingleRequestJson.get());
+      strictMeta = parseObject(strictSingleRequestJson.get());
       ParsedOperationFence strictFence = readOperationFence(req, strictMeta);
       strictMetaMatches =
           strictMeta.equals(meta)
@@ -502,9 +504,26 @@ public final class E1StacksRouteCore {
           return admissionError;
         }
       }
+      String upstreamContentType = contentType;
+      byte[] upstreamMultipartBody = rawMultipartBody;
+      if (readOnlyAllowed && strictMeta != null) {
+        String canonicalBoundary =
+            "----E1GatewayReadOnly" + UUID.randomUUID().toString().replace("-", "");
+        String canonicalJson = GSON.toJson(strictMeta);
+        upstreamContentType = "multipart/form-data; boundary=" + canonicalBoundary;
+        upstreamMultipartBody =
+            ("--"
+                    + canonicalBoundary
+                    + "\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+                    + canonicalJson
+                    + "\r\n--"
+                    + canonicalBoundary
+                    + "--\r\n")
+                .getBytes(StandardCharsets.UTF_8);
+      }
       AisProxyClient.ProxyReply reply =
           aisProxyClient.invokeResolvedMultipart(
-              profile, req.caller(), route, contentType, rawMultipartBody);
+              profile, req.caller(), route, upstreamContentType, upstreamMultipartBody);
       if (!readOnlyAllowed) {
         checkpointStore.recordDispatchOutcome(
             stationKey, fence.scopeKey(), fence.attemptId(), fence.revision(), "completed");
@@ -1544,10 +1563,11 @@ public final class E1StacksRouteCore {
     if (!"application/json".equals(media) && !"text/plain".equals(media)) {
       return false;
     }
+    boolean sawCharset = false;
     for (int i = 1; i < segments.length; i++) {
       String param = segments[i].trim();
       if (param.isEmpty()) {
-        continue;
+        return false;
       }
       int eq = param.indexOf('=');
       if (eq <= 0) {
@@ -1558,17 +1578,32 @@ public final class E1StacksRouteCore {
       if (pVal.length() >= 2 && pVal.startsWith("\"") && pVal.endsWith("\"")) {
         pVal = pVal.substring(1, pVal.length() - 1);
       }
-      if ("charset".equals(pName) && !"utf-8".equalsIgnoreCase(pVal)) {
+      if (!"charset".equals(pName) || sawCharset || !"utf-8".equalsIgnoreCase(pVal)) {
         return false;
       }
+      sawCharset = true;
     }
     return true;
   }
 
+  private static Optional<String> decodeStrictUtf8(byte[] bytes) {
+    try {
+      java.nio.charset.CharsetDecoder decoder =
+          StandardCharsets.UTF_8
+              .newDecoder()
+              .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+              .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+      return Optional.of(decoder.decode(java.nio.ByteBuffer.wrap(bytes)).toString());
+    } catch (java.nio.charset.CharacterCodingException ex) {
+      return Optional.empty();
+    }
+  }
+
   /**
-   * Strictly parses an RFC 2046 multipart body and returns the UTF-8 JSON body of the single
-   * {@code request} part iff the body contains strictly one non-file {@code form-data;
-   * name="request"} part with a valid closing boundary at EOF and zero file parts.
+   * Strictly parses an RFC 2046 CRLF-framed {@code multipart/form-data} body and returns the
+   * strict UTF-8 JSON body of the single {@code request} part iff the body contains strictly one
+   * non-file {@code form-data; name="request"} part with a valid closing boundary at EOF and zero
+   * file parts.
    */
   public static Optional<String> parseSingleRequestMultipartPart(
       String contentType, byte[] rawMultipartBody) {
@@ -1580,41 +1615,26 @@ public final class E1StacksRouteCore {
       return Optional.empty();
     }
     String raw = new String(rawMultipartBody, StandardCharsets.ISO_8859_1);
-    String openLine = "--" + boundary;
-    int pos = 0;
-    if (raw.startsWith("\r\n")) {
-      pos = 2;
-    } else if (raw.startsWith("\n")) {
-      pos = 1;
-    }
-    if (!raw.startsWith(openLine, pos)) {
+    String openPrefix = "--" + boundary + "\r\n";
+    if (!raw.startsWith(openPrefix)) {
       return Optional.empty();
     }
-    pos += openLine.length();
-    if (raw.startsWith("\r\n", pos)) {
-      pos += 2;
-    } else if (raw.startsWith("\n", pos)) {
-      pos += 1;
-    } else {
-      return Optional.empty();
-    }
+    int pos = openPrefix.length();
     int headerEnd = raw.indexOf("\r\n\r\n", pos);
-    int sepLen = 4;
-    int altEnd = raw.indexOf("\n\n", pos);
-    if (altEnd >= 0 && (headerEnd < 0 || altEnd < headerEnd)) {
-      headerEnd = altEnd;
-      sepLen = 2;
-    }
     if (headerEnd < 0) {
       return Optional.empty();
     }
     String headerBlock = raw.substring(pos, headerEnd);
-    String[] headerLines = headerBlock.split("\\r?\\n");
+    String[] headerLines = headerBlock.split("\r\n", -1);
     int dispositionCount = 0;
     int contentTypeCount = 0;
+    int transferEncodingCount = 0;
     boolean validDisposition = false;
     for (String line : headerLines) {
-      if (line.isEmpty() || Character.isWhitespace(line.charAt(0))) {
+      if (line.isEmpty()
+          || Character.isWhitespace(line.charAt(0))
+          || line.indexOf('\r') >= 0
+          || line.indexOf('\n') >= 0) {
         return Optional.empty();
       }
       int colon = line.indexOf(':');
@@ -1635,41 +1655,39 @@ public final class E1StacksRouteCore {
           return Optional.empty();
         }
       } else if ("Content-Transfer-Encoding".equalsIgnoreCase(hName)) {
+        transferEncodingCount += 1;
         String enc = hVal.toLowerCase(java.util.Locale.ROOT);
-        if (!"7bit".equals(enc) && !"8bit".equals(enc) && !"binary".equals(enc)) {
+        if (transferEncodingCount > 1
+            || (!"7bit".equals(enc) && !"8bit".equals(enc) && !"binary".equals(enc))) {
           return Optional.empty();
         }
+      } else {
+        return Optional.empty();
       }
     }
     if (dispositionCount != 1 || !validDisposition) {
       return Optional.empty();
     }
-    int bodyStart = headerEnd + sepLen;
-    String crlfDelim = "\r\n" + openLine;
-    String lfDelim = "\n" + openLine;
-    int nextCrlf = raw.indexOf(crlfDelim, bodyStart);
-    int nextLf = raw.indexOf(lfDelim, bodyStart);
-    int delimPos;
-    int delimLineLen;
-    if (nextCrlf >= 0 && (nextLf < 0 || nextCrlf <= nextLf)) {
-      delimPos = nextCrlf;
-      delimLineLen = crlfDelim.length();
-    } else if (nextLf >= 0) {
-      delimPos = nextLf;
-      delimLineLen = lfDelim.length();
-    } else {
+    int bodyStart = headerEnd + 4;
+    String crlfDelim = "\r\n--" + boundary;
+    int delimPos = raw.indexOf(crlfDelim, bodyStart);
+    if (delimPos < 0) {
       return Optional.empty();
     }
-    int closeMarkerPos = delimPos + delimLineLen;
+    int closeMarkerPos = delimPos + crlfDelim.length();
     if (!raw.startsWith("--", closeMarkerPos)) {
       return Optional.empty();
     }
     String trailing = raw.substring(closeMarkerPos + 2);
-    if (!trailing.isEmpty() && !trailing.matches("[ \\t]*(?:\\r?\\n)?")) {
+    if (!trailing.isEmpty() && !"\r\n".equals(trailing)) {
       return Optional.empty();
     }
     byte[] bodyBytes = java.util.Arrays.copyOfRange(rawMultipartBody, bodyStart, delimPos);
-    String json = new String(bodyBytes, StandardCharsets.UTF_8).trim();
+    Optional<String> decoded = decodeStrictUtf8(bodyBytes);
+    if (decoded.isEmpty()) {
+      return Optional.empty();
+    }
+    String json = decoded.get().trim();
     return json.isEmpty() ? Optional.empty() : Optional.of(json);
   }
 

@@ -639,8 +639,8 @@ function syncHostUserIfChanged(conn: HostConnections, nextUser: EnterpriseUser |
   }
   conn.lastSyncedPropUserKey = nextPropKey
   const prev = conn.e1.user
-  const prevRoles = (prev.roles ?? []).join(',')
-  const nextRoles = (nextUser.roles ?? []).join(',')
+  const prevRoles = propRolesFingerprint(prev.roles)
+  const nextRoles = propRolesFingerprint(nextUser.roles)
   if (
     prev.userId !== nextUser.userId ||
     prev.environment !== nextUser.environment ||
@@ -829,7 +829,12 @@ function renderCatalogSelectorBar(options: {
   )
 }
 
-function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: () => void): void {
+function submitInlineReauth(
+  conn: HostConnections,
+  props: E1StackPlayerProps,
+  reauth: ReauthState,
+  render: () => void,
+): void {
   if (conn.e1 === undefined || reauth.username.trim() === '' || reauth.password === '') {
     reauth.error = 'Enter both your JD Edwards user ID and password.'
     render()
@@ -849,7 +854,8 @@ function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: 
       reauth.password = ''
       reauth.busy = false
       conn.reauthOverrideActive = true
-      conn.lastAppliedHostRolesKey = '__unset__'
+      const effectiveRoles = effectiveHostRoles(conn, props.roles)
+      conn.lastAppliedHostRolesKey = propRolesFingerprint(effectiveRoles)
       conn.lastAppliedHostUserKey =
         conn.e1 !== undefined ? propUserFingerprint(conn.e1.user) : undefined
       conn.fencedE1 = undefined
@@ -861,7 +867,13 @@ function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: 
           conn.onStationFenceAcquired,
         )
       }
-      conn.hostController?.completeReauth(conn.fencedE1 ?? conn.e1)
+      const baseForController = conn.fencedE1 ?? conn.e1
+      if (baseForController !== undefined) {
+        conn.hostController?.completeReauth(
+          wrapEffectiveHostEnterpriseOne(baseForController, effectiveRoles),
+          props.operatingContext,
+        )
+      }
       render()
     })
     .catch((caught: unknown) => {
@@ -1171,7 +1183,9 @@ function renderIgnitionHostContent(options: HostContentOptions): RemixNode {
         emitEvent,
         onCardId,
       })}
-      {renderInlineReauthModal(reauth, render, () => submitInlineReauth(conn, reauth, render))}
+      {renderInlineReauthModal(reauth, render, () =>
+        submitInlineReauth(conn, props, reauth, render),
+      )}
     </>
   )
 }

@@ -1746,7 +1746,7 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     expect(recoveredAfterReject.outcome).toBe('confirmed')
   })
 
-  it('Round 10 P0-1, P1-1 & P1-2: legacy reconfirm survives second retry, public recovery preserves truncated runs without spec, and printLabel requires accepted commitment', async () => {
+  it('Round 10 & 11 P1-1/P1-2: legacy reconfirm survives second retry and public recovery/finalizer preserve truncated runs with or without stepsDigest', async () => {
     const { persistNewRunPlanAsync } = await import('./run-store.ts')
     const { buildPersistedRunPlan, runPlanScopeKey } = await import('./run-plan.ts')
     const { buildTransactionExecutionEnvelope } = await import('./execution-envelope.ts')
@@ -1930,5 +1930,308 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     expect(recoveredPublic).toHaveLength(1)
     expect(recoveredPublic[0]?.runId).toBe('tx-trunc-public')
     expect(recoveredPublic[0]?.status).toBe('paused_failed')
+
+    // Round 11 P1-2: Legacy head WITHOUT stepsDigest + truncated steps must ALSO be preserved
+    // by spec-less recoverProjectedRunsAsync AND rejected by finalizeCompletedRunAsync!
+    const { finalizeCompletedRunAsync } = await import('./run-store.ts')
+    const { runHeadScopeKey } = await import('./run-plan.ts')
+    const headKey = runHeadScopeKey(twoStepSpec.meta.id, 'tx-trunc-public')
+    const savedHead = await getJournalIndexRecord(jStore, headKey)
+    expect(savedHead?.status).toBe('ok')
+    if (savedHead?.status === 'ok') {
+      const { stepsDigest: _drop, ...legacyHead } = savedHead.value as Record<string, unknown>
+      await putJournalIndexRecord({
+        store: jStore,
+        scopeKey: headKey,
+        payload: legacyHead,
+        ifMatch: savedHead.revision,
+      })
+    }
+    const recoveredLegacy = await recoverProjectedRunsAsync(twoStepSpec.meta.id, env)
+    expect(recoveredLegacy).toHaveLength(1)
+    expect(recoveredLegacy[0]?.status).toBe('paused_failed')
+    await expect(
+      finalizeCompletedRunAsync(twoStepSpec.meta.id, 'tx-trunc-public', env),
+    ).rejects.toThrow(/steps could not be verified/i)
+  })
+
+  it('Round 11 P0-1/P2-1: reviewed printLabel transaction discloses full ZPL and verifies commitment', async () => {
+    const legacyE1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920', role: 'BUYER' },
+      targetIdentity: 'ais:https://dv.example.com',
+      client: { invoke: vi.fn(async () => ({ jde__status: 'SUCCESS' })) },
+    }
+    const printedZpls: string[] = []
+    const printEnv = {
+      ...createMemoryStackRuntimeEnv('ais:https://dv.example.com', { effectMode: 'live' }),
+      journalStore: createMemoryJournalStore({ durability: 'strict' }),
+      labelPrinter: {
+        async printZpl(req: { readonly zpl: string; readonly copies: number }) {
+          printedZpls.push(req.zpl)
+          return { acknowledged: true as const, jobId: 'job-1', copies: req.copies }
+        },
+      },
+    }
+    const printSpec: StackSpec = {
+      version: 1,
+      meta: { id: 'r11-reviewed-print', title: 'R11 Reviewed Print' },
+      initialCard: 'main',
+      initialState: { lotNo: 'LOT-998877' },
+      orchestrations: {},
+      transactions: {
+        printTx: {
+          label: 'Print Pallet Label',
+          confirmMessage: 'Confirm printing pallet label?',
+          steps: [
+            {
+              id: 'print1',
+              label: 'Print Label',
+              kind: 'printLabel',
+              zplTemplate: '^XA^FO20,20^FD{{state.lotNo}}^FS^XZ',
+              copies: 2,
+            },
+          ],
+        },
+      },
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const printSession = new StackSession(() => undefined, printEnv)
+    printSession.sync(printSpec, legacyE1)
+    const beforePrintConfirm = await printSession.runTransaction('printTx')
+    expect(beforePrintConfirm).toBeUndefined()
+    expect(printedZpls).toHaveLength(0)
+    const confirmFactsText = (printSession.snapshot.pendingConfirm?.facts ?? [])
+      .map((f) => `${f.key}: ${f.value}`)
+      .join('\n')
+    expect(confirmFactsText).toContain('LOT-998877')
+    expect(confirmFactsText).toContain('^PQ2')
+    printSession.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => {
+      expect(printedZpls).toHaveLength(1)
+    })
+    expect(confirmFactsText).toContain(printedZpls[0]!)
+    printSession.dispose()
+  })
+
+  it('Round 11 P0-1 & P1-1 follow-on: media bytes integrity + attachmentIndex, full dialog disclosure (repeatingRows/6+ forEach/7+ steps), and review pause skips onFailure', async () => {
+    const { MEDIA_OBJECT_UPLOAD_SERVICE } = await import('@tamesystems/rondo-host')
+    const { resolveBlobStore } = await import('./blob-store.ts')
+    const store = createMemoryJournalStore({ durability: 'strict' })
+    const env = {
+      ...createMemoryStackRuntimeEnv('ais:https://dv.example.com', { effectMode: 'live' }),
+      journalStore: store,
+    }
+    const uploaded: { moKey: readonly string[]; bytesLen: number }[] = []
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920', role: 'BUYER' },
+      targetIdentity: 'ais:https://dv.example.com',
+      client: {
+        invoke: vi.fn(async () => ({ jde__status: 'SUCCESS', docNo: 'DOC-42' })),
+        callAISService: vi.fn(async (service, payload, opts) => {
+          if (service === MEDIA_OBJECT_UPLOAD_SERVICE) {
+            const p = payload as { readonly moKey: readonly string[] }
+            uploaded.push({ moKey: p.moKey, bytesLen: opts?.files?.[0]?.bytes.byteLength ?? 0 })
+            return { sequence: uploaded.length }
+          }
+          return {}
+        }),
+      },
+    }
+
+    // P0-1a: Tampered blob bytes in storage fail closed before AIS upload!
+    const goodBytes = new Uint8Array([1, 2, 3, 4])
+    const mediaSpec: StackSpec = {
+      version: 1,
+      meta: { id: 'r11-media-tamper', title: 'R11 Media Tamper' },
+      initialCard: 'main',
+      initialState: {
+        woKey: 'WO-100',
+        photos: [
+          { fileName: 'dup.jpg', mimeType: 'image/jpeg', bytes: goodBytes },
+          { fileName: 'dup.jpg', mimeType: 'image/jpeg', bytes: goodBytes },
+        ],
+      },
+      orchestrations: {},
+      transactions: {
+        uploadTx: {
+          label: 'Upload Photos',
+          confirmMessage: 'Upload both photos?',
+          offlineQueueable: true,
+          steps: [
+            {
+              id: 'up',
+              label: 'Upload',
+              kind: 'mediaUpload',
+              structure: 'GT4801A',
+              keyInputs: [{ $state: 'woKey' }],
+              filesStateKey: 'photos',
+            },
+          ],
+        },
+      },
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const mediaSession = new StackSession(() => undefined, env)
+    mediaSession.sync(mediaSpec, e1)
+    await mediaSession.runTransaction('uploadTx', { forceOfflineQueue: true })
+    mediaSession.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => expect(mediaSession.snapshot.journalRuns).toHaveLength(1))
+    const blobId = mediaSession.snapshot.journalRuns[0]!.blobRefs[0]!.blobId
+    // Corrupt stored blob bytes directly in storage while keeping the same blobId key!
+    const rawKey = `e1-stacks.blob.${blobId}`
+    const memStorage = env.storage()!
+    const rawBlob = await memStorage.getItem(rawKey)
+    expect(rawBlob).not.toBeNull()
+    const parsedBlob = JSON.parse(rawBlob!) as Record<string, unknown>
+    parsedBlob['base64'] = btoa('TAMPERED-PAYLOAD')
+    await memStorage.setItem(rawKey, JSON.stringify(parsedBlob))
+    const tamperedSync = await mediaSession.syncQueuedTransactions()
+    expect(tamperedSync[0]?.status).toBe('paused_failed')
+    expect(tamperedSync[0]?.steps[0]?.message).toMatch(/do not match its reviewed content digest/i)
+    expect(uploaded).toHaveLength(0)
+    // Restore authentic bytes and confirm distinct attachmentIndex (0 and 1) both upload!
+    await memStorage.setItem(rawKey, rawBlob!)
+    expect(await resolveBlobStore(env).get(blobId)).toBeDefined()
+    const cleanResume = await mediaSession.resumeJournalRun(tamperedSync[0]!.runId)
+    expect(cleanResume?.status).toBe('completed')
+    expect(uploaded).toHaveLength(2)
+    mediaSession.dispose()
+
+    // P0-1b + P1-1 follow-on: Full dialog disclosure (repeatingRows, 6+ forEach units, 7+ steps)
+    // AND review pause on newly resolved $step.* does NOT fire action.onFailure!
+    const sixLines = Array.from({ length: 6 }, (_, i) => ({
+      lineNo: `L${i + 1}`,
+      qty: (i + 1) * 10,
+    }))
+    const fullSpec: StackSpec = {
+      version: 1,
+      meta: { id: 'r11-full-disclosure', title: 'R11 Full Disclosure' },
+      initialCard: 'main',
+      initialState: {
+        lines: sixLines,
+        repRows: [{ sku: 'SKU-REP-99', qty: 7 }],
+        failedFlag: false,
+      },
+      orchestrations: {
+        mStep: {
+          mode: 'mutation',
+          name: 'ORCH_M',
+          label: 'Mutate',
+          inputFormat: 'inputs',
+          confirmMessage: 'Ok?',
+        },
+        repStep: {
+          mode: 'mutation',
+          name: 'ORCH_REP',
+          label: 'Repeating',
+          inputFormat: 'repeating',
+          confirmMessage: 'Ok?',
+        },
+      },
+      transactions: {
+        bigTx: {
+          label: 'Big TX',
+          confirmMessage: 'Confirm all steps?',
+          steps: [
+            {
+              id: 's1',
+              label: 'S1',
+              kind: 'orchestration',
+              binding: 'repStep',
+              repeatingRowsPath: 'repRows',
+              inputs: { Hdr: 'H1' },
+            },
+            {
+              id: 's2',
+              label: 'S2',
+              kind: 'forEach',
+              rowsPath: 'lines',
+              itemKeyFields: ['lineNo'],
+              binding: 'mStep',
+              inputs: { lineNo: { $item: 'lineNo' }, qty: { $item: 'qty' } },
+            },
+            { id: 's3', label: 'S3', kind: 'orchestration', binding: 'mStep', inputs: { k: '3' } },
+            { id: 's4', label: 'S4', kind: 'orchestration', binding: 'mStep', inputs: { k: '4' } },
+            { id: 's5', label: 'S5', kind: 'orchestration', binding: 'mStep', inputs: { k: '5' } },
+            { id: 's6', label: 'S6', kind: 'orchestration', binding: 'mStep', inputs: { k: '6' } },
+            {
+              id: 's7',
+              label: 'S7',
+              kind: 'orchestration',
+              binding: 'mStep',
+              inputs: { k: 'SEVENTH-STEP-VISIBLE' },
+            },
+          ],
+        },
+        pauseTx: {
+          label: 'Pause TX',
+          confirmMessage: 'Confirm pause tx?',
+          steps: [
+            { id: 'p1', label: 'P1', kind: 'orchestration', binding: 'mStep', inputs: { a: '1' } },
+            {
+              id: 'p2',
+              label: 'P2',
+              kind: 'orchestration',
+              binding: 'mStep',
+              inputs: { doc: { $step: 'p1.docNo' } },
+            },
+          ],
+        },
+      },
+      cards: [
+        {
+          id: 'main',
+          title: 'Main',
+          blocks: [
+            {
+              kind: 'actions',
+              id: 'acts',
+              buttons: [
+                {
+                  id: 'b-pause',
+                  label: 'Run Pause TX',
+                  variant: 'primary',
+                  actions: [
+                    {
+                      type: 'runTransaction',
+                      transactionId: 'pauseTx',
+                      confirm: true,
+                      onFailure: [{ type: 'setState', key: 'failedFlag', value: true }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const bigSession = new StackSession(() => undefined, env)
+    bigSession.sync(fullSpec, e1)
+    await bigSession.runTransaction('bigTx')
+    const factsText = (bigSession.snapshot.pendingConfirm?.facts ?? [])
+      .map((f) => `${f.key}: ${f.value}`)
+      .join('\n')
+    expect(factsText).toContain('SKU-REP-99')
+    expect(factsText).toContain('L6(lineNo=L6, qty=60)')
+    expect(factsText).toContain('SEVENTH-STEP-VISIBLE')
+    bigSession.dismissConfirm()
+
+    // Trigger pauseTx via button action; Step 1 succeeds and Step 2 pauses for review ->
+    // action.onFailure MUST NOT run!
+    await bigSession.runActions([
+      {
+        type: 'runTransaction',
+        transactionId: 'pauseTx',
+        confirm: true,
+        onFailure: [{ type: 'setState', key: 'failedFlag', value: true }],
+      },
+    ])
+    expect(bigSession.snapshot.pendingConfirm).toBeDefined()
+    bigSession.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => expect(bigSession.snapshot.journalRuns).toHaveLength(1))
+    expect(bigSession.snapshot.journalRuns[0]?.status).toBe('paused_failed')
+    expect(bigSession.snapshot.state['failedFlag']).toBe(false)
+    bigSession.dispose()
   })
 })

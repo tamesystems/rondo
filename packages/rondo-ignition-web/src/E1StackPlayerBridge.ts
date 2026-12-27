@@ -556,8 +556,24 @@ export class E1StackPlayerBridge extends React.Component<
     return this.#requestGatewayTagWrite(tagKey, value, context)
   }
 
+  #currentStationKey(): string {
+    return this.props.props.stationKey?.trim() || 'hmi-station'
+  }
+
+  #isSameStationBinding(
+    startStationKey: string,
+    startClearStationFenceRef: (() => void) | undefined,
+  ): boolean {
+    return (
+      this.#currentStationKey() === startStationKey &&
+      this.#clearStationFence === startClearStationFenceRef
+    )
+  }
+
   async #ensureTagWriteStationFence(
     tagKey: string,
+    startStationKey: string,
+    startClearStationFenceRef: (() => void) | undefined,
   ): Promise<
     | { readonly ok: true; readonly generation: number | undefined }
     | { readonly ok: false; readonly result: TagWriteResult }
@@ -568,13 +584,16 @@ export class E1StackPlayerBridge extends React.Component<
     const tokenBeforeAcquire = this.#perspectiveSessionToken
     try {
       const generation = await this.#acquireStationFence()
-      if (this.#perspectiveSessionToken !== tokenBeforeAcquire) {
-        this.#stationFenceGeneration = undefined
+      const sameStation = this.#isSameStationBinding(startStationKey, startClearStationFenceRef)
+      if (!sameStation || this.#perspectiveSessionToken !== tokenBeforeAcquire) {
+        if (sameStation) {
+          this.#stationFenceGeneration = undefined
+        }
         return {
           ok: false,
           result: {
             status: 'rejected',
-            message: `Perspective session rotated while acquiring station fence for "${tagKey}"; retry required.`,
+            message: `Station or Perspective session changed while acquiring station fence for "${tagKey}"; retry required.`,
           },
         }
       }
@@ -583,7 +602,9 @@ export class E1StackPlayerBridge extends React.Component<
       }
       return { ok: true, generation }
     } catch (caught: unknown) {
-      this.#stationFenceGeneration = undefined
+      if (this.#isSameStationBinding(startStationKey, startClearStationFenceRef)) {
+        this.#stationFenceGeneration = undefined
+      }
       return {
         ok: false,
         result: {
@@ -594,6 +615,22 @@ export class E1StackPlayerBridge extends React.Component<
     }
   }
 
+  #buildTagWriteIds(
+    tagKey: string,
+    context?: { readonly scopeKey: string; readonly attemptId: string },
+  ) {
+    this.#tagWriteSeq += 1
+    const suffix = `${this.#tagWriteSeq}-${Date.now().toString(36)}`
+    const requestId = `tagw-${suffix}`
+    const stackScope = this.props.props.stackId?.trim() || 'hmi'
+    return {
+      requestId,
+      scopeKey: context?.scopeKey?.trim() || `plc-tag:${stackScope}:${tagKey}`,
+      attemptId: context?.attemptId?.trim() || requestId,
+      ackSeqId: `ack-${suffix}`,
+    }
+  }
+
   async #requestGatewayTagWrite(
     tagKey: string,
     value: unknown,
@@ -601,22 +638,16 @@ export class E1StackPlayerBridge extends React.Component<
   ): Promise<TagWriteResult> {
     const delegate = this.props.store?.delegate
     if (delegate === undefined) {
-      return {
-        status: 'rejected',
-        message: COMPONENT_STORE_DELEGATE_UNAVAILABLE_MESSAGE,
-      }
+      return { status: 'rejected', message: COMPONENT_STORE_DELEGATE_UNAVAILABLE_MESSAGE }
     }
-    const fenced = await this.#ensureTagWriteStationFence(tagKey)
+    const stationKey = this.#currentStationKey()
+    const clearStationFenceRef = this.#clearStationFence
+    const fenced = await this.#ensureTagWriteStationFence(tagKey, stationKey, clearStationFenceRef)
     if (!fenced.ok) {
       return fenced.result
     }
     const stationFenceGeneration = fenced.generation
-    this.#tagWriteSeq += 1
-    const requestId = `tagw-${this.#tagWriteSeq}-${Date.now().toString(36)}`
-    const stackScope = this.props.props.stackId?.trim() || 'hmi'
-    const scopeKey = context?.scopeKey?.trim() || `plc-tag:${stackScope}:${tagKey}`
-    const attemptId = context?.attemptId?.trim() || requestId
-    const ackSeqId = `ack-${this.#tagWriteSeq}-${Date.now().toString(36)}`
+    const { requestId, scopeKey, attemptId, ackSeqId } = this.#buildTagWriteIds(tagKey, context)
     return new Promise<TagWriteResult>((resolve) => {
       const timer = setTimeout(() => {
         this.#settlePendingTagWrite(requestId, {
@@ -624,8 +655,6 @@ export class E1StackPlayerBridge extends React.Component<
           message: `Ignition Gateway did not return a tag write result for "${tagKey}" within ${GATEWAY_TAG_WRITE_TIMEOUT_MS} ms. Verify the tag value before retrying.`,
         })
       }, GATEWAY_TAG_WRITE_TIMEOUT_MS)
-      const stationKey = this.props.props.stationKey?.trim() || 'hmi-station'
-      const clearStationFenceRef = this.#clearStationFence
       this.#pendingTagWrites.set(requestId, {
         tagKey,
         stationKey,

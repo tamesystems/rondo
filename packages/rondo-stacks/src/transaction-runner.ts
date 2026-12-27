@@ -6,6 +6,7 @@ import {
 import { assertNever, type EnterpriseOne } from '@tamesystems/rondo-host'
 
 import {
+  computeBlobContentId,
   releaseBlobOwnerBestEffort,
   type BlobOwner,
   type BlobUploadInput,
@@ -701,13 +702,27 @@ async function dispatchSingleBlobUploadAttempt(options: {
     }
 > {
   const { attempt, step, ref, keyValues, stored, hooks, markRemoteAttempted } = options
+  const actualBlobId = computeBlobContentId({
+    bytes: stored.bytes,
+    fileName: stored.fileName,
+    mimeType: stored.mimeType,
+  })
+  if (actualBlobId !== ref.blobId) {
+    return {
+      outcome: 'rejected',
+      dispatch: 'not-sent',
+      message: `Staged attachment "${stored.fileName}" bytes do not match its reviewed content digest; re-stage and confirm again.`,
+    }
+  }
   const verified = verifyHookEffectCommitment(hooks, {
-    commitmentKey: `${step.id}\0blob:${ref.blobId}`,
+    commitmentKey: `${step.id}\0blob:${ref.attachmentIndex}:${ref.blobId}`,
     destination: `F00165:${step.structure}`,
     canonicalPayload: {
       structure: step.structure,
       moKey: keyValues,
-      blobId: ref.blobId,
+      attachmentIndex: ref.attachmentIndex,
+      blobId: actualBlobId,
+      contentDigest: actualBlobId,
       fileName: stored.fileName,
       mimeType: stored.mimeType,
     },

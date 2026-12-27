@@ -321,4 +321,69 @@ describe('R9-C Perspective client ComponentStoreDelegate tag write results', () 
       mounted.unmount()
     }
   })
+
+  it('Round 11 P1-6: switching stationKey during in-flight fence acquisition rejects the stale write and preserves replacement station generation', async () => {
+    let releaseStationAFence: (() => void) | undefined
+    const mounted = mountBridge({
+      stationKey: 'line-01',
+      fetch: async (input) => {
+        const url = input instanceof Request ? input.url : String(input)
+        if (url.includes('/stations/line-01/fence')) {
+          await new Promise<void>((resolve) => {
+            releaseStationAFence = resolve
+          })
+          return new Response(
+            JSON.stringify({
+              stationKey: 'line-01',
+              sessionId: 'sess-1',
+              generation: 99,
+              updatedAtMs: Date.now(),
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/stations/line-02/fence')) {
+          return new Response(
+            JSON.stringify({
+              stationKey: 'line-02',
+              sessionId: 'sess-1',
+              generation: 2,
+              updatedAtMs: Date.now(),
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response('', { status: 404 })
+      },
+    })
+    try {
+      // Start tag write on line-01 (pauses inside fence acquisition)
+      const staleWrite = mounted.bridge.writeTag('completeAck', true)
+      await vi.waitFor(() => expect(releaseStationAFence).toBeDefined())
+
+      // Switch station to line-02 while line-01 fence acquisition is still in flight
+      ;(mounted.bridge.props.props as { stationKey: string }).stationKey = 'line-02'
+      mounted.bridge.componentDidUpdate()
+
+      // Resolve line-01 fence acquisition late — MUST reject and MUST NOT overwrite line-02's generation
+      releaseStationAFence?.()
+      await expect(staleWrite).resolves.toMatchObject({
+        status: 'rejected',
+        message: expect.stringMatching(/station or perspective session changed/i),
+      })
+
+      // Write on line-02 acquires generation 2 (not stale 99 from line-01)
+      const freshWrite = mounted.bridge.writeTag('completeAck', true)
+      await vi.waitFor(() => expect(mounted.sent.length).toBe(1))
+      expect(mounted.sent[0]?.eventObject['stationFenceGeneration']).toBe(2)
+      mounted.delegate.handleEvent('onTagWriteResult', {
+        requestId: mounted.sent[0]?.eventObject['requestId'] as string,
+        tagKey: 'completeAck',
+        ok: true,
+      })
+      await expect(freshWrite).resolves.toEqual({ status: 'confirmed' })
+    } finally {
+      mounted.unmount()
+    }
+  })
 })

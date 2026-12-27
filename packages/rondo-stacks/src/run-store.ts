@@ -273,7 +273,11 @@ function isTruncatedOrMismatchedCompletedRun(
   if (head?.stepsDigest !== undefined && computeCanonicalDigest(plan.steps) !== head.stepsDigest) {
     return true
   }
-  return spec !== undefined && !RP.verifyPersistedPlanStepsMatchSpec(plan, spec)
+  if (spec !== undefined) {
+    return !RP.verifyPersistedPlanStepsMatchSpec(plan, spec)
+  }
+  // Without `spec`, a legacy head lacking `stepsDigest` cannot prove `plan.steps` was not truncated.
+  return head?.stepsDigest === undefined
 }
 
 export async function recoverProjectedRunsForSpecAsync(
@@ -344,6 +348,16 @@ export async function finalizeCompletedRunAsync(s: S, id: string, env: Env) {
   }
   if (cur.run.status !== 'completed') {
     const msg = `Cannot finalize "${id}" with status "${cur.run.status}".`
+    throw conflict(msg, RP.runPlanScopeKey(s, id))
+  }
+  const headRes = await RP.readRunHeadAsync(s, id, st)
+  const head = headRes !== null && headRes !== 'corrupt' ? headRes.head : undefined
+  if (
+    cur.plan.steps.length === 0 ||
+    head?.stepsDigest === undefined ||
+    computeCanonicalDigest(cur.plan.steps) !== head.stepsDigest
+  ) {
+    const msg = `Refusing to finalize "${id}": persisted plan steps could not be verified against the run head digest.`
     throw conflict(msg, RP.runPlanScopeKey(s, id))
   }
   await toGc(s, id, 'completed', st, env.now())

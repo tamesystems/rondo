@@ -7,7 +7,12 @@ import {
   type ClaimedAttempt,
   type JournalRecord,
 } from '@tamesystems/durable-effects'
-import { JdeConfigurationError } from '@tamesystems/jde-wire'
+import {
+  isSensitiveFieldKey,
+  JdeConfigurationError,
+  REDACTED_VALUE,
+  redactInlineSecrets,
+} from '@tamesystems/jde-wire'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
 import { enforceSessionApprovalPep, findGoverningApprovalPolicy } from './approval-pep.ts'
@@ -20,7 +25,7 @@ import {
 } from './bulk-recovery.ts'
 import { classifyThrown } from './classify.ts'
 import { extractRowsForCompare } from './compare.ts'
-import { evaluateExpr, evaluateText, type EvalContext } from './eval.ts'
+import { evaluateExpr, evaluateText, formatDisplayValue, type EvalContext } from './eval.ts'
 import {
   buildOfflineExecutionEnvelope,
   buildTransactionExecutionEnvelope,
@@ -611,7 +616,7 @@ function stepMissingAcceptedCommitment(options: {
         rehydrateAcceptedStepCommitment(
           plan.specId,
           plan.runId,
-          `${step.id}\0blob:${ref.blobId}`,
+          `${step.id}\0blob:${ref.attachmentIndex}:${ref.blobId}`,
         ) === undefined,
     )
   }
@@ -739,6 +744,17 @@ function promptReloadReviewConfirmation(options: {
   })
 }
 
+const STEP_REVIEW_REQUIRED_MESSAGE =
+  'Review required before sending: operator confirmation is required for this resolved step effect; review and confirm before continuing.'
+
+function isPausedAwaitingStepReview(run: JournalRunRecord | undefined): boolean {
+  if (run?.status !== 'paused_failed') {
+    return false
+  }
+  const activeStep = run.steps[run.currentStepIndex]
+  return activeStep?.message?.startsWith(STEP_REVIEW_REQUIRED_MESSAGE) === true
+}
+
 function resolveVerifiedStepCommitment(options: {
   readonly spec: StackSpec
   readonly transaction: NonNullable<StackSpec['transactions']>[string]
@@ -779,10 +795,9 @@ function resolveVerifiedStepCommitment(options: {
     return rehydrated ?? rawReviewedCommitment
   }
   if (trustedReview === undefined || rehydrated === undefined) {
-    throw new JdeConfigurationError(
-      'Refusing write dispatch: operator confirmation is required for this resolved step effect; review and confirm before continuing.',
-      { domainCode: 'COMMITMENT_MISMATCH' },
-    )
+    throw new JdeConfigurationError(STEP_REVIEW_REQUIRED_MESSAGE, {
+      domainCode: 'COMMITMENT_MISMATCH',
+    })
   }
   return rehydrated
 }
@@ -2230,7 +2245,10 @@ export async function syncSessionQueuedTransactions(
   return synced ?? []
 }
 
-type MediaBlobDescriptor = Pick<JournalBlobRef, 'stepId' | 'blobId' | 'fileName' | 'mimeType'>
+type MediaBlobDescriptor = Pick<
+  JournalBlobRef,
+  'stepId' | 'attachmentIndex' | 'blobId' | 'fileName' | 'mimeType'
+>
 
 function isBlobUploadCandidate(
   value: unknown,
@@ -2262,14 +2280,17 @@ function resolveMediaUploadBlobDescriptors(
     return []
   }
   const derived: MediaBlobDescriptor[] = []
+  let attachmentIndex = 0
   for (const candidate of rawFiles) {
     if (isBlobUploadCandidate(candidate)) {
       derived.push({
         stepId: step.id,
+        attachmentIndex,
         blobId: computeBlobContentId(candidate),
         fileName: candidate.fileName,
         mimeType: candidate.mimeType,
       })
+      attachmentIndex += 1
     }
   }
   return derived
@@ -2284,7 +2305,9 @@ function summarizeMediaStepInputs(
   ctx: EvalContext,
   blobRefs: readonly MediaBlobDescriptor[],
 ): Readonly<Record<string, unknown>> {
-  const files = resolveMediaUploadBlobDescriptors(step, ctx, blobRefs).map((r) => r.fileName)
+  const files = resolveMediaUploadBlobDescriptors(step, ctx, blobRefs).map(
+    (r) => `#${r.attachmentIndex + 1} ${r.fileName} (${r.mimeType})`,
+  )
   const keyReady = areStepDependenciesSatisfied(step, spec.derived, ctx.steps)
   const moKey = keyReady ? step.keyInputs.map((expr) => evaluateText(expr, ctx)).join('|') : ''
   return {
@@ -2311,10 +2334,69 @@ function summarizePrintStepInputs(
     return {}
   }
   const endpoint = step.printerEndpoint ? evaluateText(step.printerEndpoint, ctx).trim() : ''
-  return { copies: job.copies, ...(endpoint !== '' ? { endpoint } : {}) }
+  return { copies: job.copies, ...(endpoint !== '' ? { endpoint } : {}), zpl: job.zpl }
 }
 
-function summarizeNonOrchestrationStepInputs(
+function summarizeOrchestrationStepInputs(
+  spec: StackSpec,
+  step: Extract<
+    NonNullable<StackSpec['transactions']>[string]['steps'][number],
+    { kind: 'orchestration' }
+  >,
+  ctx: EvalContext,
+): Readonly<Record<string, unknown>> {
+  const baseInputs = step.inputs !== undefined ? resolveInputs(step.inputs, ctx) : {}
+  if (step.repeatingRowsPath === undefined) {
+    return baseInputs
+  }
+  const binding = spec.orchestrations[step.binding]
+  if (binding === undefined || !areStepDependenciesSatisfied(step, spec.derived, ctx.steps)) {
+    return baseInputs
+  }
+  const prepared = prepareOrchestrationStepPayload(step, binding, ctx)
+  if (!prepared.ok) {
+    return baseInputs
+  }
+  return {
+    ...baseInputs,
+    repeatingRows: JSON.stringify(prepared.frozenPayload),
+  }
+}
+
+function formatPlannedStepInputsForConfirmation(inputs: Readonly<Record<string, unknown>>): string {
+  const entries = Object.entries(inputs)
+  if (entries.length === 0) {
+    return ''
+  }
+  return entries
+    .map(([key, value]) => {
+      if (isSensitiveFieldKey(key)) {
+        return `${key}=${REDACTED_VALUE}`
+      }
+      const text = redactInlineSecrets(formatDisplayValue(value))
+      return `${key}=${text}`
+    })
+    .join(', ')
+}
+
+function summarizeForEachStepInputs(
+  stagedForEachUnits?: readonly {
+    readonly unitKey: string
+    readonly resolvedInputs: Readonly<Record<string, unknown>>
+  }[],
+): Readonly<Record<string, unknown>> {
+  if (stagedForEachUnits === undefined || stagedForEachUnits.length === 0) {
+    return {}
+  }
+  return {
+    units: stagedForEachUnits.length,
+    unitPayloads: stagedForEachUnits
+      .map((u) => `${u.unitKey}(${formatPlannedStepInputsForConfirmation(u.resolvedInputs)})`)
+      .join('; '),
+  }
+}
+
+function summarizeStepResolvedInputs(
   spec: StackSpec,
   step: NonNullable<StackSpec['transactions']>[string]['steps'][number],
   ctx: EvalContext,
@@ -2324,22 +2406,18 @@ function summarizeNonOrchestrationStepInputs(
     readonly resolvedInputs: Readonly<Record<string, unknown>>
   }[],
 ): Readonly<Record<string, unknown>> {
-  if (step.kind === 'mediaUpload') {
-    return summarizeMediaStepInputs(spec, step, ctx, blobRefs)
+  switch (step.kind) {
+    case 'orchestration':
+      return summarizeOrchestrationStepInputs(spec, step, ctx)
+    case 'forEach':
+      return summarizeForEachStepInputs(stagedForEachUnits)
+    case 'mediaUpload':
+      return summarizeMediaStepInputs(spec, step, ctx, blobRefs)
+    case 'printLabel':
+      return summarizePrintStepInputs(spec, step, ctx)
+    case 'freshness':
+      return step.inputs !== undefined ? resolveInputs(step.inputs, ctx) : {}
   }
-  if (step.kind === 'printLabel') {
-    return summarizePrintStepInputs(spec, step, ctx)
-  }
-  if (step.kind === 'forEach' && stagedForEachUnits && stagedForEachUnits.length > 0) {
-    return {
-      units: stagedForEachUnits.length,
-      unitKeys: stagedForEachUnits
-        .slice(0, 5)
-        .map((u) => u.unitKey)
-        .join(', '),
-    }
-  }
-  return {}
 }
 
 function summarizePlannedTransactionStep(
@@ -2354,10 +2432,7 @@ function summarizePlannedTransactionStep(
 ) {
   const bindingKey = 'binding' in step ? step.binding : undefined
   const binding = bindingKey !== undefined ? spec.orchestrations[bindingKey] : undefined
-  const resolvedInputs =
-    'inputs' in step && step.inputs !== undefined
-      ? resolveInputs(step.inputs, ctx)
-      : summarizeNonOrchestrationStepInputs(spec, step, ctx, blobRefs, stagedForEachUnits)
+  const resolvedInputs = summarizeStepResolvedInputs(spec, step, ctx, blobRefs, stagedForEachUnits)
   const destination =
     binding?.name ??
     bindingKey ??
@@ -2523,20 +2598,23 @@ function addMediaAndPrintStepCommitments(options: {
   if (step.kind === 'mediaUpload') {
     const moKey = step.keyInputs.map((expr) => evaluateText(expr, ctx))
     for (const ref of resolveMediaUploadBlobDescriptors(step, ctx, blobRefs)) {
-      commitments[`${step.id}\0blob:${ref.blobId}`] = buildSessionEffectCommitment({
-        ...baseAuthority,
-        destination: `F00165:${step.structure}`,
-        canonicalPayload: {
-          structure: step.structure,
-          moKey,
-          blobId: ref.blobId,
-          fileName: ref.fileName,
-          mimeType: ref.mimeType,
-        },
-        title: step.label,
-        facts,
-        now,
-      })
+      commitments[`${step.id}\0blob:${ref.attachmentIndex}:${ref.blobId}`] =
+        buildSessionEffectCommitment({
+          ...baseAuthority,
+          destination: `F00165:${step.structure}`,
+          canonicalPayload: {
+            structure: step.structure,
+            moKey,
+            attachmentIndex: ref.attachmentIndex,
+            blobId: ref.blobId,
+            contentDigest: ref.blobId,
+            fileName: ref.fileName,
+            mimeType: ref.mimeType,
+          },
+          title: step.label,
+          facts,
+          now,
+        })
     }
     return
   }
@@ -2643,6 +2721,18 @@ function resolveForEachPreviewUnits(options: {
   return prepared.ok ? prepared.subUnits : undefined
 }
 
+function isMutatingPlannedStep(
+  step: NonNullable<StackSpec['transactions']>[string]['steps'][number],
+  isMutation: boolean,
+): boolean {
+  return (
+    isMutation ||
+    step.kind === 'mediaUpload' ||
+    step.kind === 'printLabel' ||
+    step.kind === 'forEach'
+  )
+}
+
 function collectPlannedTransactionStepsAndFacts(options: {
   readonly spec: StackSpec
   readonly tx: NonNullable<StackSpec['transactions']>[string]
@@ -2668,15 +2758,11 @@ function collectPlannedTransactionStepsAndFacts(options: {
           })
         : undefined
     const info = summarizePlannedTransactionStep(spec, step, ctx, previewBlobRefs, stagedUnits)
-    const isMutatingKind =
-      info.isMutation ||
-      step.kind === 'mediaUpload' ||
-      step.kind === 'printLabel' ||
-      step.kind === 'forEach'
-    if (isMutatingKind && baseFacts.length < 7) {
+    const isAlreadyConfirmed = recovery?.run?.steps[idx]?.status === 'confirmed'
+    if (isMutatingPlannedStep(step, info.isMutation) && !isAlreadyConfirmed) {
       baseFacts.push({
         key: `Step ${idx + 1} (${info.destination})`,
-        value: summarizeInputs(info.resolvedInputs) || step.label,
+        value: formatPlannedStepInputsForConfirmation(info.resolvedInputs) || step.label,
       })
     }
     return {
@@ -2780,6 +2866,18 @@ function promptTxConfirmation(options: {
   })
 }
 
+function shouldRunTransactionFailureActions(
+  result: JournalRunRecord | undefined,
+  onFailure: readonly StackAction[] | undefined,
+): onFailure is readonly StackAction[] {
+  return (
+    result?.status === 'paused_failed' &&
+    !isPausedAwaitingStepReview(result) &&
+    onFailure !== undefined &&
+    onFailure.length > 0
+  )
+}
+
 export async function runSessionTransactionAction(
   host: SessionControllerHost,
   spec: StackSpec,
@@ -2806,7 +2904,7 @@ export async function runSessionTransactionAction(
     if (ok && action.onSuccess) {
       return (await host.runActions(action.onSuccess, item)) === 'completed'
     }
-    if (result?.status === 'paused_failed' && action.onFailure && action.onFailure.length > 0) {
+    if (shouldRunTransactionFailureActions(result, action.onFailure)) {
       await host.runActions(action.onFailure, item)
     }
     return ok
