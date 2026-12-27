@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import { createOfflineStudioClient, readStudioComponentTree } from './core.ts'
+import { parseOverlayPolicy } from './overlay-policy.ts'
+import {
+  assertEditableDocPatches,
+  openWorkbenchDoc,
+  pushWorkbenchPatches,
+} from './workbench-doc.ts'
+
+describe('Codex P1 #7 & P2 #2 Closure — OverlayPolicy Wildcard Rejection & Save-Time Tools Evidence Revalidation', () => {
+  it('P1 #7: parseOverlayPolicy rejects blanket wildcard patterns that suppress all drift', () => {
+    for (const pattern of ['*', '**', '.*', '.+', '**/*']) {
+      expect(() =>
+        parseOverlayPolicy({
+          version: 1,
+          name: 'blanket',
+          rules: [{ id: 'r1', reason: 'suppress all', pathPattern: pattern }],
+        }),
+      ).toThrow(/non-wildcard/i)
+    }
+
+    // Scoped path pattern still parses cleanly.
+    const valid = parseOverlayPolicy({
+      version: 1,
+      name: 'scoped',
+      rules: [{ id: 'r1', reason: 'allow target host', pathPattern: 'connection.host' }],
+    })
+    expect(valid.rules).toHaveLength(1)
+  })
+
+  it('P2 #2: assertEditableDocPatches revalidates restored draft patches once live toolsVersion resolves', async () => {
+    const client = createOfflineStudioClient()
+    const tree = await readStudioComponentTree(client, 'orchestration')
+    const first = tree.items[0]
+    expect(first).toBeDefined()
+    if (first === undefined) {
+      return
+    }
+    const single = await client.getSingleUdo('ORCH', first.omwObjectName)
+
+    // Open doc before async live toolsVersion resolves, and add an unverified patch.
+    const doc = openWorkbenchDoc({
+      family: 'orchestration',
+      single,
+    })
+    const patched = pushWorkbenchPatches(doc, [
+      { op: 'set', path: ['unverifiedCustomWireField'], value: 'draft-value' },
+    ])
+
+    // Once live toolsVersion arrives, assertEditableDocPatches must fail closed before Save.
+    const withLiveTools = { ...patched, toolsVersion: '9.2.26.2' }
+    expect(() => assertEditableDocPatches(withLiveTools)).toThrow(/blocked|unverified|wire/i)
+  })
+})

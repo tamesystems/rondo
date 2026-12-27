@@ -393,17 +393,20 @@ async function runHostOpenStack(
 function applyReauthOperatingContext(
   state: HostControllerState,
   nextId: string,
-  identityChanged: boolean,
+  authorityChanged: boolean,
   nextOperatingContext: HostOperatingContext | undefined,
 ): void {
   if (nextOperatingContext !== undefined) {
+    const branchChanged =
+      (nextOperatingContext.branchPlant ?? '').trim() !==
+      (state.operatingContext.branchPlant ?? '').trim()
     const entitlementsChanged = !sameStringList(
       nextOperatingContext.entitlements,
       state.operatingContext.entitlements,
     )
-    const nextEpoch =
-      identityChanged || entitlementsChanged ? state.scopeEpoch + 1 : state.scopeEpoch
-    if (entitlementsChanged && !identityChanged) {
+    const needsEpochBump = authorityChanged || branchChanged || entitlementsChanged
+    const nextEpoch = needsEpochBump ? state.scopeEpoch + 1 : state.scopeEpoch
+    if (needsEpochBump && !authorityChanged) {
       state.scopeEpoch = nextEpoch
     }
     state.operatingContext = nextOperatingContext
@@ -417,8 +420,8 @@ function applyReauthOperatingContext(
         : undefined
     return
   }
-  if (identityChanged) {
-    // GC-10.3: atomically clear prior operator's entitlements on identity change; preserve host branch allowlist.
+  if (authorityChanged) {
+    // GC-10.3: atomically clear prior operator's entitlements on identity/role change; preserve host branch allowlist.
     state.operatingContext = {
       ...state.operatingContext,
       entitlements: undefined,
@@ -434,24 +437,33 @@ function applyCompleteReauth(
   nextOperatingContext?: HostOperatingContext,
 ): void {
   const prevId = normalizeHostIdentity(state.e1)
+  const prevRole = (state.e1.user.role ?? '').trim().toUpperCase()
   const nextId = nextEnterpriseOne !== undefined ? normalizeHostIdentity(nextEnterpriseOne) : prevId
+  const nextRole =
+    nextEnterpriseOne !== undefined
+      ? (nextEnterpriseOne.user.role ?? '').trim().toUpperCase()
+      : prevRole
   const identityChanged = nextId !== prevId
+  const roleChanged = nextRole !== prevRole
+  const authorityChanged = identityChanged || roleChanged
   if (nextEnterpriseOne !== undefined) {
     state.e1 = nextEnterpriseOne
   }
-  applyReauthOperatingContext(state, nextId, identityChanged, nextOperatingContext)
+  applyReauthOperatingContext(state, nextId, authorityChanged, nextOperatingContext)
   state.reauthMessage = undefined
   state.error = undefined
-  if (identityChanged) {
+  if (authorityChanged) {
     state.requestEpoch += 1
     state.scopeEpoch += 1
-    state.catalog = []
-    state.catalogWarnings = []
-    state.activeEntry = undefined
-    if (mode === 'catalog') {
-      state.activeSpec = undefined
-      transitionHost(state, { type: 'BACK_TO_CATALOG' })
-      return
+    if (identityChanged) {
+      state.catalog = []
+      state.catalogWarnings = []
+      state.activeEntry = undefined
+      if (mode === 'catalog') {
+        state.activeSpec = undefined
+        transitionHost(state, { type: 'BACK_TO_CATALOG' })
+        return
+      }
     }
   }
   transitionHost(
@@ -568,11 +580,13 @@ export function createStackHostController(
         activeEntry: state.activeEntry,
         activeSpec: state.activeSpec,
         operatingContext:
-          state.entitlementSnapshot !== undefined
+          state.entitlementSnapshot !== undefined || state.scopeEpoch > 1
             ? {
                 ...state.operatingContext,
-                entitlementSnapshot: state.entitlementSnapshot,
                 scopeEpoch: state.scopeEpoch,
+                ...(state.entitlementSnapshot !== undefined
+                  ? { entitlementSnapshot: state.entitlementSnapshot }
+                  : {}),
               }
             : state.operatingContext,
         ...(state.entitlementSnapshot !== undefined
@@ -654,6 +668,13 @@ export function createStackHostController(
       if ((state.operatingContext.branchPlant ?? '').trim() !== clean) {
         state.operatingContext = { ...state.operatingContext, branchPlant: clean }
         state.scopeEpoch += 1
+        if (state.entitlementSnapshot !== undefined) {
+          state.entitlementSnapshot = createEntitlementSnapshot({
+            epoch: state.scopeEpoch,
+            identityKey: normalizeHostIdentity(state.e1),
+            entitlements: state.entitlementSnapshot.entitlements,
+          })
+        }
         notify()
       }
       return true

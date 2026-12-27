@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Pure HTTP route controller for {@code /data/e1-stacks/*}. Enforces authenticated sessions,
@@ -193,6 +194,7 @@ public final class E1StacksRouteCore {
   private final Path trustConfigFile;
   private final TagAllowlistPolicy tagPolicy;
   private final TagQualityReader tagQualityReader;
+  private final ConcurrentHashMap<String, Long> lastHeartbeatCounters = new ConcurrentHashMap<>();
 
   @FunctionalInterface
   public interface TagQualityReader {
@@ -295,7 +297,11 @@ public final class E1StacksRouteCore {
     ParsedOperationFence fence = readOperationFence(req, body);
     boolean readOnlyAllowed = isExplicitReadOnlyInvoke(profile, route, mode, payload, fence);
     if (!readOnlyAllowed) {
-      HttpRes qualityError = verifyGatewayTagQualityGate();
+      HttpRes stationFenceError = verifyGatewayStationFence(req, stationKey, body);
+      if (stationFenceError != null) {
+        return stationFenceError;
+      }
+      HttpRes qualityError = verifyGatewayTagQualityGate(stationKey);
       if (qualityError != null) {
         return qualityError;
       }
@@ -375,7 +381,11 @@ public final class E1StacksRouteCore {
     boolean readOnlyAllowed =
         isDownload && !fence.hasAnyField() && "read".equalsIgnoreCase(mode) && profile.isReadOnlyOrchestration(name);
     if (!readOnlyAllowed) {
-      HttpRes qualityError = verifyGatewayTagQualityGate();
+      HttpRes stationFenceError = verifyGatewayStationFence(req, stationKey, meta);
+      if (stationFenceError != null) {
+        return stationFenceError;
+      }
+      HttpRes qualityError = verifyGatewayTagQualityGate(stationKey);
       if (qualityError != null) {
         return qualityError;
       }
@@ -418,7 +428,89 @@ public final class E1StacksRouteCore {
     }
   }
 
-  private HttpRes verifyGatewayTagQualityGate() {
+  /** Acquires the Gateway-owned monotonic station fence for the caller's Perspective session. */
+  public HttpRes handleAcquireStationFence(HttpReq req, String stationKey) {
+    HttpRes guard = enforceSessionAndCsrf(req, true);
+    if (guard != null) {
+      return guard;
+    }
+    String cleanStation = pickFirstNonBlank(stationKey, req.stationHeader());
+    if (cleanStation.isEmpty()) {
+      return HttpRes.error(400, "BAD_REQUEST", "stationKey is required to acquire a station fence.");
+    }
+    CheckpointStore.StationFenceRecord record =
+        checkpointStore.acquireStationFence(cleanStation, req.caller().sessionId());
+    JsonObject out = new JsonObject();
+    out.addProperty("stationKey", record.stationKey());
+    out.addProperty("sessionId", record.activeSessionId());
+    out.addProperty("generation", record.generation());
+    out.addProperty("updatedAtMs", record.updatedAtMs());
+    return HttpRes.json(200, out);
+  }
+
+  /** Revokes the active station fence across all sessions and records an immutable audit row. */
+  public HttpRes handleForceUnlockStation(HttpReq req, String stationKey) {
+    HttpRes guard = enforceSessionAndCsrf(req, true);
+    if (guard != null) {
+      return guard;
+    }
+    String cleanStation = pickFirstNonBlank(stationKey, req.stationHeader());
+    if (cleanStation.isEmpty()) {
+      return HttpRes.error(400, "BAD_REQUEST", "stationKey is required to force-unlock a station.");
+    }
+    JsonObject body = parseObject(req.bodyJson());
+    String actorId =
+        pickFirstNonBlank(
+            readString(body, "actorId"),
+            req.caller().userId() != null ? req.caller().userId() : req.caller().sessionId());
+    String reason = readString(body, "reason");
+    CheckpointStore.StationForceUnlockAudit audit =
+        checkpointStore.forceUnlockStation(cleanStation, actorId, reason);
+    JsonObject out = new JsonObject();
+    out.addProperty("stationKey", audit.stationKey());
+    out.addProperty("actorId", audit.actorId());
+    out.addProperty("reason", audit.reason());
+    out.addProperty("revokedGeneration", audit.revokedGeneration());
+    out.addProperty("nextGeneration", audit.nextGeneration());
+    out.addProperty("timestampMs", audit.timestampMs());
+    return HttpRes.json(200, out);
+  }
+
+  private HttpRes verifyGatewayStationFence(HttpReq req, String stationKey, JsonObject body) {
+    long suppliedGen = readOptionalLong(body, "stationFenceGeneration");
+    Optional<CheckpointStore.StationFenceRecord> currentOpt =
+        checkpointStore.getStationFence(stationKey);
+    if (currentOpt.isEmpty() && suppliedGen <= 0L) {
+      return null;
+    }
+    if (currentOpt.isEmpty()) {
+      return HttpRes.error(
+          409,
+          "STALE_FENCE_TOKEN",
+          "Station '" + stationKey + "' has no active Gateway station fence lease.");
+    }
+    CheckpointStore.StationFenceRecord current = currentOpt.get();
+    String callerSession = req.caller() != null && req.caller().sessionId() != null
+        ? req.caller().sessionId().trim()
+        : "";
+    if (current.activeSessionId().isEmpty()
+        || !current.activeSessionId().equals(callerSession)
+        || suppliedGen != current.generation()) {
+      return HttpRes.error(
+          409,
+          "STALE_FENCE_TOKEN",
+          "Stale Gateway station fence token (supplied generation "
+              + suppliedGen
+              + ", current "
+              + current.generation()
+              + ") rejected for station '"
+              + stationKey
+              + "'.");
+    }
+    return null;
+  }
+
+  private HttpRes verifyGatewayTagQualityGate(String stationKey) {
     Map<String, String> paths = tagPolicy.requiredReadPaths();
     Map<String, Object> qualities;
     String readError = "";
@@ -434,6 +526,33 @@ public final class E1StacksRouteCore {
     TagAllowlistPolicy.Decision quality = tagPolicy.verifyMutationInputQualities(qualities);
     if (!quality.allowed()) {
       return HttpRes.error(409, "TAG_QUALITY_BLOCKED", readError + quality.reason());
+    }
+    for (Map.Entry<String, TagAllowlistPolicy.DeclaredTag> entry :
+        tagPolicy.declaredTags().entrySet()) {
+      TagAllowlistPolicy.DeclaredTag tag = entry.getValue();
+      if (!tag.heartbeat()) {
+        continue;
+      }
+      Object raw = qualities != null ? qualities.get(tag.key()) : null;
+      if (raw instanceof TagAllowlistPolicy.TagReading reading
+          && reading.value() instanceof Number num) {
+        long current = num.longValue();
+        String counterKey = (stationKey != null ? stationKey.trim() : "") + "::" + tag.key();
+        Long previous = lastHeartbeatCounters.get(counterKey);
+        if (previous != null && current <= previous) {
+          return HttpRes.error(
+              409,
+              "STATIC_HEARTBEAT",
+              "PLC heartbeat tag '"
+                  + tag.key()
+                  + "' counter did not increment ("
+                  + previous
+                  + " -> "
+                  + current
+                  + "); static or frozen PLC blocks JDE mutation.");
+        }
+        lastHeartbeatCounters.put(counterKey, current);
+      }
     }
     return null;
   }
@@ -1093,6 +1212,17 @@ public final class E1StacksRouteCore {
   private static String extractJsonStringField(String rawJson, String key) {
     JsonObject obj = parseObject(rawJson);
     return readString(obj, key);
+  }
+
+  private static long readOptionalLong(JsonObject obj, String key) {
+    if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
+      return 0L;
+    }
+    try {
+      return obj.get(key).getAsLong();
+    } catch (Exception ignored) {
+      return 0L;
+    }
   }
 
   private static String readString(JsonObject obj, String key) {

@@ -345,34 +345,92 @@ function createInitialHostConnections(tagBridge: PerspectiveTagBridge): HostConn
   }
 }
 
+const IGNITION_READ_ONLY_SERVICES = new Set([
+  'dataservice',
+  'dataservice/next',
+  'discover',
+  'capabilities',
+  'defaultconfig',
+  'jargon',
+  'jargonservice',
+  'file/list',
+  'file/gettext',
+  'file/download',
+  'report/status',
+  'report/download',
+  'watchlist',
+  'notifications',
+  'notification/discover',
+  'widget/discover',
+  'widget/discovery',
+  'widget/execute',
+  'udc',
+])
+
+function isReadOnlyIgnitionServiceCall(target: string, payload: unknown): boolean {
+  const normalized = target.trim().replace(/^\/+/, '').toLowerCase()
+  if (IGNITION_READ_ONLY_SERVICES.has(normalized)) {
+    return true
+  }
+  if (normalized === 'formservice' && typeof payload === 'object' && payload !== null) {
+    const action = (payload as Record<string, unknown>)['formServiceAction']
+    return typeof action === 'string' && action.trim().toUpperCase() === 'R'
+  }
+  return false
+}
+
+function assertIgnitionMutationGuards(
+  conn: HostConnections,
+  getSnapshotGuardInput: E1StackPlayerProps['snapshotGuardInput'],
+): void {
+  const fence = conn.runtimeEnv?.stationFence
+  if (fence !== undefined) {
+    conn.activeFenceLease ??= fence.acquire(conn.sessionId, Date.now())
+    const check = fence.assertFenceToken(conn.activeFenceLease)
+    if (!check.ok) {
+      throw new AisAuthError('cancelled', check.message, { dispatch: 'not-sent' })
+    }
+  }
+  const guardInput = getSnapshotGuardInput?.()
+  if (guardInput !== undefined) {
+    const verified = conn.tagBridge.verifySnapshot(guardInput)
+    if (!verified.ok) {
+      throw new AisAuthError('cancelled', verified.message, { dispatch: 'not-sent' })
+    }
+  }
+}
+
 function wrapIgnitionFencedEnterpriseOne(
   base: IgnitionGatewayEnterpriseOne,
   conn: HostConnections,
   getSnapshotGuardInput: E1StackPlayerProps['snapshotGuardInput'],
 ): IgnitionGatewayEnterpriseOne {
-  const client = wrapOrchestrationClient(base.client, async (call, next) => {
+  const wrappedClient = wrapOrchestrationClient(base.client, async (call, next) => {
     const isMutation =
-      call.kind === 'orchestration' &&
-      (conn.mutationNames.size === 0 || conn.mutationNames.has(call.target))
+      call.kind === 'orchestration'
+        ? conn.mutationNames.size === 0 || conn.mutationNames.has(call.target)
+        : !isReadOnlyIgnitionServiceCall(call.target, call.payload)
     if (isMutation) {
-      const fence = conn.runtimeEnv?.stationFence
-      if (fence !== undefined) {
-        conn.activeFenceLease ??= fence.acquire(conn.sessionId, Date.now())
-        const check = fence.assertFenceToken(conn.activeFenceLease)
-        if (!check.ok) {
-          throw new AisAuthError('cancelled', check.message, { dispatch: 'not-sent' })
-        }
-      }
-      const guardInput = getSnapshotGuardInput?.()
-      if (guardInput !== undefined) {
-        const verified = conn.tagBridge.verifySnapshot(guardInput)
-        if (!verified.ok) {
-          throw new AisAuthError('cancelled', verified.message, { dispatch: 'not-sent' })
-        }
-      }
+      assertIgnitionMutationGuards(conn, getSnapshotGuardInput)
     }
     return next()
   })
+  const baseInvokeWithFiles = base.client.invokeWithFiles?.bind(base.client)
+  const client =
+    baseInvokeWithFiles !== undefined
+      ? {
+          ...wrappedClient,
+          invokeWithFiles(
+            orchestration: string,
+            payload: Parameters<typeof baseInvokeWithFiles>[1],
+            files: Parameters<typeof baseInvokeWithFiles>[2],
+            options?: Parameters<typeof baseInvokeWithFiles>[3],
+          ) {
+            assertIgnitionMutationGuards(conn, getSnapshotGuardInput)
+            return baseInvokeWithFiles(orchestration, payload, files, options)
+          },
+        }
+      : wrappedClient
   return {
     get user() {
       return base.user
@@ -664,9 +722,18 @@ function ensureIgnitionHostController(
   verifyOptions: VerifyStackEnvelopeOptions | undefined,
 ): void {
   if (conn.hostController === undefined) {
+    const roleOverride = props.roles?.[0]
     const effectiveE1: IgnitionGatewayEnterpriseOne = {
-      ...e1,
-      user: { ...e1.user, role: props.roles?.[0] ?? e1.user.role ?? '*ALL' },
+      get user() {
+        return { ...e1.user, role: roleOverride ?? e1.user.role ?? '*ALL' }
+      },
+      client: e1.client,
+      connectionProfile: e1.connectionProfile,
+      stationKey: e1.stationKey,
+      targetIdentity: e1.targetIdentity,
+      setUser: (user) => e1.setUser(user),
+      authenticateSession: (creds) => e1.authenticateSession(creds),
+      checkHealth: () => e1.checkHealth(),
     }
     conn.hostController = createStackHostController({
       mode: props.mode === 'catalog' ? 'catalog' : 'baked',

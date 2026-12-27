@@ -205,8 +205,8 @@ async function runThreeWayDiffForRecords(
       })
       if (absorb) {
         const absorbed = absorbLiveStudioEdits(plan, remote.metaData)
-        mkdirSync(dirname(basePath), { recursive: true })
-        writeFileSync(basePath, `${JSON.stringify(absorbed.nextBase, null, 2)}\n`, 'utf8')
+        // P1 #8: Serialize and write ALL desired Git files BEFORE advancing `.rondo-base` so an
+        // interrupted or failed absorb never advances the baseline ahead of desired files.
         const files = serializeUdoToGitFiles(rec.componentId, {
           ...rec.udo,
           metaData: absorbed.nextDesired as Record<string, unknown>,
@@ -216,6 +216,8 @@ async function runThreeWayDiffForRecords(
           mkdirSync(dirname(out), { recursive: true })
           writeFileSync(out, f.content, 'utf8')
         }
+        mkdirSync(dirname(basePath), { recursive: true })
+        writeFileSync(basePath, `${JSON.stringify(absorbed.nextBase, null, 2)}\n`, 'utf8')
         lines.push(
           `ABSORBED ${rec.componentId}/${rec.udo.omwObjectName} (${absorbed.absorbedPaths.length} path(s))`,
         )
@@ -724,13 +726,12 @@ async function runChainCompareCommand(options: {
       maxDepth: options.maxDepth,
       strictReadiness: options.strictReadiness,
     })
-    const stageOverlays =
-      overlayPolicy !== undefined
-        ? chain.hops.map((hop) => applyOverlayPolicyToComparison(hop, overlayPolicy))
-        : undefined
-    const hasUnexpectedDrift = stageOverlays?.some((o) => o.hasUnexpectedDrift) ?? false
+    const stageOverlays = chain.hops.map((hop) =>
+      applyOverlayPolicyToComparison(hop, overlayPolicy),
+    )
+    const hasUnexpectedDrift = stageOverlays.some((o) => o.hasUnexpectedDrift)
     const failedByDrift = failOnDrift && hasUnexpectedDrift
-    const driftSuffix = stageOverlays ? `, unexpectedDrift=${hasUnexpectedDrift}` : ''
+    const driftSuffix = `, unexpectedDrift=${hasUnexpectedDrift}`
     return {
       code: !chain.readyToPromote || failedByDrift ? 1 : 0,
       lines:
@@ -741,7 +742,13 @@ async function runChainCompareCommand(options: {
             ],
       data: {
         comparison: chain,
-        ...(stageOverlays !== undefined ? { stageOverlays, hasUnexpectedDrift } : {}),
+        stageOverlays,
+        hasUnexpectedDrift,
+        sourceEnvironment: options.studio.client.environment,
+        sourceConnection: options.studio.connection,
+        targetEnvironments: targets.map((t) => t.client.environment),
+        targetConnections: targets.map((t) => t.connection),
+        ...(options.targetEndpoint !== undefined ? { targetEndpoint: options.targetEndpoint } : {}),
       },
     }
   } finally {
@@ -813,15 +820,27 @@ async function runCompareCommand(
     const overlay = applyOverlayPolicyToComparison(comparison, overlayPolicy)
     const cncReportMarkdown = formatCncCompareReportMarkdown(comparison)
     const failed = !comparison.readyToPromote || (failOnDrift && overlay.hasUnexpectedDrift)
+    const sourceEnvironment = studio.client.environment
+    const targetEnvironment = target.client.environment
+    const resolvedTargetEndpoint = targetEndpoint ?? target.connection.origin
     return {
       code: failed ? 1 : 0,
       lines:
         format === 'md'
           ? [cncReportMarkdown]
           : [
-              `Compare ${comparison.sourceEnv} → ${comparison.targetEnv}: ${comparison.entries.length} object(s), ${comparison.hazards.length} hazard(s), unexpectedDrift=${overlay.unexpectedDriftCount}, ready=${comparison.readyToPromote}`,
+              `Compare ${comparison.sourceEnv} → ${comparison.targetEnv} (endpoint=${resolvedTargetEndpoint}): ${comparison.entries.length} object(s), ${comparison.hazards.length} hazard(s), unexpectedDrift=${overlay.unexpectedDriftCount}, ready=${comparison.readyToPromote}`,
             ],
-      data: { comparison, overlay, cncReportMarkdown, targetConnection: target.connection },
+      data: {
+        sourceEnvironment,
+        sourceConnection: studio.connection,
+        targetEnvironment,
+        targetEndpoint: resolvedTargetEndpoint,
+        comparison,
+        overlay,
+        cncReportMarkdown,
+        targetConnection: target.connection,
+      },
     }
   } finally {
     await target.disconnect()

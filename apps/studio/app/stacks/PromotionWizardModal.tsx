@@ -5,10 +5,12 @@ import {
   createAisTokenAuthClient,
   GIT_PROVIDER_PRESETS,
   isOutcomeUnknownError,
+  trustManifestToVerifyOptions,
   type EnterpriseOne,
   type GitProviderKind,
   type OpenGitPullRequestInput,
   type OpenGitPullRequestResult,
+  type StackTrustManifest,
 } from '@tamesystems/rondo-host'
 import {
   buildGitStackBundle,
@@ -37,6 +39,7 @@ import {
   type SessionExecutionEnvelope,
   type StackSigningConfig,
   type StackSpec,
+  type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks'
 import {
   Banner,
@@ -78,6 +81,7 @@ export interface TargetAisConnection {
 export interface PromotionWizardModalProps {
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
+  readonly trustManifest?: StackTrustManifest | undefined
   readonly targetClientFactory?:
     | ((request: TargetAisConnectRequest) => Promise<TargetAisConnection>)
     | undefined
@@ -780,6 +784,28 @@ function buildPublishSignOption(st: WizardState): {
   return signing !== undefined ? { signing } : {}
 }
 
+function resolvePromotionVerifyOptions(
+  environment: string,
+  st: WizardState,
+  trustManifest: StackTrustManifest | undefined,
+): VerifyStackEnvelopeOptions | undefined {
+  const pinnedKeys = resolveStudioPinnedPublicKeys({
+    signingKeyId: st.signingKeyId,
+    signingPrivateKeyHex: st.signingPrivateKeyHex,
+    generatedPublicKeyHex: st.generatedSigningPublicKeyHex,
+  })
+  if (trustManifest !== undefined) {
+    const manifestOpts = trustManifestToVerifyOptions(trustManifest)
+    return {
+      ...manifestOpts,
+      publicKeys: { ...pinnedKeys, ...manifestOpts.publicKeys },
+    }
+  }
+  return pinnedKeys !== undefined
+    ? resolveHostTrustPolicy(environment, { publicKeys: pinnedKeys })
+    : undefined
+}
+
 function roleOrDefault(role: string | undefined): string {
   const clean = role?.trim() ?? ''
   return clean !== '' ? clean : '*ALL'
@@ -846,6 +872,7 @@ async function runPromotePublish(
   spec: StackSpec,
   enterpriseOne: EnterpriseOne,
   render: () => void,
+  trustManifest?: StackTrustManifest,
 ): Promise<void> {
   if (st.busy) {
     return
@@ -857,7 +884,7 @@ async function runPromotePublish(
   }
   const endOp = beginWizardOp(st, render, true)
   try {
-    await executePromotePublish(st, spec, enterpriseOne, render)
+    await executePromotePublish(st, spec, enterpriseOne, render, trustManifest)
   } finally {
     endOp()
   }
@@ -868,6 +895,7 @@ async function executePromotePublish(
   spec: StackSpec,
   enterpriseOne: EnterpriseOne,
   render: () => void,
+  trustManifest?: StackTrustManifest,
 ): Promise<void> {
   await runEvaluatePlan(st, spec, enterpriseOne, render)
   const plan = st.plan
@@ -893,6 +921,11 @@ async function executePromotePublish(
   const signingSecret = st.signingPrivateKeyHex
   const expectedEnvelope = reviewedEnvelope
   const currentEnvelope = buildCurrentEnvelope(spec, operation.target)
+  const verifyOptions = resolvePromotionVerifyOptions(
+    plan.targetProfile.jdeEnvironment,
+    st,
+    trustManifest,
+  )
   try {
     const publishResult = await publishJdeStackSpec(activeE1.client, spec, {
       category: 'Operations',
@@ -906,6 +939,7 @@ async function executePromotePublish(
       currentEnvelope,
       journalStore: operation.journal.store,
       admit: () => isCurrentOp(st, opGen),
+      ...(verifyOptions !== undefined ? { verifyOptions } : {}),
       ...buildPublishSignOption(st),
     })
     if (isCurrentOp(st, opGen)) {
@@ -925,6 +959,7 @@ async function runPromoteRollback(
   spec: StackSpec,
   enterpriseOne: EnterpriseOne,
   render: () => void,
+  trustManifest?: StackTrustManifest,
 ): Promise<void> {
   if (st.busy) {
     return
@@ -963,11 +998,7 @@ async function runPromoteRollback(
     }
     const expectedEnvelope = review.reviewedEnvelope
     const currentEnvelope = buildCurrentEnvelope(spec, operation.target)
-    const rollbackKeys = resolveStudioPinnedPublicKeys({
-      signingKeyId: st.signingKeyId,
-      signingPrivateKeyHex: st.signingPrivateKeyHex,
-      generatedPublicKeyHex: st.generatedSigningPublicKeyHex,
-    })
+    const verifyOptions = resolvePromotionVerifyOptions(profile.jdeEnvironment, st, trustManifest)
     const rollbackResult = await rollbackJdeStackVersion(activeE1.client, {
       stackId: spec.meta.id,
       targetVersion,
@@ -979,13 +1010,7 @@ async function runPromoteRollback(
       currentEnvelope,
       journalStore: operation.journal.store,
       admit: () => isCurrentOp(st, opGen),
-      ...(rollbackKeys !== undefined
-        ? {
-            verifyOptions: resolveHostTrustPolicy(profile.jdeEnvironment, {
-              publicKeys: rollbackKeys,
-            }),
-          }
-        : {}),
+      ...(verifyOptions !== undefined ? { verifyOptions } : {}),
     })
     if (!isCurrentOp(st, opGen)) {
       return
@@ -1787,9 +1812,10 @@ function renderRollbackConfirmCard(options: {
   readonly spec: StackSpec
   readonly profile: EnvironmentProfile
   readonly enterpriseOne: EnterpriseOne
+  readonly trustManifest?: StackTrustManifest | undefined
   readonly onRender: () => void
 }): RemixNode {
-  const { st, spec, profile, enterpriseOne, onRender } = options
+  const { st, spec, profile, enterpriseOne, trustManifest, onRender } = options
   if (!st.rollbackConfirmOpen) {
     return null
   }
@@ -1816,7 +1842,7 @@ function renderRollbackConfirmCard(options: {
           disabled={st.busy || st.reviewedEnvelope === undefined || !rollbackReady(st)}
           onPress={() => {
             st.rollbackConfirmOpen = false
-            void runPromoteRollback(st, spec, enterpriseOne, onRender)
+            void runPromoteRollback(st, spec, enterpriseOne, onRender, trustManifest)
           }}
         >
           Confirm rollback
@@ -1866,10 +1892,11 @@ function renderWizardFooter(options: {
   readonly spec: StackSpec
   readonly profile: EnvironmentProfile
   readonly enterpriseOne: EnterpriseOne
+  readonly trustManifest?: StackTrustManifest | undefined
   readonly onClose: () => void
   readonly onRender: () => void
 }): RemixNode {
-  const { st, spec, profile, enterpriseOne, onClose, onRender } = options
+  const { st, spec, profile, enterpriseOne, trustManifest, onClose, onRender } = options
   const needsEvaluation = st.plan === undefined
   const needs = promotionNeeds(st, profile)
   return (
@@ -1894,7 +1921,7 @@ function renderWizardFooter(options: {
           variant={needsEvaluation ? 'secondary' : 'primary'}
           disabled={st.busy || needsEvaluation || needs !== ''}
           ariaDescribedBy="promo-needs"
-          onPress={() => void runPromotePublish(st, spec, enterpriseOne, onRender)}
+          onPress={() => void runPromotePublish(st, spec, enterpriseOne, onRender, trustManifest)}
         >
           <Icon name="check" size={14} />
           {st.busy ? 'Working…' : `Promote to ${profile.id}`}
@@ -1921,8 +1948,8 @@ function renderReplaceLiveBanner(st: WizardState, onRender: () => void) {
   )
 }
 
-export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) {
-  const st: WizardState = {
+function createInitialWizardState(): WizardState {
+  return {
     profiles: loadEnvironmentProfiles(),
     targetStage: 'PY',
     version: '1.0.0',
@@ -1968,6 +1995,10 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     gitBaseBranch: 'main',
     gitToken: '',
   }
+}
+
+export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) {
+  const st = createInitialWizardState()
   const render = () => {
     if (!st.closed) {
       requestRender(handle)
@@ -1989,7 +2020,8 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
   }
 
   return () => {
-    const { spec, enterpriseOne, targetClientFactory, openPullRequest } = handle.props
+    const { spec, enterpriseOne, trustManifest, targetClientFactory, openPullRequest } =
+      handle.props
     const profile = activeProfileOf(st)
     const handheld = resolveStackTargets(spec).some((t) => t === 'android' || t === 'ios')
     return (
@@ -2003,6 +2035,7 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
           spec,
           profile,
           enterpriseOne,
+          trustManifest,
           onClose: handleClose,
           onRender: render,
         })}
@@ -2047,7 +2080,14 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
           {st.plan ? renderPlanSummary(st.plan, st.previousSpecNote, handheld) : null}
           {renderReplaceLiveBanner(st, render)}
           {renderRollbackSection(st, profile, render)}
-          {renderRollbackConfirmCard({ st, spec, profile, enterpriseOne, onRender: render })}
+          {renderRollbackConfirmCard({
+            st,
+            spec,
+            profile,
+            enterpriseOne,
+            trustManifest,
+            onRender: render,
+          })}
           {st.status ? (
             <Banner
               tone={st.status.tone}

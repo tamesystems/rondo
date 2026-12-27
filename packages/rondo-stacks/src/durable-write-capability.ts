@@ -1416,6 +1416,9 @@ function verifyLiveIntentCommitment(
       ? {
           userId: transports.e1.user.userId,
           environment: transports.e1.user.environment ?? '',
+          ...(transports.e1.targetIdentity !== undefined
+            ? { targetIdentity: transports.e1.targetIdentity }
+            : {}),
         }
       : {}),
     destination: describeIntentTarget(intent),

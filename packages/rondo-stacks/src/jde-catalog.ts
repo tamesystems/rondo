@@ -1204,6 +1204,40 @@ async function runDurableCatalogOrchestration(
   }
 }
 
+function isSigningKeyExpired(
+  notAfter: string | undefined,
+  trustedTimestampAt: string | undefined,
+): boolean {
+  if (notAfter === undefined) {
+    return false
+  }
+  const expiryMs = Date.parse(notAfter)
+  const nowMs = Date.parse(trustedTimestampAt ?? new Date().toISOString())
+  return Number.isFinite(expiryMs) && Number.isFinite(nowMs) && nowMs > expiryMs
+}
+
+function checkPublishSigningKeyLifecycle(
+  keyId: string,
+  verifyOptions: VerifyStackEnvelopeOptions | undefined,
+): string | undefined {
+  if (verifyOptions === undefined) {
+    return undefined
+  }
+  if (verifyOptions.revokedKeyIds?.includes(keyId) === true) {
+    return `Signing key "${keyId}" is revoked and cannot sign new catalog publishes. Nothing was sent to JD Edwards.`
+  }
+  const keyState = verifyOptions.keyStates?.[keyId]
+  const blockedState = keyState?.state
+  if (blockedState === 'retired' || blockedState === 'compromised') {
+    return `Signing key "${keyId}" is marked "${blockedState}" and cannot sign new catalog publishes. Nothing was sent to JD Edwards.`
+  }
+  const notAfter = keyState?.notAfter ?? verifyOptions.keyNotAfter?.[keyId]
+  if (isSigningKeyExpired(notAfter, verifyOptions.trustedTimestampAt)) {
+    return `Signing key "${keyId}" expired at ${notAfter} and cannot sign new catalog publishes. Nothing was sent to JD Edwards.`
+  }
+  return undefined
+}
+
 function resolvePublishPayload(
   spec: StackSpec,
   options: PublishStackOptions,
@@ -1228,6 +1262,10 @@ function resolvePublishPayload(
       message:
         'Ed25519 signing requires both a 64-character hex private key and a key ID. Nothing was sent to JD Edwards.',
     }
+  }
+  const keyLifecycleErr = checkPublishSigningKeyLifecycle(signing.keyId, options.verifyOptions)
+  if (keyLifecycleErr !== undefined) {
+    return { ok: false, message: keyLifecycleErr }
   }
   try {
     return {

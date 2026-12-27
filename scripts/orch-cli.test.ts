@@ -317,4 +317,42 @@ describe('orch-cli live mode', () => {
     expect(stderr).toContain('sign-out')
     expectNoSecrets()
   })
+
+  it('includes source/target environment and endpoint provenance in compare JSON output', async () => {
+    expect(await run(['compare', '--sample', '--id=ORCH_SAMPLE_1', '--json'], {})).toBe(0)
+    const reply = JSON.parse(stdout) as {
+      ok: boolean
+      sourceEnvironment?: string
+      targetEnvironment?: string
+      targetEndpoint?: string
+    }
+    expect(reply.sourceEnvironment).toBeTruthy()
+    expect(reply.targetEnvironment).toBeTruthy()
+    expect(reply.targetEndpoint).toBeTruthy()
+  })
+
+  it('enforces --fail-on-drift on chain compare even without --overlay-policy', async () => {
+    const code = await run(
+      [
+        'compare',
+        '--sample',
+        '--id=ORCH_SAMPLE_1',
+        '--chain=JPY920,JPD920',
+        '--fail-on-drift',
+        '--json',
+      ],
+      {},
+    )
+    const reply = JSON.parse(stdout) as {
+      hasUnexpectedDrift?: boolean
+      stageOverlays?: unknown[]
+      targetEnvironments?: string[]
+    }
+    expect(Array.isArray(reply.stageOverlays)).toBe(true)
+    expect(reply.stageOverlays?.length).toBeGreaterThan(0)
+    expect(reply.targetEnvironments).toEqual(['JPY920', 'JPD920'])
+    if (reply.hasUnexpectedDrift) {
+      expect(code).toBe(1)
+    }
+  })
 })

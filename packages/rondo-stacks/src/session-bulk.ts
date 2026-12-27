@@ -264,13 +264,19 @@ function enforceBulkRowApprovalPep(
   if (executionEnvelope === undefined) {
     return `Approval policy "${governed.policyId}" requires an active execution envelope; bulk row refused.`
   }
+  const rowCtx = host.context(rowData)
+  const amountOverride =
+    bulk.approvalAmountExpr !== undefined
+      ? evaluateExpr(bulk.approvalAmountExpr, rowCtx)
+      : undefined
   const pep = enforceSessionApprovalPep({
     spec: pepSpec,
     bindingKey: bulk.binding,
     resolvedInputs,
-    ctx: host.context(rowData),
+    ctx: rowCtx,
     envelope: executionEnvelope,
     policyId: bulk.approvalPolicyId,
+    ...(bulk.approvalAmountExpr !== undefined ? { amountOverride } : {}),
     nowMs: host.env.now(),
   })
   return pep.allowed ? undefined : pep.reason

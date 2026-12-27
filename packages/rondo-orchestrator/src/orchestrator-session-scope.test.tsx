@@ -497,6 +497,9 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
       mode: 'live',
       environment: 'JDV920',
       endpoint: 'https://dv.example.invalid',
+      async getStudioVersion() {
+        throw new Error('Version endpoint not under test for LEX cache invalidation')
+      },
       async listComponentTree(componentId) {
         if (componentId === 'orchestration') {
           return [orchItem]

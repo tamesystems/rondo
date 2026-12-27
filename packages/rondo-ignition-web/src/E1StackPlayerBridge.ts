@@ -3,13 +3,14 @@ import { createElement as remixCreateElement, createRoot } from 'remix/component
 
 import type { TagWriteResult } from '@tamesystems/rondo-stacks/core'
 
+import type { HeartbeatSample, ServerTagReading } from './gateway-cps-coordinator.ts'
 import {
   IgnitionStackHost,
   type E1StackPlayerProps,
   type IgnitionComponentEventName,
   type IgnitionEventEmitter,
 } from './IgnitionStackHost.tsx'
-import type { PerspectiveTagInputMap } from './runtime-env.ts'
+import type { PerspectiveTagBridge, PerspectiveTagInputMap } from './runtime-env.ts'
 
 // Thin React mount shell conforming to `@inductiveautomation/perspective-client`'s component contract.
 // Quarantines React strictly to this mount boundary while hosting Remix 3 `<StackRenderer>` unchanged.
@@ -64,6 +65,7 @@ type TagWriteResultHandler = (eventName: string, eventObject: TagWriteEventObjec
 export interface E1StackPlayerStoreDelegate extends PerspectiveComponentStoreDelegate {
   setTagWriteResultHandler(handler: TagWriteResultHandler | undefined): void
   setSessionIdentityHandler?(handler: ((identity: TagWriteEventObject) => void) | undefined): void
+  setServerTagSnapshotHandler?(handler: ((snapshot: TagWriteEventObject) => void) | undefined): void
 }
 
 export interface PerspectiveComponentStore {
@@ -105,6 +107,7 @@ function createE1StackPlayerStoreDelegate(
   class E1StackPlayerStoreDelegateImpl extends Base implements E1StackPlayerStoreDelegate {
     #resultHandler: TagWriteResultHandler | undefined
     #identityHandler: ((identity: TagWriteEventObject) => void) | undefined
+    #snapshotHandler: ((snapshot: TagWriteEventObject) => void) | undefined
 
     setTagWriteResultHandler(handler: TagWriteResultHandler | undefined): void {
       this.#resultHandler = handler
@@ -116,6 +119,12 @@ function createE1StackPlayerStoreDelegate(
       this.#identityHandler = handler
     }
 
+    setServerTagSnapshotHandler(
+      handler: ((snapshot: TagWriteEventObject) => void) | undefined,
+    ): void {
+      this.#snapshotHandler = handler
+    }
+
     override handleEvent(eventName: string, eventObject: TagWriteEventObject): void {
       if (eventName === 'onTagWriteResult' || eventName === 'onTagWriteRejected') {
         this.#resultHandler?.(eventName, eventObject)
@@ -123,6 +132,10 @@ function createE1StackPlayerStoreDelegate(
       }
       if (eventName === 'onSessionIdentity') {
         this.#identityHandler?.(eventObject)
+        return
+      }
+      if (eventName === 'onServerTagSnapshot') {
+        this.#snapshotHandler?.(eventObject)
         return
       }
       if (typeof baseHandleEvent === 'function') {
@@ -280,6 +293,72 @@ export class E1StackPlayerPerspectiveMeta implements PerspectiveClientComponentM
   }
 }
 
+interface ParsedServerSnapshot {
+  readonly currentHeartbeat: HeartbeatSample
+  readonly maxHeartbeatAgeMs: number
+  readonly serverTags: Readonly<Record<string, ServerTagReading>>
+}
+
+const VALID_SERVER_TAG_QUALITIES = new Set<ServerTagReading['quality']>([
+  'good',
+  'bad',
+  'stale',
+  'uncertain',
+])
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function parseHeartbeatSample(raw: unknown): HeartbeatSample | undefined {
+  if (!isPlainRecord(raw)) {
+    return undefined
+  }
+  const counter = raw['counter']
+  const observedAtMs = raw['observedAtMs']
+  if (
+    typeof counter !== 'number' ||
+    typeof observedAtMs !== 'number' ||
+    !Number.isFinite(counter) ||
+    !Number.isFinite(observedAtMs)
+  ) {
+    return undefined
+  }
+  return { counter, observedAtMs }
+}
+
+function parseServerTagReadings(raw: unknown): Record<string, ServerTagReading> | undefined {
+  if (!isPlainRecord(raw)) {
+    return undefined
+  }
+  const out: Record<string, ServerTagReading> = {}
+  for (const [key, entry] of Object.entries(raw)) {
+    if (!isPlainRecord(entry)) {
+      continue
+    }
+    const q = entry['quality']
+    const quality: ServerTagReading['quality'] =
+      typeof q === 'string' && VALID_SERVER_TAG_QUALITIES.has(q as ServerTagReading['quality'])
+        ? (q as ServerTagReading['quality'])
+        : 'uncertain'
+    out[key] = { value: entry['value'], quality }
+  }
+  return out
+}
+
+function parseServerTagSnapshotEvent(
+  payload: TagWriteEventObject,
+): ParsedServerSnapshot | undefined {
+  const currentHeartbeat = parseHeartbeatSample(payload['currentHeartbeat'])
+  const serverTags = parseServerTagReadings(payload['serverTags'])
+  if (currentHeartbeat === undefined || serverTags === undefined) {
+    return undefined
+  }
+  const rawMax = payload['maxHeartbeatAgeMs']
+  const maxHeartbeatAgeMs = typeof rawMax === 'number' && rawMax > 0 ? rawMax : 10_000
+  return { currentHeartbeat, maxHeartbeatAgeMs, serverTags }
+}
+
 export class E1StackPlayerBridge extends React.Component<
   PerspectiveComponentProps<E1StackPlayerProps>
 > {
@@ -287,6 +366,8 @@ export class E1StackPlayerBridge extends React.Component<
   #remixRoot: RemixRoot | null = null
   #handlerDelegate: E1StackPlayerStoreDelegate | undefined
   #sessionIdentity: E1StackPlayerProps['user']
+  #previousHeartbeat: HeartbeatSample | undefined
+  #latestServerSnapshot: ParsedServerSnapshot | undefined
   #pendingTagWrites = new Map<string, PendingTagWrite>()
   #tagWriteSeq = 0
 
@@ -341,13 +422,38 @@ export class E1StackPlayerBridge extends React.Component<
           this.#syncRemix()
         }
       })
+      delegate.setServerTagSnapshotHandler?.((snapshot) => {
+        const parsed = parseServerTagSnapshotEvent(snapshot)
+        if (parsed !== undefined) {
+          if (this.#latestServerSnapshot !== undefined) {
+            this.#previousHeartbeat = this.#latestServerSnapshot.currentHeartbeat
+          }
+          this.#latestServerSnapshot = parsed
+          this.#syncRemix()
+        }
+      })
     }
   }
 
   #detachDelegateHandler(): void {
     this.#handlerDelegate?.setTagWriteResultHandler(undefined)
     this.#handlerDelegate?.setSessionIdentityHandler?.(undefined)
+    this.#handlerDelegate?.setServerTagSnapshotHandler?.(undefined)
     this.#handlerDelegate = undefined
+  }
+
+  #buildSnapshotGuardInput(): Parameters<PerspectiveTagBridge['verifySnapshot']>[0] | undefined {
+    const latest = this.#latestServerSnapshot
+    if (latest === undefined) {
+      return undefined
+    }
+    return {
+      previousHeartbeat: this.#previousHeartbeat,
+      currentHeartbeat: latest.currentHeartbeat,
+      maxHeartbeatAgeMs: latest.maxHeartbeatAgeMs,
+      nowMs: Date.now(),
+      serverTags: latest.serverTags,
+    }
   }
 
   #handleInboundEvent(eventName: string, payload: TagWriteEventObject): void {
@@ -420,6 +526,10 @@ export class E1StackPlayerBridge extends React.Component<
     const playerProps: E1StackPlayerProps = {
       ...this.props.props,
       ...(mergedUser !== undefined ? { user: mergedUser } : {}),
+      ...(this.props.props.snapshotGuardInput === undefined &&
+      this.#latestServerSnapshot !== undefined
+        ? { snapshotGuardInput: () => this.#buildSnapshotGuardInput() }
+        : {}),
       ...(this.props.props.onWriteTag === undefined
         ? {
             onWriteTag: (tagKey: string, value: unknown) =>

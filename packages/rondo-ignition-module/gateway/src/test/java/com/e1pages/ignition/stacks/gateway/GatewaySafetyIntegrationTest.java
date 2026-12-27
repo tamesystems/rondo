@@ -1480,4 +1480,129 @@ final class GatewaySafetyIntegrationTest {
     assertEquals(200, fileRes.statusCode(), fileRes.bodyJson());
     assertEquals(1, aisCalls.get());
   }
+
+  @Test
+  void gatewayStationFenceRevokesStaleSessionsAndEnforcesIncrementingPlcHeartbeat() {
+    AtomicLong heartbeatCounter = new AtomicLong(1L);
+    TagAllowlistPolicy hbPolicy =
+        new TagAllowlistPolicy(
+            Map.of(
+                "plcHeartbeat",
+                new DeclaredTag(
+                    "plcHeartbeat",
+                    "[default]Line1/Heartbeat",
+                    TagMode.READ,
+                    true,
+                    10_000L,
+                    true)));
+    E1StacksRouteCore fencedCore =
+        new E1StacksRouteCore(
+            registry,
+            proxy,
+            checkpointStore,
+            "8.3",
+            null,
+            hbPolicy,
+            paths ->
+                Map.of(
+                    "plcHeartbeat",
+                    new TagAllowlistPolicy.TagReading(
+                        192, System.currentTimeMillis(), heartbeatCounter.get())));
+
+    // 1. Session A acquires station fence (gen 1), then Session B takes over (gen 2).
+    E1StacksRouteCore.HttpRes acqA =
+        fencedCore.handleAcquireStationFence(
+            authedReqForSession("sess-A", "POST", "csrf-token-123", "", "", "", ""), "line-hb");
+    assertEquals(200, acqA.statusCode(), acqA.bodyJson());
+    long genA = JsonParser.parseString(acqA.bodyJson()).getAsJsonObject().get("generation").getAsLong();
+    assertEquals(1L, genA);
+
+    E1StacksRouteCore.HttpRes acqB =
+        fencedCore.handleAcquireStationFence(
+            authedReqForSession("sess-B", "POST", "csrf-token-123", "", "", "", ""), "line-hb");
+    assertEquals(200, acqB.statusCode(), acqB.bodyJson());
+    long genB = JsonParser.parseString(acqB.bodyJson()).getAsJsonObject().get("generation").getAsLong();
+    assertEquals(2L, genB);
+
+    // Stale Session A with gen 1 is rejected fail-closed with 409 STALE_FENCE_TOKEN.
+    JsonObject staleInvoke = new JsonObject();
+    staleInvoke.addProperty("connectionProfile", "default");
+    staleInvoke.addProperty("stationKey", "line-hb");
+    staleInvoke.addProperty("name", "ORCH_COMPLETE_WO");
+    staleInvoke.addProperty("mode", "mutation");
+    staleInvoke.addProperty("stationFenceGeneration", genA);
+    E1StacksRouteCore.HttpRes staleRes =
+        fencedCore.handleInvoke(
+            authedReqForSession(
+                "sess-A", "POST", "csrf-token-123", GSON.toJson(staleInvoke), "", "", ""));
+    assertEquals(409, staleRes.statusCode(), staleRes.bodyJson());
+    assertTrue(staleRes.bodyJson().contains("STALE_FENCE_TOKEN"));
+    assertEquals(0, aisCalls.get());
+
+    // 2. Session B with gen 2 passes station fence + first heartbeat (1).
+    var hbLease1 =
+        checkpointStore
+            .acquireLockLease("line-hb", "hb-lock", "sess-B::c1", 60_000L, "scope-hb-1", "att-hb-1", "rev-1")
+            .orElseThrow();
+    assertEquals(
+        CheckpointStore.MutationOutcome.OK,
+        checkpointStore.putCheckpointCasFenced(
+            "line-hb",
+            "scope-hb-1",
+            "{\"status\":\"pending\",\"attemptId\":\"att-hb-1\",\"revision\":\"rev-1\"}",
+            null,
+            "rev-1",
+            "hb-lock",
+            hbLease1.ownerId(),
+            hbLease1.fenceToken(),
+            "att-hb-1"));
+    JsonObject okInvoke = new JsonObject();
+    okInvoke.addProperty("connectionProfile", "default");
+    okInvoke.addProperty("stationKey", "line-hb");
+    okInvoke.addProperty("name", "ORCH_COMPLETE_WO");
+    okInvoke.addProperty("mode", "mutation");
+    okInvoke.addProperty("stationFenceGeneration", genB);
+    okInvoke.addProperty("lockName", "hb-lock");
+    okInvoke.addProperty("lockOwnerId", hbLease1.ownerId());
+    okInvoke.addProperty("lockFenceToken", hbLease1.fenceToken());
+    okInvoke.addProperty("scopeKey", "scope-hb-1");
+    okInvoke.addProperty("attemptId", "att-hb-1");
+    okInvoke.addProperty("revision", "rev-1");
+    E1StacksRouteCore.HttpRes firstRes =
+        fencedCore.handleInvoke(
+            authedReqForSession(
+                "sess-B", "POST", "csrf-token-123", GSON.toJson(okInvoke), "", "", ""));
+    assertEquals(200, firstRes.statusCode(), firstRes.bodyJson());
+    assertEquals(1, aisCalls.get());
+
+    // 3. Static/frozen heartbeat (still 1 -> 1) is rejected with 409 STATIC_HEARTBEAT.
+    E1StacksRouteCore.HttpRes staticHbRes =
+        fencedCore.handleInvoke(
+            authedReqForSession(
+                "sess-B", "POST", "csrf-token-123", GSON.toJson(okInvoke), "", "", ""));
+    assertEquals(409, staticHbRes.statusCode(), staticHbRes.bodyJson());
+    assertTrue(staticHbRes.bodyJson().contains("STATIC_HEARTBEAT"));
+    assertEquals(1, aisCalls.get());
+
+    // 4. Force-unlock revokes Session B (gen 2 -> 3) and blocks further invokes with STALE_FENCE_TOKEN.
+    heartbeatCounter.set(2L);
+    E1StacksRouteCore.HttpRes unlockRes =
+        fencedCore.handleForceUnlockStation(
+            authedReqForSession(
+                "sess-admin",
+                "POST",
+                "csrf-token-123",
+                "{\"reason\":\"Shift change\"}",
+                "",
+                "",
+                ""),
+            "line-hb");
+    assertEquals(200, unlockRes.statusCode(), unlockRes.bodyJson());
+    E1StacksRouteCore.HttpRes afterUnlockRes =
+        fencedCore.handleInvoke(
+            authedReqForSession(
+                "sess-B", "POST", "csrf-token-123", GSON.toJson(okInvoke), "", "", ""));
+    assertEquals(409, afterUnlockRes.statusCode(), afterUnlockRes.bodyJson());
+    assertTrue(afterUnlockRes.bodyJson().contains("STALE_FENCE_TOKEN"));
+  }
 }

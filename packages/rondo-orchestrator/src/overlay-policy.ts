@@ -61,6 +61,18 @@ function optionalNonEmptyString(
   return val
 }
 
+function isBlanketWildcardPattern(pattern: string | undefined): boolean {
+  if (pattern === undefined) {
+    return true
+  }
+  const trimmed = pattern.trim()
+  if (trimmed === '') {
+    return true
+  }
+  // Reject match-all wildcard/regex patterns that would silently suppress every diff.
+  return /^(?:\*+|\^?\.\*\$?|\^?\.\+\$?|\*\*\/\*)$/.test(trimmed)
+}
+
 function parseOverlayRule(item: unknown, index: number): OverlayPolicyRule {
   if (typeof item !== 'object' || item === null || Array.isArray(item)) {
     throw new Error(`Invalid OverlayPolicy rule[${index}]: expected an object.`)
@@ -78,9 +90,10 @@ function parseOverlayRule(item: unknown, index: number): OverlayPolicyRule {
     sourceValuePattern: optionalNonEmptyString(r, 'sourceValuePattern', index),
     targetValuePattern: optionalNonEmptyString(r, 'targetValuePattern', index),
   }
-  if (Object.values(selectors).every((v) => v === undefined)) {
+  const hasConcreteSelector = Object.values(selectors).some((v) => !isBlanketWildcardPattern(v))
+  if (!hasConcreteSelector) {
     throw new Error(
-      `Invalid OverlayPolicy rule[${index}] ("${id}"): must specify at least one selector pattern.`,
+      `Invalid OverlayPolicy rule[${index}] ("${id}"): must specify at least one concrete non-wildcard selector pattern.`,
     )
   }
   return { id, reason, ...selectors }

@@ -158,6 +158,7 @@ export function buildMutationCurrentAuthority(options: {
     readonly environment?: string | undefined
     readonly role?: string | undefined
   }
+  readonly targetIdentity?: string | undefined
   readonly roles: readonly string[] | undefined
   readonly branchPlant: string | undefined
   readonly binding: MutationBinding
@@ -175,6 +176,7 @@ export function buildMutationCurrentAuthority(options: {
   return buildSessionCurrentAuthority({
     spec: options.spec,
     environment: options.user.environment ?? '',
+    targetIdentity: options.targetIdentity,
     userId: options.user.userId,
     roles: options.roles ?? (options.user.role ? [options.user.role] : []),
     branchPlant: options.branchPlant,
@@ -186,6 +188,7 @@ export function buildMutationCurrentAuthority(options: {
 export function buildSessionCurrentAuthority(options: {
   readonly spec: StackSpec
   readonly environment: string
+  readonly targetIdentity?: string | undefined
   readonly userId: string
   readonly roles?: readonly string[] | undefined
   readonly branchPlant?: string | undefined
@@ -198,6 +201,7 @@ export function buildSessionCurrentAuthority(options: {
         ? globalThis.location.origin
         : 'same-origin',
     environment: options.environment,
+    ...(options.targetIdentity !== undefined ? { targetIdentity: options.targetIdentity } : {}),
     userId: options.userId,
     roleSetHash: computeRoleSetHash(options.roles),
     branchPlant: options.branchPlant ?? '',
@@ -207,24 +211,46 @@ export function buildSessionCurrentAuthority(options: {
   }
 }
 
+function summarizeConfirmationFactValue(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed !== '' ? trimmed : undefined
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  if (Array.isArray(value)) {
+    return `${value.length} row(s)`
+  }
+  if (typeof value === 'object' && value !== null) {
+    const keys = Object.keys(value as Record<string, unknown>)
+    return keys.length > 0
+      ? `{${keys.slice(0, 3).join(', ')}${keys.length > 3 ? ', …' : ''}}`
+      : undefined
+  }
+  return undefined
+}
+
+const MAX_DISPLAYED_CONFIRMATION_FACTS = 12
+
 export function collectConfirmationFacts(
   resolvedInputs: Readonly<Record<string, unknown>>,
 ): readonly PendingConfirmationFact[] {
-  const facts: PendingConfirmationFact[] = []
+  const allFacts: PendingConfirmationFact[] = []
   for (const [key, value] of Object.entries(resolvedInputs)) {
-    if (facts.length >= 6) {
-      break
-    }
-    if (typeof value === 'string') {
-      const trimmed = value.trim()
-      if (trimmed !== '') {
-        facts.push({ key, value: trimmed })
-      }
-    } else if (typeof value === 'number' || typeof value === 'boolean') {
-      facts.push({ key, value: String(value) })
+    const summary = summarizeConfirmationFactValue(value)
+    if (summary !== undefined) {
+      allFacts.push({ key, value: summary })
     }
   }
-  return facts
+  if (allFacts.length <= MAX_DISPLAYED_CONFIRMATION_FACTS) {
+    return allFacts
+  }
+  const omitted = allFacts.length - (MAX_DISPLAYED_CONFIRMATION_FACTS - 1)
+  return [
+    ...allFacts.slice(0, MAX_DISPLAYED_CONFIRMATION_FACTS - 1),
+    { key: 'Additional inputs', value: `+${omitted} more field(s)` },
+  ]
 }
 
 export function maybeBuildConfirmationCommitment(options: {
@@ -232,6 +258,7 @@ export function maybeBuildConfirmationCommitment(options: {
   readonly spec: StackSpec | undefined
   readonly userId: string | undefined
   readonly environment: string | undefined
+  readonly targetIdentity?: string | undefined
   readonly roles: readonly string[] | undefined
   readonly fallbackRole: string | undefined
   readonly branchPlant: string | undefined
@@ -247,6 +274,7 @@ export function maybeBuildConfirmationCommitment(options: {
   return buildSessionEffectCommitment({
     spec: options.spec,
     environment: options.environment ?? '',
+    targetIdentity: options.targetIdentity,
     userId: options.userId,
     roles: options.roles ?? (options.fallbackRole ? [options.fallbackRole] : []),
     branchPlant: options.branchPlant,
@@ -261,6 +289,7 @@ export function maybeBuildConfirmationCommitment(options: {
 export function buildSessionEffectCommitment(options: {
   readonly spec: StackSpec
   readonly environment: string
+  readonly targetIdentity?: string | undefined
   readonly userId: string
   readonly roles?: readonly string[] | undefined
   readonly branchPlant?: string | undefined
@@ -280,6 +309,25 @@ export function buildSessionEffectCommitment(options: {
 }
 
 export type ActionRunOutcome = 'completed' | 'halted' | 'suspended'
+
+export function buildOpenE1UbeNotices(
+  ubeId: string,
+  target: string,
+  hasHost: boolean,
+): { readonly ok: readonly [string, string]; readonly fallback: readonly [string, string] } {
+  return {
+    ok: [`Requested ${ubeId}`, `Requested ${target} in EnterpriseOne.`],
+    fallback: hasHost
+      ? [
+          `Could not confirm launch of ${ubeId}`,
+          `EnterpriseOne did not confirm launching ${target}. Check Submitted Jobs (WSJ) before launching again.`,
+        ]
+      : [
+          `EnterpriseOne UBE preview (${ubeId})`,
+          `${target} requires the EnterpriseOne JAS host (runE1UBE) to launch.`,
+        ],
+  }
+}
 
 export interface SessionFeedbackEvent {
   readonly id: number

@@ -18,6 +18,7 @@ const COMMITMENT_REGISTRY = new WeakSet<object>()
 export interface EffectCommitmentAuthority {
   readonly origin: string
   readonly environment: string
+  readonly targetIdentity?: string | undefined
   readonly userId: string
   readonly roleSetHash: string
   readonly branchPlant: string
@@ -72,9 +73,11 @@ export function computeSpecDigest(spec: StackSpec | Readonly<Record<string, unkn
 
 /** Computes the canonical JCS+SHA-256 commitment digest over the full WYSIWYS authority tuple. */
 export function computeEffectCommitmentDigest(authority: EffectCommitmentAuthority): string {
+  const cleanTarget = authority.targetIdentity?.trim() ?? ''
   return sha256Jcs({
     origin: authority.origin.trim(),
     environment: authority.environment.trim(),
+    ...(cleanTarget !== '' ? { targetIdentity: cleanTarget } : {}),
     userId: authority.userId.trim(),
     roleSetHash: authority.roleSetHash,
     branchPlant: authority.branchPlant.trim(),
@@ -88,6 +91,7 @@ export function computeEffectCommitmentDigest(authority: EffectCommitmentAuthori
 export function buildEffectCommitment(options: {
   readonly origin: string
   readonly environment: string
+  readonly targetIdentity?: string | undefined
   readonly userId: string
   readonly roles?: readonly string[] | undefined
   readonly roleSetHash?: string | undefined
@@ -99,9 +103,11 @@ export function buildEffectCommitment(options: {
   readonly facts?: readonly { readonly key: string; readonly value: string }[] | undefined
   readonly now?: number | undefined
 }): EffectCommitment {
+  const cleanTarget = options.targetIdentity?.trim() ?? ''
   const authority: EffectCommitmentAuthority = Object.freeze({
     origin: options.origin.trim() || 'same-origin',
     environment: options.environment.trim(),
+    ...(cleanTarget !== '' ? { targetIdentity: cleanTarget } : {}),
     userId: options.userId.trim(),
     roleSetHash: options.roleSetHash ?? computeRoleSetHash(options.roles),
     branchPlant: options.branchPlant.trim(),

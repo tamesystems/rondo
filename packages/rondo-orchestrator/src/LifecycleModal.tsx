@@ -68,6 +68,7 @@ import {
 import { formatLifecycleLabel, type UdoCatalogItem, type UdoDependencyRef } from './udo-catalog.ts'
 import {
   activeWorkbenchPatches,
+  assertEditableDocPatches,
   currentWireSnapshot,
   toBaselineLifecycleEnvelope,
   toLifecycleEnvelope,
@@ -326,6 +327,9 @@ function durableWrite<A extends gateway.StudioLifecycleAction>(
       : props.writeClient
   const ticket = props.captureTicket()
   const send = async (...args: readonly unknown[]) => {
+    if (action === 'save') {
+      assertEditableDocPatches(doc)
+    }
     if (await readClaim(props)) {
       throw new Error(CLAIM_BLOCKED)
     }

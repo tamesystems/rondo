@@ -216,19 +216,27 @@ function evaluateDerived(name: string, ctx: EvalContext, visiting?: ReadonlySet<
   return evaluateExprInternal(def, ctx, nextVisiting)
 }
 
-function finiteExactNumber(res: ExactDecimal): number | undefined {
-  const num = Number(formatExactDecimal(res))
+function exactNumericResult(res: ExactDecimal): number | string | undefined {
+  const formatted = formatExactDecimal(res)
+  const num = Number(formatted)
   if (!Number.isFinite(num)) {
-    return undefined
+    return formatted
   }
-  return Object.is(num, -0) ? 0 : num
+  const normalized = Object.is(num, -0) ? 0 : num
+  const roundTripped = parseExactDecimal(String(normalized))
+  if (roundTripped.kind === 'valid' && compareExactDecimals(roundTripped.value, res) === 0) {
+    return normalized
+  }
+  // Preserve exact decimal string whenever IEEE-754 number conversion would lose precision
+  // (e.g. integers beyond Number.MAX_SAFE_INTEGER such as 9007199254740992 + 1).
+  return formatted
 }
 
 function tryExactMath(
   op: 'add' | 'sub' | 'mul',
   leftRaw: unknown,
   rightRaw: unknown,
-): number | undefined {
+): number | string | undefined {
   const a = parseExactDecimal(leftRaw, { allowCurrencyAndCommas: true })
   const b = parseExactDecimal(rightRaw, { allowCurrencyAndCommas: true })
   if (a.kind !== 'valid' || b.kind !== 'valid') {
@@ -242,13 +250,13 @@ function tryExactMath(
   } else {
     res = multiplyExactDecimals(a.value, b.value)
   }
-  return finiteExactNumber(res)
+  return exactNumericResult(res)
 }
 
 function tryExactSumRows(
   rows: readonly Readonly<Record<string, unknown>>[],
   field: string,
-): number | undefined {
+): number | string | undefined {
   const exactValues: ExactDecimal[] = []
   for (const row of rows) {
     const parsed = parseExactDecimal(readPath(row, field), { allowCurrencyAndCommas: true })
@@ -258,7 +266,7 @@ function tryExactSumRows(
       return undefined
     }
   }
-  return finiteExactNumber(sumExactDecimals(exactValues))
+  return exactNumericResult(sumExactDecimals(exactValues))
 }
 
 function evaluateMathExpr(
@@ -269,7 +277,7 @@ function evaluateMathExpr(
   },
   ctx: EvalContext,
   visiting?: ReadonlySet<string>,
-): number | null {
+): number | string | null {
   const leftVal = evaluateExprInternal(math.left, ctx, visiting)
   const rightVal = evaluateExprInternal(math.right, ctx, visiting)
   if (math.op !== 'div') {

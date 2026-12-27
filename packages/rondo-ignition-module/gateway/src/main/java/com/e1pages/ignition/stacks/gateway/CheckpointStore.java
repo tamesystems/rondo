@@ -66,6 +66,17 @@ public final class CheckpointStore implements Closeable {
       long createdAtMs,
       long updatedAtMs) {}
 
+  public record StationFenceRecord(
+      String stationKey, String activeSessionId, long generation, long updatedAtMs) {}
+
+  public record StationForceUnlockAudit(
+      String stationKey,
+      String actorId,
+      String reason,
+      long revokedGeneration,
+      long nextGeneration,
+      long timestampMs) {}
+
   public enum MutationOutcome {
     OK,
     LOCK_LOST,
@@ -163,6 +174,27 @@ public final class CheckpointStore implements Closeable {
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 PRIMARY KEY (station_key, scope_key, attempt_id, tag_key)
+              )
+              """);
+          stmt.execute(
+              """
+              CREATE TABLE IF NOT EXISTS e1_station_fences (
+                station_key TEXT NOT NULL PRIMARY KEY,
+                generation INTEGER NOT NULL,
+                active_session_id TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+              )
+              """);
+          stmt.execute(
+              """
+              CREATE TABLE IF NOT EXISTS e1_station_fence_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                station_key TEXT NOT NULL,
+                actor_id TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                revoked_generation INTEGER NOT NULL,
+                next_generation INTEGER NOT NULL,
+                timestamp_ms INTEGER NOT NULL
               )
               """);
           ensureColumn(stmt, "e1_checkpoints", "revision", "TEXT NOT NULL DEFAULT ''");
@@ -1293,6 +1325,152 @@ public final class CheckpointStore implements Closeable {
       }
     } catch (SQLException ex) {
       throw new IllegalStateException("Failed SQLite transaction for " + label, ex);
+    }
+  }
+
+  /**
+   * Acquires or transfers the Gateway-authoritative station fence to {@code sessionId},
+   * monotonically advancing the persisted SQLite generation so any previous session's token
+   * fails closed across tabs, devices, and Gateway restarts.
+   */
+  public StationFenceRecord acquireStationFence(String stationKey, String sessionId) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    String cleanSession = sanitizeKey(sessionId, "sessionId");
+    ReentrantLock mutex =
+        stationMutexes.computeIfAbsent(cleanStation + "::fence", k -> new ReentrantLock());
+    mutex.lock();
+    try {
+      synchronized (dbMonitor) {
+        return runImmediateTransaction(
+            "acquire station fence " + cleanStation,
+            () -> {
+              long now = clock.millis();
+              long nextGen = readStationFenceGenerationUnlocked(cleanStation) + 1L;
+              try (PreparedStatement ps =
+                  connection.prepareStatement(
+                      """
+                      INSERT INTO e1_station_fences (station_key, generation, active_session_id, updated_at_ms)
+                      VALUES (?, ?, ?, ?)
+                      ON CONFLICT(station_key) DO UPDATE SET
+                        generation = excluded.generation,
+                        active_session_id = excluded.active_session_id,
+                        updated_at_ms = excluded.updated_at_ms
+                      """)) {
+                ps.setString(1, cleanStation);
+                ps.setLong(2, nextGen);
+                ps.setString(3, cleanSession);
+                ps.setLong(4, now);
+                ps.executeUpdate();
+              }
+              return new StationFenceRecord(cleanStation, cleanSession, nextGen, now);
+            });
+      }
+    } finally {
+      mutex.unlock();
+    }
+  }
+
+  /**
+   * Revokes the active station fence and deletes active operation locks for {@code stationKey},
+   * advancing the monotonic generation and persisting an immutable force-unlock audit row.
+   */
+  public StationForceUnlockAudit forceUnlockStation(
+      String stationKey, String actorId, String reason) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    String cleanActor = actorId != null && !actorId.isBlank() ? actorId.trim() : "unknown";
+    String cleanReason =
+        reason != null && !reason.isBlank() ? reason.trim() : "operator force-unlock";
+    ReentrantLock mutex =
+        stationMutexes.computeIfAbsent(cleanStation + "::fence", k -> new ReentrantLock());
+    mutex.lock();
+    try {
+      synchronized (dbMonitor) {
+        return runImmediateTransaction(
+            "force-unlock station " + cleanStation,
+            () -> {
+              long now = clock.millis();
+              long revokedGen = readStationFenceGenerationUnlocked(cleanStation);
+              long nextGen = revokedGen + 1L;
+              try (PreparedStatement ps =
+                  connection.prepareStatement(
+                      """
+                      INSERT INTO e1_station_fences (station_key, generation, active_session_id, updated_at_ms)
+                      VALUES (?, ?, '', ?)
+                      ON CONFLICT(station_key) DO UPDATE SET
+                        generation = excluded.generation,
+                        active_session_id = '',
+                        updated_at_ms = excluded.updated_at_ms
+                      """)) {
+                ps.setString(1, cleanStation);
+                ps.setLong(2, nextGen);
+                ps.setLong(3, now);
+                ps.executeUpdate();
+              }
+              try (PreparedStatement del =
+                  connection.prepareStatement("DELETE FROM e1_locks WHERE station_key = ?")) {
+                del.setString(1, cleanStation);
+                del.executeUpdate();
+              }
+              try (PreparedStatement audit =
+                  connection.prepareStatement(
+                      """
+                      INSERT INTO e1_station_fence_audit (
+                        station_key, actor_id, reason, revoked_generation, next_generation, timestamp_ms
+                      ) VALUES (?, ?, ?, ?, ?, ?)
+                      """)) {
+                audit.setString(1, cleanStation);
+                audit.setString(2, cleanActor);
+                audit.setString(3, cleanReason);
+                audit.setLong(4, revokedGen);
+                audit.setLong(5, nextGen);
+                audit.setLong(6, now);
+                audit.executeUpdate();
+              }
+              return new StationForceUnlockAudit(
+                  cleanStation, cleanActor, cleanReason, revokedGen, nextGen, now);
+            });
+      }
+    } finally {
+      mutex.unlock();
+    }
+  }
+
+  public Optional<StationFenceRecord> getStationFence(String stationKey) {
+    if (stationKey == null || stationKey.isBlank()) {
+      return Optional.empty();
+    }
+    String cleanStation = stationKey.trim();
+    synchronized (dbMonitor) {
+      try (PreparedStatement ps =
+          connection.prepareStatement(
+              """
+              SELECT station_key, active_session_id, generation, updated_at_ms
+              FROM e1_station_fences
+              WHERE station_key = ?
+              """)) {
+        ps.setString(1, cleanStation);
+        try (ResultSet rs = ps.executeQuery()) {
+          if (!rs.next()) {
+            return Optional.empty();
+          }
+          return Optional.of(
+              new StationFenceRecord(
+                  rs.getString(1), rs.getString(2), rs.getLong(3), rs.getLong(4)));
+        }
+      } catch (SQLException ex) {
+        throw new IllegalStateException("Failed reading station fence for " + cleanStation, ex);
+      }
+    }
+  }
+
+  private long readStationFenceGenerationUnlocked(String cleanStation) throws SQLException {
+    try (PreparedStatement ps =
+        connection.prepareStatement(
+            "SELECT generation FROM e1_station_fences WHERE station_key = ?")) {
+      ps.setString(1, cleanStation);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next() ? rs.getLong(1) : 0L;
+      }
     }
   }
 

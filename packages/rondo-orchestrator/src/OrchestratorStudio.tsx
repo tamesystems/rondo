@@ -312,6 +312,7 @@ import {
   commitTicketedStepInspectorEdit,
   isWorkbenchEditTicketCurrent,
   currentWireSnapshot,
+  assertEditableDocPatches,
   diffWorkbenchDocEntries,
   openWorkbenchDoc,
   pushWorkbenchPatches,
@@ -1287,6 +1288,15 @@ function hydrateStudioMetadataInBackground(
       st.versionInfo = versionInfo
       if (client.mode === 'live' && st.doc?.editable) {
         st.doc = { ...st.doc, toolsVersion: versionInfo.version }
+        try {
+          assertEditableDocPatches(st.doc)
+        } catch (err: unknown) {
+          st.notice = {
+            tone: 'warning',
+            headline: 'Draft edits require verified Tools evidence before save',
+            detail: errorMessage(err),
+          }
+        }
       }
       onRender()
     })

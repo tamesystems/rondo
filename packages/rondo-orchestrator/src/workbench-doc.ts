@@ -930,6 +930,25 @@ function assertEditableOrchestrationPatches(
   }
 }
 
+/**
+ * Revalidates EVERY active patch on a `WorkbenchDoc` against its current `toolsVersion` wire
+ * evidence (P2 #2: closes the async `versionInfo` arrival & restored-draft save window).
+ */
+export function assertEditableDocPatches(doc: WorkbenchDoc): void {
+  if (!doc.editable) {
+    return
+  }
+  const active = doc.patches.slice(0, doc.cursor)
+  if (active.length === 0) {
+    return
+  }
+  if (doc.family === 'orchestration') {
+    assertEditableOrchestrationPatches(doc, active)
+  } else {
+    assertEditableComponentPatches(doc, active)
+  }
+}
+
 /** Appends typed wire patches onto an editable `WorkbenchDoc`, truncating any redo tail. */
 export function pushWorkbenchPatches<T extends WorkbenchDoc>(
   doc: T,

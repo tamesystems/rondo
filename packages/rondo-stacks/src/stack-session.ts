@@ -249,6 +249,7 @@ import { collectTableValidationErrors, readAllowedUrlParams } from './table-util
 import {
   buildBlockedShellHostFeedback,
   buildMutationCurrentAuthority,
+  buildOpenE1UbeNotices,
   collectConfirmationFacts,
   countRenderedRows,
   INITIAL_RECONCILE_CHECK,
@@ -4436,6 +4437,7 @@ export class StackSession {
       commitment,
       spec: this.#spec,
       user: e1.user,
+      targetIdentity: e1.targetIdentity ?? this.#env.targetIdentity,
       roles: this.#activeRoles,
       branchPlant: ticket.branchPlant,
       binding,
@@ -4843,6 +4845,7 @@ export class StackSession {
       spec: this.#spec,
       userId: this.#e1?.user.userId,
       environment: this.#e1?.user.environment,
+      targetIdentity: this.#e1?.targetIdentity ?? this.#env.targetIdentity,
       roles: this.#activeRoles,
       fallbackRole: this.#e1?.user.role,
       branchPlant: this.#branchPlant,
@@ -5147,7 +5150,7 @@ export class StackSession {
     return true
   }
 
-  #runOpenE1Ube(action: Extract<StackAction, { type: 'openE1Ube' }>): boolean {
+  async #runOpenE1Ube(action: Extract<StackAction, { type: 'openE1Ube' }>): Promise<boolean> {
     const { ubeId, version, launchAction, promptPO, syncRecent } = action
     const problem = validateE1UbeLaunch({ ubeId, version })
     if (problem !== undefined) {
@@ -5158,23 +5161,24 @@ export class StackSession {
     if (this.#blockShellHostIfRestricted(`openE1Ube (${ubeId})`, runUbe !== undefined)) {
       return false
     }
+    if (runUbe !== undefined) {
+      await this.#awaitRecoveryBarrier()
+      if (
+        !this.#preflightMutationGate({
+          label: `openE1Ube (${ubeId})`,
+          orchestration: `shell:openE1Ube (${ubeId})`,
+          mode: 'app',
+        })
+      ) {
+        return false
+      }
+    }
     const launched = runUbe?.({ ubeId, version, launchAction, promptPO }) === true
     if (launched && syncRecent === true) {
       this.#e1?.syncRecentReports?.(true)
     }
-    return this.#finishShellLaunch(
-      launched,
-      [`Requested ${ubeId}`, `Requested ${target} in EnterpriseOne.`],
-      runUbe === undefined
-        ? [
-            `EnterpriseOne UBE preview (${ubeId})`,
-            `${target} requires the EnterpriseOne JAS host (runE1UBE) to launch.`,
-          ]
-        : [
-            `Could not confirm launch of ${ubeId}`,
-            `EnterpriseOne did not confirm launching ${target}. Check Submitted Jobs (WSJ) before launching again.`,
-          ],
-    )
+    const notices = buildOpenE1UbeNotices(ubeId, target, runUbe !== undefined)
+    return this.#finishShellLaunch(launched, notices.ok, notices.fallback)
   }
 
   #runOpenFastPath(action: Extract<StackAction, { type: 'openFastPath' }>): boolean {
@@ -5620,7 +5624,7 @@ export class StackSession {
     )
   }
 
-  #runShellHostAction(
+  async #runShellHostAction(
     action: Extract<
       StackAction,
       {
@@ -5634,12 +5638,12 @@ export class StackSession {
       }
     >,
     item?: Record<string, unknown>,
-  ): boolean {
+  ): Promise<boolean> {
     switch (action.type) {
       case 'openE1App':
         return this.#runOpenE1App(action, item)
       case 'openE1Ube':
-        return this.#runOpenE1Ube(action)
+        return await this.#runOpenE1Ube(action)
       case 'openFastPath':
         return this.#runOpenFastPath(action)
       case 'openMessageCenter':
@@ -6186,7 +6190,7 @@ export class StackSession {
       return false
     }
     if (this.#isShellHostAction(action)) {
-      return this.#runShellHostAction(action, item)
+      return await this.#runShellHostAction(action, item)
     }
     if (isUiStateAction(action)) {
       return this.#runUiStateAction(spec, action, item)
