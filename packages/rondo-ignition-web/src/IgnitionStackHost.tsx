@@ -646,15 +646,13 @@ function propOperatingContextFingerprint(ctx: HostOperatingContext | undefined):
   if (ctx === undefined) {
     return '__unset__'
   }
-  const branches = (ctx.authorizedBranches ?? []).map((b) => `${b.code}:${b.label ?? ''}`).join(',')
-  const entitlements = ctx.entitlements !== undefined ? ctx.entitlements.join(',') : '__unset__'
-  return [
+  return JSON.stringify([
     ctx.branchPlant ?? '',
     ctx.workCenter ?? '',
     ctx.employeeId ?? '',
-    branches,
-    entitlements,
-  ].join('\0')
+    (ctx.authorizedBranches ?? []).map((b) => [b.code, b.label ?? '']),
+    propEntitlementsFingerprint(ctx),
+  ])
 }
 
 function effectiveHostRoles(
@@ -955,7 +953,9 @@ function submitInlineReauth(
         conn.e1 !== undefined ? propUserFingerprint(conn.e1.user) : undefined
       conn.lastSyncedPropOpCtxKey = latestOpCtxKey
       conn.lastSyncedPropEntitlementsKey = latestEntKey
-      conn.suppressedPropEntitlementsKey = latestEntKey !== '__unset__' ? latestEntKey : undefined
+      if (latestEntKey !== '__unset__') {
+        conn.suppressedPropEntitlementsKey = latestEntKey
+      }
       conn.fencedE1 = undefined
       if (conn.e1 !== undefined) {
         bindFencedClientAndCallbacks(conn, conn.e1, latestProps)
