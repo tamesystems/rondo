@@ -117,6 +117,7 @@ import {
   compileBindingWriteIntent,
   invokeMutation,
   invokeQuery,
+  resolveBindingCommitmentPayload,
   type InvokeBindingReplied,
 } from './invoke-binding.ts'
 import { recoverInterruptedRunsAsync, type JournalRunRecord } from './mutation-journal.ts'
@@ -242,7 +243,7 @@ import type {
 import { pasteTargetRow } from './table-row-model.ts'
 import { collectTableValidationErrors, readAllowedUrlParams } from './table-utils.ts'
 import {
-  buildSessionCurrentAuthority,
+  buildMutationCurrentAuthority,
   collectConfirmationFacts,
   countRenderedRows,
   INITIAL_RECONCILE_CHECK,
@@ -4420,18 +4421,16 @@ export class StackSession {
     if (unit === undefined) {
       return { ok: false, outcomeStatus: 'failure', stale: false }
     }
-    const currentAuthority =
-      commitment && this.#spec
-        ? buildSessionCurrentAuthority({
-            spec: this.#spec,
-            environment: e1.user.environment ?? '',
-            userId: e1.user.userId,
-            roles: this.#activeRoles ?? (e1.user.role ? [e1.user.role] : []),
-            branchPlant: ticket.branchPlant,
-            destination: binding.name,
-            canonicalPayload: prepared.payload,
-          })
-        : undefined
+    const currentAuthority = buildMutationCurrentAuthority({
+      commitment,
+      spec: this.#spec,
+      user: e1.user,
+      roles: this.#activeRoles,
+      branchPlant: ticket.branchPlant,
+      binding,
+      resolvedInputs: prepared.resolvedInputs,
+      payload: prepared.payload,
+    })
     const result = await dispatchPreparedMutation<InvokeBindingReplied>({
       unit,
       env: this.#env,
@@ -4837,7 +4836,11 @@ export class StackSession {
       fallbackRole: this.#e1?.user.role,
       branchPlant: this.#branchPlant,
       destination: binding.name,
-      canonicalPayload: prepared.evaluatedPayload.payload,
+      canonicalPayload: resolveBindingCommitmentPayload(
+        binding,
+        prepared.evaluatedPayload.resolvedInputs,
+        prepared.evaluatedPayload.payload,
+      ),
       title,
       facts,
       now: this.#env.now(),

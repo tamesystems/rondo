@@ -26,7 +26,7 @@ import {
 import type { SessionExecutionEnvelope } from './execution-envelope.ts'
 import type { HostOperatingContext } from './host-controller.ts'
 import type { TagQualityFault, TagSnapshot } from './ignition-tags.ts'
-import type { InvokeBindingReplied } from './invoke-binding.ts'
+import { resolveBindingCommitmentPayload, type InvokeBindingReplied } from './invoke-binding.ts'
 import type {
   PublishStackOptions,
   RollbackStackOptions,
@@ -122,6 +122,39 @@ export interface PendingConfirmation {
   readonly touches?: BindingTouchesSpec | undefined
   readonly facts?: readonly PendingConfirmationFact[] | undefined
   readonly onConfirm: () => void
+}
+
+export function buildMutationCurrentAuthority(options: {
+  readonly commitment: EffectCommitment | undefined
+  readonly spec: StackSpec | undefined
+  readonly user: {
+    readonly userId: string
+    readonly environment?: string | undefined
+    readonly role?: string | undefined
+  }
+  readonly roles: readonly string[] | undefined
+  readonly branchPlant: string | undefined
+  readonly binding: MutationBinding
+  readonly resolvedInputs: Readonly<Record<string, unknown>>
+  readonly payload: unknown
+}): EffectCommitmentAuthority | undefined {
+  if (options.commitment === undefined || options.spec === undefined) {
+    return undefined
+  }
+  const canonicalPayload = resolveBindingCommitmentPayload(
+    options.binding,
+    options.resolvedInputs,
+    options.payload,
+  )
+  return buildSessionCurrentAuthority({
+    spec: options.spec,
+    environment: options.user.environment ?? '',
+    userId: options.user.userId,
+    roles: options.roles ?? (options.user.role ? [options.user.role] : []),
+    branchPlant: options.branchPlant,
+    destination: options.binding.name,
+    canonicalPayload,
+  })
 }
 
 export function buildSessionCurrentAuthority(options: {

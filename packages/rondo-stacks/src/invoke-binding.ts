@@ -167,6 +167,22 @@ export function compileBindingWriteIntent(
   return compileOrchestrationWriteIntent(binding.name, payload)
 }
 
+/**
+ * Resolves the exact canonical payload hashed into an `EffectCommitment` for a binding so
+ * WYSIWYS confirmation matches the wire intent (`intent.request` for formService mutations,
+ * `preparedPayload` for orchestration mutations).
+ */
+export function resolveBindingCommitmentPayload(
+  binding: OrchestrationBinding,
+  resolvedInputs: Readonly<Record<string, unknown>>,
+  preparedPayload: unknown,
+): unknown {
+  if (binding.mode === 'mutation' && binding.formService !== undefined) {
+    return buildFormServiceRequest(binding, resolvedInputs)
+  }
+  return preparedPayload
+}
+
 function classifyFormServiceRawReply(
   mode: OrchestrationBinding['mode'],
   parsed: AisFormServiceResult,

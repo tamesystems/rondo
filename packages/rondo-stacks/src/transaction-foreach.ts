@@ -617,6 +617,25 @@ function preCheckForEachUnit(options: {
   return undefined
 }
 
+function buildForEachUnitClaimPayload(
+  run: JournalRunRecord,
+  step: ForEachStep,
+  binding: OrchestrationBinding,
+  unit: NonNullable<NonNullable<JournalRunRecord['steps'][number]>['subUnits']>[number],
+  intent: DurableWriteIntent | undefined,
+): Record<string, unknown> {
+  return {
+    runId: run.runId,
+    stepId: step.id,
+    orchestration: binding.name,
+    unitKey: unit.unitKey,
+    resolvedInputs: unit.resolvedInputs,
+    mappedPayload: unit.mappedPayload,
+    ...(intent !== undefined ? { intent } : {}),
+    ...(run.executionEnvelope !== undefined ? { executionEnvelope: run.executionEnvelope } : {}),
+  }
+}
+
 async function dispatchSingleForEachUnit(options: {
   readonly run: JournalRunRecord
   readonly stepIndex: number
@@ -639,11 +658,7 @@ async function dispatchSingleForEachUnit(options: {
   const scopeKey = transactionSubUnitScopeKey(runScope, run.runId, step.id, unit.unitKey)
   let dispatchedRun = run
   const intent = compileForEachUnitIntent(binding, unit)
-
-  const { unitKey, resolvedInputs, mappedPayload } = unit
-  const basePayload = { runId: run.runId, stepId: step.id, orchestration: binding.name, unitKey }
-  const intentField = intent !== undefined ? { intent } : {}
-  const payload = { ...basePayload, resolvedInputs, mappedPayload, ...intentField }
+  const payload = buildForEachUnitClaimPayload(run, step, binding, unit, intent)
 
   const admissionLease =
     binding.mode === 'mutation'
@@ -875,6 +890,7 @@ async function dispatchPhysicalPrintEffect(options: {
         readonly copies: number
         readonly endpoint?: string | undefined
         readonly intent: DurableWriteIntent
+        readonly executionEnvelope?: JournalRunRecord['executionEnvelope']
       },
       { readonly printed: true; readonly copies: number; readonly zpl: string }
     >({
@@ -889,6 +905,9 @@ async function dispatchPhysicalPrintEffect(options: {
         copies,
         ...(endpoint !== undefined ? { endpoint } : {}),
         intent: printIntent,
+        ...(run.executionEnvelope !== undefined
+          ? { executionEnvelope: run.executionEnvelope }
+          : {}),
       },
       admit: () => {
         releaseAdmission()

@@ -491,6 +491,9 @@ async function executeOrchestrationStep(
         inputs: frozenInputs,
         payload: frozenPayload,
         ...(intent !== undefined ? { intent } : {}),
+        ...(run.executionEnvelope !== undefined
+          ? { executionEnvelope: run.executionEnvelope }
+          : {}),
       },
       admit: () => {
         releaseAdmission()
@@ -701,6 +704,9 @@ async function uploadSingleTransactionBlob(options: {
         structure: step.structure,
         moKey: keyValues,
         intent: uploadIntent,
+        ...(currentRun.executionEnvelope !== undefined
+          ? { executionEnvelope: currentRun.executionEnvelope }
+          : {}),
       },
       admit: () => {
         releaseAdmission()

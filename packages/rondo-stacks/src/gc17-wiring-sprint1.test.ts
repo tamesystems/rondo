@@ -43,6 +43,10 @@ import {
   verifySignedStackEnvelope,
   type StackSpec,
 } from './core.ts'
+import { compileFormServiceWriteIntent } from './durable-write-capability.ts'
+import { resolveBindingCommitmentPayload } from './invoke-binding.ts'
+import { tagWriteScopeKey } from './mutation-checkpoint-journal.ts'
+import { transactionStepScopeKey } from './mutation-journal.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
 
 function makeConfirmedApprovalSpec(): StackSpec {
@@ -664,26 +668,59 @@ describe('Wiring Sprint 1 + 1.5 + 2: real production entrypoint verification', (
     ).toBe(false)
   })
 
-  it('Sprint 5 SOL-04: publishJdeStackSpec blocks on unresolved cross-category claims in the same stackId (with env AND journalStore-only)', async () => {
+  it('Sprint 5.1 SOL-04: publishJdeStackSpec blocks on real branch-scoped tx-step and tag-write claims while preserving cross-env/target isolation', async () => {
     const spec = HELD_ORDERS_STACK
     const env = createMemoryStackRuntimeEnv('http://ais.local:9200', {
       effectMode: 'live',
       mutationDurability: 'accept-best-effort',
     })
     const store = createStackMutationJournalStore(env)
-    const txScope = effectScopeKey(
-      'tx-step',
-      { stackId: spec.meta.id },
-      'run-1|step-1',
-      'JDV920',
-      'http://ais.local:9200',
+    const publishedSpecs = new Map<string, string>()
+    const readInputsMap = (payload: unknown): Record<string, string> => {
+      const list = (
+        payload as {
+          readonly inputs?: readonly { readonly name: string; readonly value: string }[]
+        }
+      )?.inputs
+      return Object.fromEntries((list ?? []).map((entry) => [entry.name, entry.value]))
+    }
+    const invoke = vi.fn(async (orch: string, payload?: unknown) => {
+      const map = readInputsMap(payload)
+      if (orch === 'E1STACKS_ORCH_GETSPEC') {
+        return { text: publishedSpecs.get(map['NAME'] ?? '') ?? '' }
+      }
+      if (orch === 'E1STACKS_ORCH_PUBLISH') {
+        publishedSpecs.set(
+          `${map['STACK_ID'] ?? ''}_v${map['VERSION'] ?? ''}`,
+          map['SPEC_JSON'] ?? '',
+        )
+      }
+      return { jde__status: 'SUCCESS', affectedRows: 1 }
+    })
+    const client = { invoke }
+    const e1Jdv: EnterpriseOne = { user: { userId: 'DEV1', environment: 'JDV920' }, client }
+    const envelopeJdv = buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: e1Jdv,
+      targetIdentity: 'http://ais.local:9200',
+    })
+
+    // Persist a REAL production tx-step claim under branchPlant '00030' with executionEnvelope
+    const txScope = transactionStepScopeKey(
+      { stackId: spec.meta.id, branchPlant: '00030' },
+      'run-1',
+      'step-1',
     )
-    // Persist an unresolved uncertain claim in the same stackId
     const claimed = await runDurableEffect({
       store,
       scopeKey: txScope,
       attemptId: 'tx-blocking-1',
-      payload: { intent: compileOrchestrationWriteIntent('ORCH_APPROVE_PO', { orderNo: '1' }) },
+      payload: {
+        runId: 'run-1',
+        stepId: 'step-1',
+        intent: compileOrchestrationWriteIntent('ORCH_APPROVE_PO', { orderNo: '1' }),
+        executionEnvelope: envelopeJdv,
+      },
       allowBestEffortMutations: true,
       terminal: 'retain',
       clock: env.now,
@@ -691,16 +728,7 @@ describe('Wiring Sprint 1 + 1.5 + 2: real production entrypoint verification', (
     })
     expect(claimed.outcome).toBe('uncertain')
 
-    const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS', affectedRows: 1 }))
-    const client = { invoke }
-    const e1: EnterpriseOne = { user: { userId: 'DEV1', environment: 'JDV920' }, client }
-    const envelope = buildSessionExecutionEnvelope({
-      spec,
-      enterpriseOne: e1,
-      targetIdentity: 'http://ais.local:9200',
-    })
-
-    // 1. With env: MUST refuse publish BEFORE invoking JDE
+    // 1. Same (stackId, JDV920, http://ais.local:9200) with env: MUST refuse publish BEFORE invoking JDE
     const resWithEnv = await publishJdeStackSpec(client, spec, {
       category: 'Ops',
       role: '*ALL',
@@ -709,16 +737,16 @@ describe('Wiring Sprint 1 + 1.5 + 2: real production entrypoint verification', (
       status: 'published',
       notes: 'test',
       reviewedLiveText: null,
-      currentEnvelope: envelope,
+      currentEnvelope: envelopeJdv,
       env,
     })
     expect(resWithEnv.status).toBe('failure')
     expect(resWithEnv.message).toContain('unresolved uncertain claim')
     expect(
-      invoke.mock.calls.some((args) => (args as unknown[])[0] !== 'E1STACKS_ORCH_GETSPEC'),
+      invoke.mock.calls.some((args) => (args as unknown[])[0] === 'E1STACKS_ORCH_PUBLISH'),
     ).toBe(false)
 
-    // 2. With journalStore-only (env omitted): MUST STILL refuse publish BEFORE invoking JDE mutation
+    // 2. Same destination with journalStore-only (env omitted): MUST STILL refuse publish
     invoke.mockClear()
     const resStoreOnly = await publishJdeStackSpec(client, spec, {
       category: 'Ops',
@@ -728,13 +756,243 @@ describe('Wiring Sprint 1 + 1.5 + 2: real production entrypoint verification', (
       status: 'published',
       notes: 'test',
       reviewedLiveText: null,
-      currentEnvelope: envelope,
+      currentEnvelope: envelopeJdv,
       journalStore: { ...store, durability: 'strict' },
     })
     expect(resStoreOnly.status).toBe('failure')
     expect(resStoreOnly.message).toContain('unresolved uncertain claim')
     expect(
-      invoke.mock.calls.some((args) => (args as unknown[])[0] !== 'E1STACKS_ORCH_GETSPEC'),
+      invoke.mock.calls.some((args) => (args as unknown[])[0] === 'E1STACKS_ORCH_PUBLISH'),
     ).toBe(false)
+
+    // 3. Different environment (JPY920 on same target): MUST NOT be blocked by JDV920 tx-step claim
+    invoke.mockClear()
+    const e1Jpy: EnterpriseOne = { user: { userId: 'DEV1', environment: 'JPY920' }, client }
+    const envelopeJpy = buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: e1Jpy,
+      targetIdentity: 'http://ais.local:9200',
+    })
+    const resOtherEnv = await publishJdeStackSpec(client, spec, {
+      category: 'Ops',
+      role: '*ALL',
+      version: '1.0.0',
+      environment: 'JPY920',
+      status: 'published',
+      notes: 'test',
+      reviewedLiveText: null,
+      currentEnvelope: envelopeJpy,
+      env,
+    })
+    expect(resOtherEnv.message ?? '').not.toContain('unresolved uncertain claim')
+    expect(
+      invoke.mock.calls.some((args) => (args as unknown[])[0] === 'E1STACKS_ORCH_PUBLISH'),
+    ).toBe(true)
+
+    // 4. Different targetIdentity in JDV920: MUST NOT be blocked by http://ais.local:9200 claim
+    invoke.mockClear()
+    const envOtherTarget = createMemoryStackRuntimeEnv('http://other-ais:9200', {
+      effectMode: 'live',
+      mutationDurability: 'accept-best-effort',
+    })
+    const envelopeOtherTarget = buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: e1Jdv,
+      targetIdentity: 'http://other-ais:9200',
+    })
+    const resOtherTarget = await publishJdeStackSpec(client, spec, {
+      category: 'Ops',
+      role: '*ALL',
+      version: '1.0.1',
+      environment: 'JDV920',
+      status: 'published',
+      notes: 'test',
+      reviewedLiveText: null,
+      currentEnvelope: envelopeOtherTarget,
+      journalStore: { ...store, durability: 'strict' },
+      env: { ...envOtherTarget, journalStore: { ...store, durability: 'strict' } },
+    })
+    expect(resOtherTarget.message ?? '').not.toContain('unresolved uncertain claim')
+    expect(
+      invoke.mock.calls.some((args) => (args as unknown[])[0] === 'E1STACKS_ORCH_PUBLISH'),
+    ).toBe(true)
+
+    // 5. Real tag-write claim (per-kind segment parsing without executionEnvelope) blocks same destination, not JPY920
+    const tagStore = createMemoryJournalStore({ durability: 'strict' })
+    const tagScope = tagWriteScopeKey(
+      { stackId: spec.meta.id, branchPlant: '00030' },
+      'JDV920',
+      'http://ais.local:9200',
+      '[default]Line1/Start',
+    )
+    await runDurableEffect({
+      store: tagStore,
+      scopeKey: tagScope,
+      attemptId: 'tag-blocking-1',
+      payload: { tagPath: '[default]Line1/Start' },
+      allowBestEffortMutations: false,
+      terminal: 'retain',
+      clock: env.now,
+      dispatch: async () => ({ outcome: 'uncertain', message: 'PLC write uncertain' }),
+    })
+    publishedSpecs.clear()
+    invoke.mockClear()
+    const resTagBlocked = await publishJdeStackSpec(client, spec, {
+      category: 'Ops',
+      role: '*ALL',
+      version: '1.0.2',
+      environment: 'JDV920',
+      status: 'published',
+      notes: 'test',
+      reviewedLiveText: null,
+      currentEnvelope: envelopeJdv,
+      journalStore: tagStore,
+    })
+    expect(resTagBlocked.status).toBe('failure')
+    expect(resTagBlocked.message).toContain('unresolved uncertain claim')
+
+    invoke.mockClear()
+    const resTagOtherEnv = await publishJdeStackSpec(client, spec, {
+      category: 'Ops',
+      role: '*ALL',
+      version: '1.0.3',
+      environment: 'JPY920',
+      status: 'published',
+      notes: 'test',
+      reviewedLiveText: null,
+      currentEnvelope: envelopeJpy,
+      journalStore: tagStore,
+    })
+    expect(resTagOtherEnv.message ?? '').not.toContain('unresolved uncertain claim')
+    expect(
+      invoke.mock.calls.some((args) => (args as unknown[])[0] === 'E1STACKS_ORCH_PUBLISH'),
+    ).toBe(true)
+  })
+
+  it('Sprint 5.1 SOL-05: executeIntent binds FormServiceWriteIntent.request against EffectCommitment and rejects drifted requests', async () => {
+    const formBinding = {
+      name: 'UPDATE_ORDER_FORM',
+      label: 'Update Order Form',
+      mode: 'mutation' as const,
+      inputFormat: 'inputs' as const,
+      formService: {
+        formName: 'P4310_W4310A',
+        version: 'ZJDE0001',
+        formServiceAction: 'U' as const,
+        controlMap: { amount: '18' },
+        submitControlId: '12',
+      },
+    }
+    const originalRequest = resolveBindingCommitmentPayload(
+      formBinding,
+      { amount: '100' },
+      { amount: '100' },
+    )
+    const driftedRequest = resolveBindingCommitmentPayload(
+      formBinding,
+      { amount: '999999' },
+      { amount: '999999' },
+    )
+    const authority = {
+      origin: 'https://rondo.example',
+      environment: 'JDV920',
+      userId: 'DEV1',
+      roleSetHash: 'role-hash',
+      branchPlant: '00030',
+      specDigest: 'spec-digest-1',
+      destination: formBinding.name,
+      canonicalPayload: originalRequest,
+    }
+    const commitment = buildEffectCommitment({
+      ...authority,
+      title: 'Confirm Update Order Form?',
+      facts: [{ key: 'amount', value: '100' }],
+    })
+    const mockFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            fs_P4310_W4310A: { title: 'Order Detail', data: {} },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    )
+    const client = createAisRestClient({
+      baseUrl: 'https://ais.local:9200/jderest',
+      auth: {
+        mode: 'bearer',
+        getAccessToken: () => 'test-token',
+        user: { userId: 'DEV1', environment: 'JDV920' },
+      },
+      fetch: mockFetch as typeof globalThis.fetch,
+    })
+    const e1: EnterpriseOne = { user: { userId: 'DEV1', environment: 'JDV920' }, client }
+    const store = createMemoryJournalStore({ durability: 'strict' })
+
+    // 1. Drifted FormServiceWriteIntent.request MUST fail closed with COMMITMENT_MISMATCH before transport
+    let caughtError: unknown
+    await runDurableEffect({
+      store,
+      scopeKey: effectScopeKey('mutation-checkpoint', { stackId: 'fs-drift-test' }, 'drifted'),
+      attemptId: 'fs-drift-1',
+      payload: {
+        intent: compileFormServiceWriteIntent(
+          formBinding.name,
+          driftedRequest as Parameters<typeof compileFormServiceWriteIntent>[1],
+        ),
+      },
+      allowBestEffortMutations: false,
+      terminal: 'release',
+      dispatch: async (attempt) => {
+        try {
+          await executeIntent(attempt, {
+            e1,
+            client,
+            expectedKind: 'formService',
+            effectMode: 'live',
+            commitment,
+            currentAuthority: authority,
+          })
+          return { outcome: 'confirmed' as const, output: undefined }
+        } catch (err) {
+          caughtError = err
+          return { outcome: 'rejected' as const, message: String(err) }
+        }
+      },
+    })
+    expect(isThrownNotSentRejection(caughtError)).toBe(true)
+    expect((caughtError as { readonly domainCode?: string }).domainCode).toBe('COMMITMENT_MISMATCH')
+    expect(String(caughtError)).toContain(
+      'execution authority or payload changed after confirmation',
+    )
+    expect(mockFetch).not.toHaveBeenCalled()
+
+    // 2. Untampered FormServiceWriteIntent.request passes commitment check and dispatches cleanly
+    const cleanRes = await runDurableEffect({
+      store,
+      scopeKey: effectScopeKey('mutation-checkpoint', { stackId: 'fs-drift-test' }, 'clean'),
+      attemptId: 'fs-clean-1',
+      payload: {
+        intent: compileFormServiceWriteIntent(
+          formBinding.name,
+          originalRequest as Parameters<typeof compileFormServiceWriteIntent>[1],
+        ),
+      },
+      allowBestEffortMutations: false,
+      terminal: 'release',
+      dispatch: async (attempt) => {
+        const executed = await executeIntent(attempt, {
+          e1,
+          client,
+          expectedKind: 'formService',
+          effectMode: 'live',
+          commitment,
+          currentAuthority: authority,
+        })
+        return { outcome: 'confirmed' as const, output: executed }
+      },
+    })
+    expect(cleanRes.outcome).toBe('confirmed')
+    expect(mockFetch).toHaveBeenCalledTimes(1)
   })
 })

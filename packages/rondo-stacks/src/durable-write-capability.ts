@@ -1386,13 +1386,13 @@ function describeIntentTarget(intent: DurableWriteIntent): string {
 }
 
 function boundIntentPayloadFields(intent: DurableWriteIntent): {
-  readonly canonicalPayload?: unknown
+  readonly canonicalPayload: unknown
 } {
   if (intent.kind === 'orchestration') {
     return { canonicalPayload: intent.payload }
   }
   if (intent.kind === 'formService') {
-    return {}
+    return { canonicalPayload: intent.request }
   }
   return { canonicalPayload: intent }
 }

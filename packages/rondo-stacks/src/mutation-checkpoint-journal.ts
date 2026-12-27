@@ -476,6 +476,71 @@ const STACK_BLOCKING_CLAIM_KIND_SET: ReadonlySet<string> = new Set([
   'script-call',
 ])
 
+interface BlockingDestinationFilter {
+  readonly environment?: string | undefined
+  readonly targetIdentity?: string | undefined
+  readonly includeAnyBranchPlant?: boolean | undefined
+}
+
+interface ResolvedRecordDestination {
+  readonly environment?: string | undefined
+  readonly targetIdentity?: string | undefined
+}
+
+function readNonEmptyStringField(
+  obj: Readonly<Record<string, unknown>>,
+  key: string,
+): string | undefined {
+  const value = obj[key]
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
+function extractEnvelopeDestination(payload: unknown): ResolvedRecordDestination | undefined {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    return undefined
+  }
+  const envelope = (payload as Readonly<Record<string, unknown>>)['executionEnvelope']
+  if (typeof envelope !== 'object' || envelope === null || Array.isArray(envelope)) {
+    return undefined
+  }
+  const rec = envelope as Readonly<Record<string, unknown>>
+  const environment = readNonEmptyStringField(rec, 'environment')
+  const targetIdentity = readNonEmptyStringField(rec, 'targetIdentity')
+  if (environment === undefined && targetIdentity === undefined) {
+    return undefined
+  }
+  return { environment, targetIdentity }
+}
+
+function extractScopeKeyDestination(
+  parsed: NonNullable<ReturnType<typeof parseEffectScopeKey>>,
+): ResolvedRecordDestination | undefined {
+  const { kind, segments } = parsed
+  if (kind === 'mutation-checkpoint') {
+    if (segments[0] === 'catalog' && segments.length >= 3) {
+      return { environment: segments[1], targetIdentity: segments[2] }
+    }
+    if (segments[0] !== 'catalog' && segments.length >= 4) {
+      return { environment: segments[0], targetIdentity: segments[2] }
+    }
+    return undefined
+  }
+  if (kind === 'bulk-ledger' && segments.length >= 3) {
+    return { environment: segments[0], targetIdentity: segments[2] }
+  }
+  if (kind === 'tag-write' && segments.length >= 2) {
+    return { environment: segments[0], targetIdentity: segments[1] }
+  }
+  return undefined
+}
+
+function matchesDestinationField(
+  expected: string | undefined,
+  actual: string | undefined,
+): boolean {
+  return expected === undefined || actual === undefined || actual === expected
+}
+
 /**
  * Live durable cross-tab / cross-category write gate (GC-2.4): scans all blocking
  * (`pending` / `uncertain` / `quarantined`) claims persisted under the Stack scope in a single
@@ -483,28 +548,21 @@ const STACK_BLOCKING_CLAIM_KIND_SET: ReadonlySet<string> = new Set([
  * bypass reconciliation across categories.
  */
 function matchesBlockingDestination(
-  parsed: ReturnType<typeof parseEffectScopeKey>,
-  destination?: {
-    readonly environment?: string | undefined
-    readonly targetIdentity?: string | undefined
-  },
+  record: JournalRecord<unknown, unknown>,
+  parsed: NonNullable<ReturnType<typeof parseEffectScopeKey>>,
+  destination?: BlockingDestinationFilter,
 ): boolean {
-  if (parsed === undefined || destination === undefined) {
+  if (destination === undefined) {
     return true
   }
-  const segCount = parsed.segments.length
-  if (segCount < 2) {
-    return true
-  }
-  const recordEnv = parsed.segments[segCount - 2]
-  const recordTarget = parsed.segments[segCount - 1]
-  if (destination.environment !== undefined && recordEnv !== destination.environment) {
-    return false
-  }
-  if (destination.targetIdentity !== undefined && recordTarget !== destination.targetIdentity) {
-    return false
-  }
-  return true
+  const envDest = extractEnvelopeDestination(record.payload)
+  const keyDest = extractScopeKeyDestination(parsed)
+  const recordEnv = envDest?.environment ?? keyDest?.environment
+  const recordTarget = envDest?.targetIdentity ?? keyDest?.targetIdentity
+  return (
+    matchesDestinationField(destination.environment, recordEnv) &&
+    matchesDestinationField(destination.targetIdentity, recordTarget)
+  )
 }
 
 function buildExcludedScopeKeySet(
@@ -516,14 +574,33 @@ function buildExcludedScopeKeySet(
   return new Set(typeof excludeScopeKey === 'string' ? [excludeScopeKey] : excludeScopeKey)
 }
 
+function isMatchingBlockingClaim(
+  record: JournalRecord<unknown, unknown>,
+  resolved: ReturnType<typeof resolveEffectScope>,
+  excluded: ReadonlySet<string> | undefined,
+  destination?: BlockingDestinationFilter,
+): boolean {
+  if (!isBlockingStatus(record.status) || excluded?.has(record.scopeKey) === true) {
+    return false
+  }
+  const parsed = parseEffectScopeKey(record.scopeKey)
+  if (
+    parsed === undefined ||
+    !STACK_BLOCKING_CLAIM_KIND_SET.has(parsed.kind) ||
+    parsed.stackId !== resolved.stackId
+  ) {
+    return false
+  }
+  const branchMatches =
+    destination?.includeAnyBranchPlant === true || parsed.branchPlant === resolved.branchPlant
+  return branchMatches && matchesBlockingDestination(record, parsed, destination)
+}
+
 export async function findBlockingScopeClaimAsync(
   store: JournalStore,
   scope: EffectScopeInput,
   excludeScopeKey?: string | readonly string[],
-  destination?: {
-    readonly environment?: string | undefined
-    readonly targetIdentity?: string | undefined
-  },
+  destination?: BlockingDestinationFilter,
 ): Promise<JournalRecord<unknown, unknown> | undefined> {
   const resolved = resolveEffectScope(scope)
   if (resolved.stackId === '') {
@@ -531,22 +608,7 @@ export async function findBlockingScopeClaimAsync(
   }
   const excluded = buildExcludedScopeKeySet(excludeScopeKey)
   const records = await store.list('v2|')
-  for (const record of records) {
-    if (!isBlockingStatus(record.status) || excluded?.has(record.scopeKey) === true) {
-      continue
-    }
-    const parsed = parseEffectScopeKey(record.scopeKey)
-    if (
-      parsed !== undefined &&
-      STACK_BLOCKING_CLAIM_KIND_SET.has(parsed.kind) &&
-      parsed.stackId === resolved.stackId &&
-      parsed.branchPlant === resolved.branchPlant &&
-      matchesBlockingDestination(parsed, destination)
-    ) {
-      return record
-    }
-  }
-  return undefined
+  return records.find((record) => isMatchingBlockingClaim(record, resolved, excluded, destination))
 }
 
 /**

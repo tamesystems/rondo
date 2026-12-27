@@ -1117,6 +1117,7 @@ async function runDurableCatalogOrchestration(
       {
         environment: prepared.destination.environment,
         targetIdentity: prepared.destination.targetIdentity,
+        includeAnyBranchPlant: true,
       },
     )
     if (blocking !== undefined) {

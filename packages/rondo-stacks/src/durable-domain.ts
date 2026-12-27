@@ -156,8 +156,9 @@ export function upcastDurableBulkLedgerPayload(
 const EXECUTION_ENVELOPE_SCHEMA_EPOCH_VERSION = EXECUTION_ENVELOPE_SCHEMA_VERSION
 
 function scopeCoordinatorKey(scope: EffectScopeInput): string {
-  const resolved = resolveEffectScope(scope)
-  return `${resolved.stackId}|${resolved.branchPlant}`
+  // Serialize admission across the Stack ID so cross-branch catalog publishes and branch-scoped
+  // mutations never race scan-before-claim (released immediately after durable claim persistence).
+  return resolveEffectScope(scope).stackId
 }
 
 async function acquireInProcessLock(store: object, key: string): Promise<() => void> {
