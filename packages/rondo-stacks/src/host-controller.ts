@@ -2,6 +2,8 @@ import { createFSM } from 'xstate/fsm'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
+import { createEntitlementSnapshot, type EntitlementSnapshot } from './approval-pep.ts'
+
 import {
   loadJdeStackCatalog,
   loadJdeStackSpec,
@@ -180,6 +182,38 @@ export function isStackEntitled(
   return required.some((entry) => granted.has(entry))
 }
 
+function sameStringList(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  return left.length === right.length && left.every((val, idx) => val === right[idx])
+}
+
+function sameAuthorizedBranches(
+  a: readonly AuthorizedBranchOption[] | undefined,
+  b: readonly AuthorizedBranchOption[] | undefined,
+): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  return (
+    left.length === right.length &&
+    left.every((item, idx) => item.code === right[idx]?.code && item.label === right[idx]?.label)
+  )
+}
+
+/** Structural equality comparison for two `HostOperatingContext` snapshots. */
+export function sameOperatingContext(a: HostOperatingContext, b: HostOperatingContext): boolean {
+  return (
+    (a.branchPlant?.trim() || undefined) === (b.branchPlant?.trim() || undefined) &&
+    a.employeeId === b.employeeId &&
+    a.workCenter === b.workCenter &&
+    sameStringList(a.entitlements, b.entitlements) &&
+    sameAuthorizedBranches(a.authorizedBranches, b.authorizedBranches)
+  )
+}
+
 function normalizeHostIdentity(e1: EnterpriseOne): string {
   return `${e1.user.userId.trim().toLowerCase()}|${(e1.user.environment ?? '').trim().toLowerCase()}`
 }
@@ -192,6 +226,8 @@ export interface StackHostSnapshot {
   readonly activeEntry: CatalogStackEntry | undefined
   readonly activeSpec: StackSpec | undefined
   readonly operatingContext: HostOperatingContext
+  /** Epoch-scoped operator entitlement snapshot invalidated on identity/scope transitions (GC-10.3). */
+  readonly entitlementSnapshot?: EntitlementSnapshot | undefined
   /** Monotonic counter incremented when identity or branchPlant scope changes. */
   readonly scopeEpoch: number
   readonly error: string | undefined
@@ -231,6 +267,7 @@ interface HostControllerState {
   activeEntry: CatalogStackEntry | undefined
   activeSpec: StackSpec | undefined
   operatingContext: HostOperatingContext
+  entitlementSnapshot: EntitlementSnapshot | undefined
   scopeEpoch: number
   error: string | undefined
   reauthMessage: string | undefined
@@ -322,6 +359,21 @@ function applyCompleteReauth(
   }
   if (nextOperatingContext !== undefined) {
     state.operatingContext = nextOperatingContext
+    state.entitlementSnapshot =
+      nextOperatingContext.entitlements !== undefined
+        ? createEntitlementSnapshot({
+            epoch: identityChanged ? state.scopeEpoch + 1 : state.scopeEpoch,
+            identityKey: nextId,
+            entitlements: nextOperatingContext.entitlements,
+          })
+        : undefined
+  } else if (identityChanged) {
+    // GC-10.3: atomically clear prior operator's entitlements on identity change; preserve host branch allowlist.
+    state.operatingContext = {
+      ...state.operatingContext,
+      entitlements: undefined,
+    }
+    state.entitlementSnapshot = undefined
   }
   state.reauthMessage = undefined
   state.error = undefined
@@ -343,6 +395,57 @@ function applyCompleteReauth(
   )
 }
 
+async function runHostLoadCatalog(
+  state: HostControllerState,
+  options: StackHostControllerOptions,
+  notify: () => void,
+): Promise<readonly CatalogStackEntry[]> {
+  const epoch = ++state.requestEpoch
+  state.error = undefined
+  transitionHost(state, { type: 'LOAD_CATALOG' })
+  notify()
+  try {
+    const loaded = await loadJdeStackCatalog(
+      state.e1.client,
+      state.e1.user.userId,
+      options.catalogConfig,
+      state.e1.user.role,
+    )
+    if (state.disposed || epoch !== state.requestEpoch) {
+      return state.catalog
+    }
+    if (state.operatingContext.entitlements === undefined) {
+      const sourced = await loadJdeUserEntitlements(state.e1.client, state.e1.user.userId, {
+        config: options.catalogConfig,
+        fallbackRole: state.e1.user.role,
+        includeF00950: true,
+      })
+      if (!state.disposed && epoch === state.requestEpoch && sourced.length > 0) {
+        const snapshot = createEntitlementSnapshot({
+          epoch: state.scopeEpoch,
+          identityKey: normalizeHostIdentity(state.e1),
+          entitlements: sourced,
+        })
+        state.entitlementSnapshot = snapshot
+        state.operatingContext = { ...state.operatingContext, entitlements: snapshot.entitlements }
+      }
+    }
+    state.catalog = loaded.stacks
+    state.catalogWarnings = loaded.warnings
+    transitionHost(state, { type: 'CATALOG_LOADED' })
+    notify()
+    return state.catalog
+  } catch (caught: unknown) {
+    if (state.disposed || epoch !== state.requestEpoch) {
+      return state.catalog
+    }
+    state.error = caught instanceof Error ? caught.message : String(caught)
+    transitionHost(state, { type: 'FAIL' })
+    notify()
+    return state.catalog
+  }
+}
+
 /**
  * Creates a framework-agnostic Mode A / Baked Stack host lifecycle controller backed by
  * `xstate/fsm`, centralized Production trust policy, HTTP 444 re-auth state preservation,
@@ -359,6 +462,14 @@ export function createStackHostController(
     activeEntry: undefined,
     activeSpec: options.mode === 'baked' ? options.bakedSpec : undefined,
     operatingContext: options.operatingContext ?? {},
+    entitlementSnapshot:
+      options.operatingContext?.entitlements !== undefined
+        ? createEntitlementSnapshot({
+            epoch: 1,
+            identityKey: normalizeHostIdentity(options.enterpriseOne),
+            entitlements: options.operatingContext.entitlements,
+          })
+        : undefined,
     scopeEpoch: 1,
     error: undefined,
     reauthMessage: undefined,
@@ -392,50 +503,17 @@ export function createStackHostController(
         activeEntry: state.activeEntry,
         activeSpec: state.activeSpec,
         operatingContext: state.operatingContext,
+        ...(state.entitlementSnapshot !== undefined
+          ? { entitlementSnapshot: state.entitlementSnapshot }
+          : {}),
         scopeEpoch: state.scopeEpoch,
         error: state.error,
         reauthMessage: state.reauthMessage,
       }
     },
 
-    async loadCatalog(): Promise<readonly CatalogStackEntry[]> {
-      const epoch = ++state.requestEpoch
-      state.error = undefined
-      transitionHost(state, { type: 'LOAD_CATALOG' })
-      notify()
-      try {
-        const loaded = await loadJdeStackCatalog(
-          state.e1.client,
-          state.e1.user.userId,
-          options.catalogConfig,
-          state.e1.user.role,
-        )
-        if (state.disposed || epoch !== state.requestEpoch) {
-          return state.catalog
-        }
-        if (state.operatingContext.entitlements === undefined) {
-          const sourced = await loadJdeUserEntitlements(state.e1.client, state.e1.user.userId, {
-            config: options.catalogConfig,
-            fallbackRole: state.e1.user.role,
-          })
-          if (!state.disposed && epoch === state.requestEpoch && sourced.length > 0) {
-            state.operatingContext = { ...state.operatingContext, entitlements: sourced }
-          }
-        }
-        state.catalog = loaded.stacks
-        state.catalogWarnings = loaded.warnings
-        transitionHost(state, { type: 'CATALOG_LOADED' })
-        notify()
-        return state.catalog
-      } catch (caught: unknown) {
-        if (state.disposed || epoch !== state.requestEpoch) {
-          return state.catalog
-        }
-        state.error = caught instanceof Error ? caught.message : String(caught)
-        transitionHost(state, { type: 'FAIL' })
-        notify()
-        return state.catalog
-      }
+    loadCatalog(): Promise<readonly CatalogStackEntry[]> {
+      return runHostLoadCatalog(state, options, notify)
     },
 
     openStack(stackIdOrEntry: string | CatalogStackEntry): Promise<StackSpec | undefined> {
@@ -473,6 +551,14 @@ export function createStackHostController(
       if (changed) {
         state.scopeEpoch += 1
       }
+      state.entitlementSnapshot =
+        next.entitlements !== undefined
+          ? createEntitlementSnapshot({
+              epoch: state.scopeEpoch,
+              identityKey: normalizeHostIdentity(state.e1),
+              entitlements: next.entitlements,
+            })
+          : undefined
       notify()
     },
 

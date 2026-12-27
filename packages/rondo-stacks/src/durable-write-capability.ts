@@ -34,6 +34,13 @@ import {
 
 import { assertWritePermittedEffectMode, type StackEffectMode } from './bulk-recovery.ts'
 import { hasNotSentEvidence } from './classify.ts'
+import {
+  verifyEffectCommitment,
+  type EffectCommitment,
+  type EffectCommitmentAuthority,
+} from './effect-commitment.ts'
+import { isOfflineMockEnterpriseOne } from './effect-realm.ts'
+import { assertDestinationAllowsWrite, type WriteDestinationPolicy } from './identity-provenance.ts'
 import { isTagWriteResult, type StackTagBridge, type TagWriteResult } from './ignition-tags.ts'
 import type { LabelPrinterDriver, LabelPrintReceipt, LabelPrintRequest } from './label-print.ts'
 import {
@@ -290,6 +297,12 @@ export interface DurableWriteTransports {
   readonly requireDispatchBarrier?: true | undefined
   /** Optional callback invoked synchronously at the exact moment transport handoff is authorized. */
   readonly onHandoffCommitted?: (() => void) | undefined
+  /** Optional WYSIWYS cryptographic commitment re-verified synchronously before transport handoff (GC-10.2). */
+  readonly commitment?: EffectCommitment | undefined
+  /** Live authority tuple compared against `commitment` immediately before transport handoff (GC-10.2). */
+  readonly currentAuthority?: EffectCommitmentAuthority | undefined
+  /** Optional destination write policy enforced fail-closed before dispatch (GC-10.2). */
+  readonly destinationPolicy?: WriteDestinationPolicy | undefined
 }
 
 export type DurableWriteExecutionResult =
@@ -1387,7 +1400,29 @@ export async function executeIntent(
     )
   }
   if (transports.effectMode !== undefined) {
-    assertWritePermittedEffectMode(transports.effectMode, intent.kind, describeIntentTarget(intent))
+    assertWritePermittedEffectMode(
+      transports.effectMode,
+      intent.kind,
+      describeIntentTarget(intent),
+      undefined,
+      isOfflineMockEnterpriseOne(transports.e1 ?? transports.client),
+    )
+  }
+  if (transports.destinationPolicy !== undefined) {
+    assertDestinationAllowsWrite(
+      transports.e1?.user.environment,
+      transports.destinationPolicy,
+      describeIntentTarget(intent),
+    )
+  }
+  if (transports.commitment !== undefined) {
+    if (transports.currentAuthority === undefined) {
+      throw new JdeConfigurationError(
+        'Refusing write dispatch: currentAuthority is required when verifying an EffectCommitment.',
+        { domainCode: 'COMMITMENT_MISMATCH' },
+      )
+    }
+    verifyEffectCommitment(transports.commitment, transports.currentAuthority)
   }
   if (transports.expectedKind !== undefined && intent.kind !== transports.expectedKind) {
     throw new JdeConfigurationError(
@@ -1396,7 +1431,12 @@ export async function executeIntent(
   }
   assertExpectedOrchestration(intent, transports.expectedOrchestration)
   const prepared = prepareIntentExecution(intent, transports)
-  return dispatchPreparedIntent(attempt, prepared, transports.onHandoffCommitted)
+  return dispatchPreparedIntent(attempt, prepared, () => {
+    if (transports.commitment !== undefined && transports.currentAuthority !== undefined) {
+      verifyEffectCommitment(transports.commitment, transports.currentAuthority)
+    }
+    transports.onHandoffCommitted?.()
+  })
 }
 
 function unconfirmedStudioError(cause: unknown): OutcomeUnknownError {

@@ -7,10 +7,15 @@ import {
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
 
+import { enforceSessionApprovalPep } from './approval-pep.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
+import { assertRealmPermitsEffect, isOfflineMockEnterpriseOne } from './effect-realm.ts'
 import { formatDisplayValue } from './eval.ts'
-import type { SessionExecutionEnvelope } from './execution-envelope.ts'
+import {
+  buildSessionExecutionEnvelope,
+  type SessionExecutionEnvelope,
+} from './execution-envelope.ts'
 import {
   compileBindingWriteIntent,
   invokeMutation,
@@ -167,6 +172,45 @@ async function invokeDurableScriptMutation(options: {
     )
   }
   const resolvedInputs = isPlainObject(rawInputs) ? rawInputs : {}
+  try {
+    assertRealmPermitsEffect({
+      mode: bridge.env.effectMode,
+      intentKind: binding.formService !== undefined ? 'formService' : 'orchestration',
+      label: binding.label,
+      hostPolicyMessage: bridge.env.durabilityPolicyMessage,
+      offlineMock: isOfflineMockEnterpriseOne(bridge.enterpriseOne),
+    })
+  } catch (caught: unknown) {
+    throw Host.fail(
+      'capability',
+      caught instanceof Error ? caught.message : `Blocked mutation "${binding.name}".`,
+    )
+  }
+  const activeEnvelope =
+    bridge.executionEnvelope ??
+    buildSessionExecutionEnvelope({
+      spec: bridge.spec,
+      enterpriseOne: bridge.enterpriseOne,
+      branchPlant: bridge.branchPlant,
+      targetIdentity: bridge.env.targetIdentity,
+    })
+  const rawState = bridge.getState()
+  const pep = enforceSessionApprovalPep({
+    spec: bridge.spec,
+    bindingKey,
+    resolvedInputs,
+    ctx: {
+      state: isPlainObject(rawState) ? rawState : {},
+      user: bridge.enterpriseOne.user,
+      item: bridge.item,
+      now: new Date(bridge.env.now()),
+    },
+    envelope: activeEnvelope,
+    nowMs: bridge.env.now(),
+  })
+  if (!pep.allowed) {
+    throw Host.fail('capability', pep.reason)
+  }
   const intent = compileBindingWriteIntent(binding, resolvedInputs, { preparedPayload: payload })
   const unit = createPreparedDispatchUnit({
     scopeKey: effectScopeKey(
@@ -192,6 +236,7 @@ async function invokeDurableScriptMutation(options: {
     unit,
     env: runtimeEnv,
     beforeSend: bridge.beforeSend,
+    offlineMock: isOfflineMockEnterpriseOne(bridge.enterpriseOne),
     send: async (attempt) => {
       const invoked = await invokeMutation(bridge.enterpriseOne, binding, attempt, {
         effectMode: runtimeEnv.effectMode,

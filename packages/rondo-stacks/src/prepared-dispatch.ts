@@ -185,6 +185,8 @@ export interface DispatchPreparedMutationOptions<T> {
   readonly env: StackRuntimeEnv
   /** Optional check executed right after durable claim, before remote send. Returning false aborts as `not-sent`. */
   readonly beforeSend?: (() => boolean) | undefined
+  /** True only when dispatching against a verified in-memory Offline Sandbox mock (`isOfflineMockEnterpriseOne`). */
+  readonly offlineMock?: boolean | undefined
   readonly send: (
     attempt: ClaimedAttempt<MutationCheckpointPayload>,
     signal?: EffectAbortSignal,
@@ -344,6 +346,7 @@ export async function dispatchPreparedMutation<T>(
       unit.intent?.kind ?? 'orchestration',
       unit.label,
       env.durabilityPolicyMessage,
+      options.offlineMock === true,
     )
   } catch (caught: unknown) {
     return classifyPreClaimError(

@@ -291,3 +291,24 @@ export function seedTagSnapshotFromSpec(spec: StackSpec): TagSnapshot {
   }
   return entries
 }
+
+/** Projects a Gateway `TagWriteResult` into truthful operator outcome status and guidance. */
+export function classifyTagWriteResult(
+  result: TagWriteResult,
+  formattedValue: string,
+  tagPath: string,
+): { readonly status: 'success' | 'failure' | 'unknown'; readonly message: string } {
+  const detail = result.message?.trim()
+  if (result.status === 'confirmed') {
+    return { status: 'success', message: `Wrote ${formattedValue} to ${tagPath}.` }
+  }
+  if (result.status === 'rejected') {
+    return { status: 'failure', message: detail || `Ignition Gateway refused writing ${tagPath}.` }
+  }
+  return {
+    status: 'unknown',
+    message:
+      detail ||
+      `Ignition Gateway did not confirm writing ${formattedValue} to ${tagPath}. Verify the tag value before retrying.`,
+  }
+}

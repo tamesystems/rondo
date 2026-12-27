@@ -5700,3 +5700,36 @@ describe('GC-9.1 Pit-of-Success & Monolith LOC ratchet', () => {
     }
   })
 })
+
+describe('GC-10 OCap Realms, WYSIWYS Commitments & PEP/PDP Approvals', () => {
+  it('GC-10.1: forbids partial effectMode denylist and requires RehearsalRealm / ReadOnlyHost', () => {
+    const bulkSrc = readFileSync('packages/rondo-stacks/src/bulk-recovery.ts', 'utf8')
+    expect(bulkSrc).not.toMatch(/mode\s*===\s*'preview'\s*\|\|\s*mode\s*===\s*'design'/)
+    expect(bulkSrc).toContain('assertRealmPermitsEffect')
+    const realmSrc = readFileSync('packages/rondo-stacks/src/effect-realm.ts', 'utf8')
+    expect(realmSrc).toContain('export function createEffectRealm')
+    expect(realmSrc).toContain('export function createReadOnlyHostMembrane')
+  })
+
+  it('GC-10.2: wires EffectCommitment and WriteDestinationPolicy into executeIntent', () => {
+    const capSrc = readFileSync('packages/rondo-stacks/src/durable-write-capability.ts', 'utf8')
+    expect(capSrc).toContain('verifyEffectCommitment')
+    expect(capSrc).toContain('assertDestinationAllowsWrite')
+  })
+
+  it('GC-10.3: bans *ALL wildcard bypass in approval-decision and enforces session/script PEP + reauth entitlement clearing', () => {
+    const decisionSrc = readFileSync('packages/rondo-stacks/src/approval-decision.ts', 'utf8')
+    expect(decisionSrc).not.toContain("'*ALL'")
+    expect(decisionSrc).not.toContain('"*ALL"')
+
+    const sessionSrc = readFileSync('packages/rondo-stacks/src/stack-session.ts', 'utf8')
+    expect(sessionSrc).toContain('enforceSessionApprovalPep')
+
+    const scriptSrc = readFileSync('packages/rondo-stacks/src/script-runner.ts', 'utf8')
+    expect(scriptSrc).toContain('enforceSessionApprovalPep')
+
+    const hostSrc = readFileSync('packages/rondo-stacks/src/host-controller.ts', 'utf8')
+    expect(hostSrc).toContain('entitlementSnapshot')
+    expect(hostSrc).toContain('includeF00950: true')
+  })
+})

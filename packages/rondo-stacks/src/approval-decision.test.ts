@@ -173,7 +173,10 @@ describe('Tier-0 approval decision kernel', () => {
       true,
     )
     expect(decide({ tiers: [lowTier], amountValue: 10, operatorRoles: ['*all'] }).authorized).toBe(
-      true,
+      false,
+    )
+    expect(decide({ tiers: [lowTier], amountValue: 10, operatorRoles: ['*ALL'] }).authorized).toBe(
+      false,
     )
     expect(
       decide({
@@ -370,10 +373,9 @@ describe('Tier-0 approval decision kernel', () => {
           const roleCheckFails =
             anyone !== true &&
             (trimmedRole === '' ||
-              !operatorRoles.some((operatorRole) => {
-                const clean = operatorRole.trim().toUpperCase()
-                return clean === '*ALL' || clean === trimmedRole
-              }))
+              !operatorRoles.some(
+                (operatorRole) => operatorRole.trim().toUpperCase() === trimmedRole,
+              ))
           const decision = decide({
             tiers: [tier],
             amountValue: amount,

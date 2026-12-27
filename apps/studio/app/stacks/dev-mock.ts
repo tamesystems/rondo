@@ -18,7 +18,7 @@ import {
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
 
-// Offline EnterpriseOne mock used only during `vp dev` when no host or AIS proxy is configured.
+import { markOfflineMockEnterpriseOne } from '@tamesystems/rondo-stacks'
 
 const SAMPLE_DISCOVER_REPLY = {
   orchestrations: [
@@ -1106,7 +1106,7 @@ export function createOfflineEnterpriseOne(
   options?: { readonly strictUnknownOrchestrations?: boolean | undefined },
 ): EnterpriseOne {
   const strictUnknown = options?.strictUnknownOrchestrations === true
-  return {
+  return markOfflineMockEnterpriseOne({
     user: {
       userId,
       userName: `${userId} (Offline Mock)`,
@@ -1134,5 +1134,5 @@ export function createOfflineEnterpriseOne(
         return parseCapabilitiesResponse(SAMPLE_CAPABILITIES_REPLY)
       },
     },
-  }
+  })
 }

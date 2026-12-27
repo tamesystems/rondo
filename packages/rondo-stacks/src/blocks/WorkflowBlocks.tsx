@@ -1765,6 +1765,7 @@ export function renderDecisionBarBlock(
         {renderDecisionBadges(vm)}
       </div>
       {vm.escalationNote !== undefined ? <p mix={muted}>{vm.escalationNote}</p> : null}
+      {vm.slaAdvisoryNote !== undefined ? <p mix={muted}>{vm.slaAdvisoryNote}</p> : null}
       <TextAreaField
         id={`decision-reason-${block.id}`}
         label={vm.requireReason ? 'Decision justification (required to reject)' : 'Decision notes'}

@@ -219,3 +219,21 @@ export function classifyThrown(error: unknown): ClassifiedThrownError {
 export function isThrownNotSentRejection(error: unknown): boolean {
   return classifyThrown(error).outcome === 'rejected'
 }
+
+/** Extracts safe notice metadata (redacted technical cause and AIS reconnect hints) from thrown JDE errors. */
+export function extractThrownNoticeMeta(caught: unknown): {
+  readonly technicalDetail?: string | undefined
+  readonly actionHint?: 'connect-ais' | undefined
+} {
+  if (!isJdeError(caught)) {
+    return {}
+  }
+  return {
+    ...(typeof caught.cause === 'string' && caught.cause.trim() !== ''
+      ? { technicalDetail: caught.cause }
+      : {}),
+    ...(caught.domainCode === 'ais_data_service_unavailable'
+      ? { actionHint: 'connect-ais' as const }
+      : {}),
+  }
+}

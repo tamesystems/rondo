@@ -643,6 +643,8 @@ export interface DecisionBarViewModel {
   readonly tierLabel: string
   readonly escalationNote: string | undefined
   readonly slaBadge: DecisionSlaBadgeViewModel
+  /** Explicit client-only SLA disclosure when SLA countdown is displayed (GC-10.3). */
+  readonly slaAdvisoryNote?: string | undefined
   readonly reasonKey: string
   readonly reasonText: string
   readonly requireReason: boolean
@@ -797,12 +799,16 @@ export function resolveDecisionBarViewModel(
   const reason = resolveDecisionReasonState(block.id, policy, ctx)
   const canApprove = options?.disabled !== true && decision.authorized
   const canReject = canApprove && reason.rejectBinding !== '' && !reason.missingRejectReason
+  const slaBadge = buildDecisionSlaBadge(block, decision)
   return {
     title: block.title ?? policy.label,
     decision,
     tierLabel: resolveDecisionTierLabel(decision),
     escalationNote: formatDecisionEscalationNote(decision, options?.localePrefs),
-    slaBadge: buildDecisionSlaBadge(block, decision),
+    slaBadge,
+    ...(slaBadge.visible
+      ? { slaAdvisoryNote: 'Advisory only — escalation is not enforced in this deployment.' }
+      : {}),
     ...reason,
     canApprove,
     canReject,

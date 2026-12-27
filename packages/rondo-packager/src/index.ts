@@ -88,6 +88,7 @@ export {
 } from './target-compiler.ts'
 export {
   buildTeamsApprovalCard,
+  computePortalInputsDigest,
   createPortalGatewayHandler,
   createSqlitePortalNonceStore,
   signApprovalCallbackToken,

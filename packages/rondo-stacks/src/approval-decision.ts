@@ -119,10 +119,9 @@ function authorizeTier(
     }
   }
   const target = role.toUpperCase()
-  const authorized = operatorRoles.some((operatorRole) => {
-    const clean = operatorRole.trim().toUpperCase()
-    return clean === '*ALL' || clean === target
-  })
+  const authorized = operatorRoles.some(
+    (operatorRole) => operatorRole.trim().toUpperCase() === target,
+  )
   return { authorized, blockedReason: undefined }
 }
 

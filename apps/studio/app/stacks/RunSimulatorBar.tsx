@@ -11,6 +11,7 @@ import {
   classifyJdeOutcome,
   detectReplyShape,
   explainJdeCallFailure,
+  isOfflineMockEnterpriseOne,
   isReadOnlyAisServiceCall,
   loadJdeUserRoles,
   runStackSmokeChecklist,
@@ -240,6 +241,20 @@ function simulationHost(host: EnterpriseOne['client'], network: SimulatedNetwork
   return { ...wrapOrchestrationClient(host, (_call, next) => next()), callAISService }
 }
 
+function shouldBlockSimulatedLiveWrite(
+  hasIdentityOverride: boolean,
+  mode: 'read' | 'write',
+  network: SimulatedNetworkMode,
+): boolean {
+  return (
+    hasIdentityOverride &&
+    mode === 'write' &&
+    network !== 'dryRun' &&
+    network !== 'error' &&
+    network !== 'unknown'
+  )
+}
+
 /**
  * Wraps an EnterpriseOne connection with optional Studio Run-mode fault injection, dry-run writes, and call tracing for both `invoke` and `callAISService`.
  * Simulated replies name a call by its label in `bindings`, or by its orchestration or service name when no binding describes it.
@@ -261,6 +276,11 @@ export function wrapSimulatedEnterpriseOne(
   }
   const simCafeOne = parseSimCafeOneMap(sim.cafeOneValues)
   const hasSimCafeOne = Object.keys(simCafeOne).length > 0
+  const hasIdentityOverride =
+    !isOfflineMockEnterpriseOne(base) &&
+    (sim.environment !== (base.user.environment ?? 'JDV920') ||
+      sim.userId !== base.user.userId ||
+      isCustomRoleFilter(sim.roles))
   const host = simulationHost(base.client, sim.network)
   const bindingLabels = new Map(Object.values(bindings ?? {}).map((b) => [b.name, b.label]))
   return {
@@ -279,6 +299,20 @@ export function wrapSimulatedEnterpriseOne(
         call.kind === 'service' ? describeServiceTarget(call.target, call.payload) : call.target
       const spoken = (call.kind === 'orchestration' && bindingLabels.get(call.target)) || label
       const id = `trace-${++traceSeq}`
+      if (shouldBlockSimulatedLiveWrite(hasIdentityOverride, mode, sim.network)) {
+        const errorMessage = `Blocked live write "${spoken}": Simulator identity/role overrides run in RehearsalRealm and cannot dispatch to live JD Edwards.`
+        onTrace?.({
+          id,
+          time: formatTraceTime(),
+          orchestration: label,
+          mode,
+          status: 'error',
+          durationMs: 0,
+          inputs: call.payload,
+          errorMessage,
+        })
+        throw new Error(errorMessage)
+      }
       try {
         const result = await runSimulatedInterceptorCall(
           sim,

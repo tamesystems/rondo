@@ -98,6 +98,7 @@ const TRANSPORT_WRAPPER_FILE_PREFIXES: readonly string[] = [
   'packages/floor-native/src/',
   'packages/rondo-host/src/',
   'packages/rondo-stacks/src/transport-ports.ts',
+  'packages/rondo-stacks/src/effect-realm.ts',
   'packages/rondo-stacks/src/ignition-tags.ts',
   'packages/rondo-orchestrator/src/studio-write-client.ts',
   'packages/rondo-orchestrator/src/debugger-scheduler.ts',

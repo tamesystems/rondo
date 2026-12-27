@@ -1144,6 +1144,24 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/gc10-ocap-commitment-pep.test.ts",
+            "name": "GC-10.2: separates DisplayIdentity from ServerAttestedIdentity and enforces fail-closed PY/PD destination write policy",
+            "entrypoint": "assertDestinationAllowsWrite",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc10-ocap-commitment-pep.test.ts",
+            "name": "GC-10.2: executeIntent verifies WYSIWYS EffectCommitment and blocks any authority or payload drift with zero transport calls",
+            "entrypoint": "executeIntent",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-packager/src/gc10-portal-caveats.test.ts",
+            "name": "enforces v2 origin, environment, aud, inputsDigest, and PY/PD write policy on invite tokens",
+            "entrypoint": "createPortalGatewayHandler",
+            "forbidDevMock": true
+          },
+          {
             "file": "packages/rondo-stacks/src/pr3-3-mutation-evidence.test.ts",
             "name": "checks the posted record before releasing the checkpoint for %j"
           },
@@ -2776,6 +2794,30 @@
       "title": "Only Run and explicit live commands cause effects",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-stacks/src/gc10-ocap-commitment-pep.test.ts",
+            "name": "GC-10.1: ReadOnlyHost membrane permits queries and refuses mutations/write AIS services with zero underlying calls",
+            "entrypoint": "createReadOnlyHostMembrane",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc10-ocap-commitment-pep.test.ts",
+            "name": "GC-10.3: denies unauthorized roles, *ALL wildcard, self-approval SoD, and script bypasses at the execution sink with zero transport calls",
+            "entrypoint": "StackSession",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc10-ocap-commitment-pep.test.ts",
+            "name": "GC-10.3: clears epoch-scoped entitlements atomically on identity change in StackHostController and labels client-only SLA as advisory",
+            "entrypoint": "createStackHostController",
+            "forbidDevMock": true
+          },
+          {
+            "file": "packages/rondo-packager/src/gc10-portal-caveats.test.ts",
+            "name": "enforces SOX separation of duties (requesterId !== actorId) on approval callbacks",
+            "entrypoint": "createPortalGatewayHandler",
+            "forbidDevMock": true
+          },
           {
             "file": "packages/rondo-packager/src/studio-gateway.test.ts",
             "name": "AT1: rejects %2e%2e, %2E%2E, ;, //, dot-segment, control-char, and cross-origin traversal with 403 and zero upstream fetch calls"

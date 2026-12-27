@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 
 // Pure, zero-dependency, mountable Rondo Portal Gateway handlers (Phase 20 — Wave 3).
@@ -46,6 +46,7 @@ export interface GatewayWorkflowAdapter {
 }
 
 export interface PortalInviteClaims {
+  readonly schemaVersion?: 1 | 2 | undefined
   readonly kind: 'invite'
   readonly specId: string
   readonly allowedOrchestration: string
@@ -53,18 +54,33 @@ export interface PortalInviteClaims {
   readonly nonce: string
   readonly iat: number
   readonly exp: number
+  /** Optional v2 caveat bindings (GC-10.2 / SOL-05). */
+  readonly origin?: string | undefined
+  readonly environment?: string | undefined
+  readonly specDigest?: string | undefined
+  readonly inputsDigest?: string | undefined
+  readonly aud?: string | undefined
 }
 
 export interface ApprovalCallbackClaims {
+  readonly schemaVersion?: 1 | 2 | undefined
   readonly kind: 'approval-callback'
   readonly approvalId: string
   readonly decision: 'APPROVE' | 'REJECT'
   readonly actorId: string
+  /** Optional requester ID enforced for SOX separation of duties (`actorId !== requesterId`, GC-10.3). */
+  readonly requesterId?: string | undefined
   readonly orchestration: string
   readonly inputs: Readonly<Record<string, unknown>>
   readonly nonce: string
   readonly iat: number
   readonly exp: number
+  /** Optional v2 caveat bindings (GC-10.2 / SOL-05). */
+  readonly origin?: string | undefined
+  readonly environment?: string | undefined
+  readonly specDigest?: string | undefined
+  readonly inputsDigest?: string | undefined
+  readonly aud?: string | undefined
 }
 
 /**
@@ -110,6 +126,14 @@ export interface PortalGatewayOptions {
   readonly allowedApprovalOrchestrations?: readonly string[] | undefined
   readonly adapter: GatewayWorkflowAdapter
   readonly mountPath?: string | undefined
+  /** Optional deployment origin enforced against v2 token `origin` caveats (GC-10.2). */
+  readonly expectedOrigin?: string | undefined
+  /** Optional JDE environment enforced against v2 token `environment` caveats and PY/PD write policy (GC-10.2). */
+  readonly expectedEnvironment?: string | undefined
+  /** Optional audience identifier enforced against v2 token `aud` caveats (GC-10.2). */
+  readonly expectedAudience?: string | undefined
+  /** Explicit opt-in allowing Portal Gateway writes targeting PY/PD environments (defaults to DV-only when `expectedEnvironment` is set). */
+  readonly allowNonDevEnvironments?: boolean | undefined
   readonly now?: (() => number) | undefined
   readonly onAudit?: ((record: PortalAuditRecord) => void) | undefined
 }
@@ -346,7 +370,115 @@ function verifySignedClaims<T extends PortalInviteClaims | ApprovalCallbackClaim
   }
 }
 
-/** Issues an HMAC-SHA256 signed, expiring, single-use External Invite token. */
+function compareStrings(a: string, b: string): number {
+  if (a < b) {
+    return -1
+  }
+  return a > b ? 1 : 0
+}
+
+function stableCanonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableCanonicalJson(item)).join(',')}]`
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => compareStrings(a, b))
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableCanonicalJson(v)}`).join(',')}}`
+}
+
+/** Computes a deterministic SHA-256 digest over canonical JSON inputs for v2 portal token caveats. */
+export function computePortalInputsDigest(inputs: Readonly<Record<string, unknown>>): string {
+  return `sha256:${createHash('sha256').update(stableCanonicalJson(inputs)).digest('hex')}`
+}
+
+function isNonDevPortalEnvironment(env: string): boolean {
+  return !/^(?:J?DV|DEV)/i.test(env.trim())
+}
+
+function caveatMismatch(
+  expected: string | undefined,
+  actual: string | undefined,
+  caseInsensitive = false,
+): boolean {
+  if (expected === undefined || actual === undefined) {
+    return false
+  }
+  const left = expected.trim()
+  const right = actual.trim()
+  return caseInsensitive ? left.toUpperCase() !== right.toUpperCase() : left !== right
+}
+
+function checkDestinationWritePolicy(
+  rt: PortalRuntime,
+  claims: PortalInviteClaims | ApprovalCallbackClaims,
+): string | undefined {
+  const targetEnv = claims.environment?.trim() || rt.options.expectedEnvironment?.trim() || ''
+  if (
+    targetEnv !== '' &&
+    isNonDevPortalEnvironment(targetEnv) &&
+    rt.options.allowNonDevEnvironments !== true
+  ) {
+    return `Portal Gateway writes to non-DV environment "${targetEnv}" are blocked by destination write policy.`
+  }
+  return undefined
+}
+
+function verifyPortalCaveats(
+  rt: PortalRuntime,
+  claims: PortalInviteClaims | ApprovalCallbackClaims,
+  inputs: Readonly<Record<string, unknown>>,
+): string | undefined {
+  const destErr = checkDestinationWritePolicy(rt, claims)
+  if (destErr !== undefined) {
+    return destErr
+  }
+  if (caveatMismatch(rt.options.expectedOrigin, claims.origin)) {
+    return 'Token origin caveat does not match this Portal Gateway.'
+  }
+  if (caveatMismatch(rt.options.expectedEnvironment, claims.environment, true)) {
+    return 'Token environment caveat does not match this Portal Gateway.'
+  }
+  if (caveatMismatch(rt.options.expectedAudience, claims.aud)) {
+    return 'Token audience caveat does not match this Portal Gateway.'
+  }
+  if (
+    claims.inputsDigest !== undefined &&
+    claims.inputsDigest !== computePortalInputsDigest(inputs)
+  ) {
+    return 'Submitted inputs do not match the signed token inputsDigest.'
+  }
+  return undefined
+}
+
+interface PortalV2CaveatInput {
+  readonly origin?: string | undefined
+  readonly environment?: string | undefined
+  readonly specDigest?: string | undefined
+  readonly inputsDigest?: string | undefined
+  readonly aud?: string | undefined
+}
+
+function buildV2CaveatFields(
+  options: PortalV2CaveatInput,
+  forceV2 = false,
+): Partial<PortalV2CaveatInput> & { readonly schemaVersion?: 2 | undefined } {
+  const fields: Record<string, unknown> = {}
+  for (const key of ['origin', 'environment', 'specDigest', 'inputsDigest', 'aud'] as const) {
+    if (options[key] !== undefined) {
+      fields[key] = options[key]
+    }
+  }
+  if (forceV2 || Object.keys(fields).length > 0) {
+    fields['schemaVersion'] = 2
+  }
+  return fields as Partial<PortalV2CaveatInput> & { readonly schemaVersion?: 2 | undefined }
+}
+
+/** Issues an HMAC-SHA256 signed, expiring, single-use External Invite token (v1 or v2 with caveats). */
 export function signPortalInviteToken(
   options: {
     readonly specId: string
@@ -355,11 +487,17 @@ export function signPortalInviteToken(
     readonly ttlMs?: number | undefined
     readonly nowMs?: number | undefined
     readonly nonce?: string | undefined
+    readonly origin?: string | undefined
+    readonly environment?: string | undefined
+    readonly specDigest?: string | undefined
+    readonly inputsDigest?: string | undefined
+    readonly aud?: string | undefined
   },
   signingSecret: string,
 ): string {
   const nowMs = options.nowMs ?? Date.now()
   const claims: PortalInviteClaims = {
+    ...buildV2CaveatFields(options),
     kind: 'invite',
     specId: options.specId,
     allowedOrchestration: options.allowedOrchestration,
@@ -383,26 +521,37 @@ export function verifyPortalInviteToken(
   return verifySignedClaims<PortalInviteClaims>(token, 'invite', signingSecret, nowMs, clockSkewMs)
 }
 
-/** Issues an HMAC-SHA256 signed actionable approval callback token for Teams/Slack/Push. */
+/** Issues an HMAC-SHA256 signed actionable approval callback token for Teams/Slack/Push (v1 or v2 with caveats + SoD). */
 export function signApprovalCallbackToken(
   options: {
     readonly approvalId: string
     readonly decision: 'APPROVE' | 'REJECT'
     readonly actorId: string
+    readonly requesterId?: string | undefined
     readonly orchestration: string
     readonly inputs: Readonly<Record<string, unknown>>
     readonly ttlMs?: number | undefined
     readonly nowMs?: number | undefined
     readonly nonce?: string | undefined
+    readonly origin?: string | undefined
+    readonly environment?: string | undefined
+    readonly specDigest?: string | undefined
+    readonly aud?: string | undefined
   },
   signingSecret: string,
 ): string {
   const nowMs = options.nowMs ?? Date.now()
+  const caveats = buildV2CaveatFields(options, options.requesterId !== undefined)
   const claims: ApprovalCallbackClaims = {
+    ...caveats,
+    ...(caveats.schemaVersion === 2
+      ? { inputsDigest: computePortalInputsDigest(options.inputs) }
+      : {}),
     kind: 'approval-callback',
     approvalId: options.approvalId,
     decision: options.decision,
     actorId: options.actorId,
+    ...(options.requesterId !== undefined ? { requesterId: options.requesterId } : {}),
     orchestration: options.orchestration,
     inputs: options.inputs,
     nonce: options.nonce ?? randomUUID(),
@@ -579,6 +728,19 @@ async function handleInviteSubmitRoute(
       requestId,
     )
   }
+  const inputs = isPlainMap(body?.['inputs']) ? body['inputs'] : {}
+  const caveatError = verifyPortalCaveats(rt, claims, inputs)
+  if (caveatError !== undefined) {
+    rt.audit(
+      requestId,
+      'invite',
+      claims.recipientRef,
+      claims.allowedOrchestration,
+      403,
+      caveatError,
+    )
+    return jsonRes(403, { error: caveatError }, requestId)
+  }
   const consumed = await rt.nonceStore.consume(claims.nonce, claims.exp + rt.clockSkewMs, nowMs)
   if (!consumed) {
     rt.audit(
@@ -591,7 +753,6 @@ async function handleInviteSubmitRoute(
     )
     return jsonRes(409, { error: 'Invite link has already been submitted.' }, requestId)
   }
-  const inputs = isPlainMap(body?.['inputs']) ? body['inputs'] : {}
   const result = await rt.options.adapter.dispatchOrchestration(
     claims.allowedOrchestration,
     { ...inputs, jde__inviteRecipient: claims.recipientRef },
@@ -635,6 +796,21 @@ async function handleApprovalCallbackRoute(
       { error: 'Approval orchestration is not permitted by gateway policy.' },
       requestId,
     )
+  }
+  if (
+    claims.requesterId !== undefined &&
+    claims.requesterId.trim() !== '' &&
+    claims.requesterId.trim().toUpperCase() === claims.actorId.trim().toUpperCase()
+  ) {
+    const sodReason =
+      'Self-approval is blocked by separation of duties; a different approver must decide.'
+    rt.audit(requestId, 'approval-callback', claims.actorId, claims.orchestration, 403, sodReason)
+    return jsonRes(403, { error: sodReason }, requestId)
+  }
+  const caveatError = verifyPortalCaveats(rt, claims, claims.inputs)
+  if (caveatError !== undefined) {
+    rt.audit(requestId, 'approval-callback', claims.actorId, claims.orchestration, 403, caveatError)
+    return jsonRes(403, { error: caveatError }, requestId)
   }
   const consumed = await rt.nonceStore.consume(claims.nonce, claims.exp + rt.clockSkewMs, nowMs)
   if (!consumed) {

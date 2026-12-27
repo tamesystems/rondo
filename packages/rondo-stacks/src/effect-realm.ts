@@ -1,0 +1,228 @@
+import { JdeConfigurationError } from '@tamesystems/jde-wire'
+import type {
+  AISServiceOptions,
+  EnterpriseOne,
+  OrchestrationClient,
+  OrchestrationDispatchOptions,
+  OrchestrationPayload,
+} from '@tamesystems/rondo-host'
+
+import type { StackEffectMode, StackRuntimeEnv } from './bulk-recovery.ts'
+import type { DurableWriteIntent } from './durable-write-capability.ts'
+import { isReadOnlyAisServiceCall } from './transport-ports.ts'
+
+// GC-10.1 / SOL-02 Object-Capability Effect Realms & Read-Only Membranes.
+//
+// Splits execution into two structurally distinct realms:
+// - `RehearsalRealm` (`preview`, `design`, `read-only`, `simulation`, `demo`): holds NO
+//   `liveGateway` capability at all. Real/live transports cannot receive writes, prints, tag
+//   writes, UBE submissions, or shell mutations. Only an explicitly marked in-memory offline mock
+//   (`markOfflineMockEnterpriseOne`) may execute sandbox simulation replies in `simulation` mode.
+// - `LiveRealm` (`live` only): sole owner of an unforgeable `LiveEffectGateway` capability token.
+
+export type RehearsalEffectMode = Exclude<StackEffectMode, 'live'>
+
+declare const LIVE_GATEWAY_BRAND: unique symbol
+declare const READ_ONLY_HOST_BRAND: unique symbol
+
+const LIVE_GATEWAY_REGISTRY = new WeakSet<object>()
+const OFFLINE_MOCK_CLIENT_REGISTRY = new WeakSet<object>()
+
+export interface LiveEffectGateway {
+  readonly [LIVE_GATEWAY_BRAND]: true
+  readonly ownerId: string
+  readonly mode: 'live'
+}
+
+export interface ReadOnlyHost {
+  readonly [READ_ONLY_HOST_BRAND]: true
+  readonly isReadOnly: true
+  readonly user: EnterpriseOne['user']
+  readonly enterpriseOne: EnterpriseOne
+}
+
+export interface RehearsalRealm {
+  readonly kind: 'rehearsal'
+  readonly mode: RehearsalEffectMode
+  readonly isWriteAllowed: false
+  readonly liveGateway: undefined
+  readonly blockMessage: (label: string) => string
+}
+
+export interface LiveRealm {
+  readonly kind: 'live'
+  readonly mode: 'live'
+  readonly isWriteAllowed: true
+  readonly liveGateway: LiveEffectGateway
+}
+
+export type EffectRealm = RehearsalRealm | LiveRealm
+
+const REHEARSAL_LABELS: Readonly<Record<RehearsalEffectMode, string>> = {
+  preview: 'Preview',
+  simulation: 'Simulation',
+  design: 'Design',
+  'read-only': 'Read-only',
+  demo: 'Demo',
+}
+
+/** Marks an in-memory offline sandbox `EnterpriseOne` mock so `simulation` mode stays isolated from live AIS. */
+export function markOfflineMockEnterpriseOne<T extends EnterpriseOne>(enterpriseOne: T): T {
+  OFFLINE_MOCK_CLIENT_REGISTRY.add(enterpriseOne)
+  OFFLINE_MOCK_CLIENT_REGISTRY.add(enterpriseOne.client)
+  return enterpriseOne
+}
+
+/** True ONLY for an in-memory offline mock explicitly registered by `markOfflineMockEnterpriseOne`. */
+export function isOfflineMockEnterpriseOne(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  if (OFFLINE_MOCK_CLIENT_REGISTRY.has(value)) {
+    return true
+  }
+  const client = (value as { readonly client?: unknown }).client
+  return typeof client === 'object' && client !== null && OFFLINE_MOCK_CLIENT_REGISTRY.has(client)
+}
+
+/** Runtime capability check proving `value` is a genuine `LiveEffectGateway` minted for `'live'` mode. */
+export function isLiveEffectGateway(value: unknown): value is LiveEffectGateway {
+  return typeof value === 'object' && value !== null && LIVE_GATEWAY_REGISTRY.has(value)
+}
+
+/** Formats a clear operator explanation when a `RehearsalRealm` refuses a side effect. */
+export function formatRehearsalBlockedMessage(
+  mode: RehearsalEffectMode,
+  label: string,
+  hostPolicyMessage?: string,
+): string {
+  if (mode === 'read-only' && hostPolicyMessage !== undefined && hostPolicyMessage.trim() !== '') {
+    return hostPolicyMessage
+  }
+  if (mode === 'preview') {
+    return `Blocked (simulated): "${label}" was blocked in Preview mode; nothing was sent.`
+  }
+  return `Blocked (${REHEARSAL_LABELS[mode]} mode): "${label}" is disabled; nothing was sent.`
+}
+
+/**
+ * Constructs the capability realm for `env`:
+ * - `'live'` -> `LiveRealm` holding an unforgeable `LiveEffectGateway`
+ * - any non-live mode -> `RehearsalRealm` with `liveGateway: undefined`
+ */
+export function createEffectRealm(
+  env: Pick<StackRuntimeEnv, 'ownerId' | 'effectMode' | 'durabilityPolicyMessage'>,
+): EffectRealm {
+  if (env.effectMode === 'live') {
+    const gateway = Object.freeze({
+      ownerId: env.ownerId,
+      mode: 'live' as const,
+    }) as unknown as LiveEffectGateway
+    LIVE_GATEWAY_REGISTRY.add(gateway)
+    return Object.freeze({
+      kind: 'live' as const,
+      mode: 'live' as const,
+      isWriteAllowed: true as const,
+      liveGateway: gateway,
+    })
+  }
+  const mode: RehearsalEffectMode = env.effectMode
+  return Object.freeze({
+    kind: 'rehearsal' as const,
+    mode,
+    isWriteAllowed: false as const,
+    liveGateway: undefined,
+    blockMessage: (label: string) =>
+      formatRehearsalBlockedMessage(mode, label, env.durabilityPolicyMessage),
+  })
+}
+
+/**
+ * Capability gate verifying whether a given `(mode, intentKind, target)` may dispatch against
+ * the supplied transport. Physical `print` ALWAYS requires `'live'`; `'preview'`, `'design'`,
+ * `'read-only'`, `'demo'`, and live-transport `'simulation'` ALWAYS fail closed (`dispatch: 'not-sent'`).
+ */
+export function assertRealmPermitsEffect(options: {
+  readonly mode: StackEffectMode
+  readonly intentKind: DurableWriteIntent['kind']
+  readonly label: string
+  readonly hostPolicyMessage?: string | undefined
+  readonly offlineMock?: boolean | undefined
+}): void {
+  const { mode, intentKind, label, hostPolicyMessage, offlineMock } = options
+  if (mode === 'live') {
+    return
+  }
+  if (intentKind === 'print') {
+    throw new JdeConfigurationError(
+      `Label printing is disabled in ${REHEARSAL_LABELS[mode]} mode; no label was sent to the printer.`,
+      { domainCode: 'EFFECT_MODE_BLOCKED' },
+    )
+  }
+  if (mode === 'simulation' && offlineMock === true) {
+    return
+  }
+  throw new JdeConfigurationError(formatRehearsalBlockedMessage(mode, label, hostPolicyMessage), {
+    domainCode: 'EFFECT_MODE_BLOCKED',
+  })
+}
+
+/**
+ * Wraps an `EnterpriseOne` handle into a frozen `ReadOnlyHost` membrane whose client permits ONLY
+ * read-only orchestration queries and read-only AIS service calls. Any mutation dispatch, file
+ * upload, or shell write attempt throws `JdeConfigurationError` (`dispatch: 'not-sent'`) with
+ * zero calls to the underlying client.
+ */
+export function createReadOnlyHostMembrane(
+  enterpriseOne: EnterpriseOne,
+  reason = 'Read-only membrane blocks state-changing EnterpriseOne operations.',
+): ReadOnlyHost {
+  const baseClient = enterpriseOne.client
+  const blocked = (op: string): never => {
+    throw new JdeConfigurationError(`${reason} Blocked "${op}"; nothing was sent.`, {
+      domainCode: 'EFFECT_MODE_BLOCKED',
+    })
+  }
+  const hasCallAis = typeof baseClient.callAISService === 'function'
+  const readOnlyClient: OrchestrationClient = Object.freeze({
+    ...(baseClient.supportsDispatchBarrier === true
+      ? { supportsDispatchBarrier: true as const }
+      : {}),
+    ...(baseClient.supportsOrchestrationVersion === true
+      ? { supportsOrchestrationVersion: true as const }
+      : {}),
+    invoke: async (
+      orchestration: string,
+      payload: OrchestrationPayload,
+      dispatchOptions?: OrchestrationDispatchOptions,
+    ) => {
+      if (dispatchOptions?.mode === 'mutation') {
+        blocked(orchestration)
+      }
+      return baseClient.invoke(orchestration, payload, dispatchOptions)
+    },
+    ...(hasCallAis
+      ? {
+          callAISService: async (
+            service: string,
+            payload?: unknown,
+            options?: AISServiceOptions,
+          ) => {
+            if (!isReadOnlyAisServiceCall(service, payload)) {
+              blocked(service)
+            }
+            return baseClient.callAISService?.(service, payload, options)
+          },
+        }
+      : {}),
+  })
+  const wrapped: EnterpriseOne = Object.freeze({
+    user: Object.freeze({ ...enterpriseOne.user }),
+    client: readOnlyClient,
+  })
+  return Object.freeze({
+    isReadOnly: true as const,
+    user: wrapped.user,
+    enterpriseOne: wrapped,
+  }) as unknown as ReadOnlyHost
+}

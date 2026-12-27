@@ -448,8 +448,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'phase20: approval role authority bypassed',
     file: 'packages/rondo-stacks/src/approval-decision.ts',
-    find: "    return clean === '*ALL' || clean === target",
-    replace: '    return true',
+    find: '    (operatorRole) => operatorRole.trim().toUpperCase() === target,',
+    replace: '    () => true,',
   },
   {
     name: 'phase20: SPC window includes non-good PLC/scale samples',

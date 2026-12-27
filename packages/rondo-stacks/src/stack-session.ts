@@ -1,5 +1,5 @@
 import { AttemptConflictError } from '@tamesystems/durable-effects'
-import { isCompleteEnvelope, isJdeError, JdeConfigurationError } from '@tamesystems/jde-wire'
+import { isCompleteEnvelope, JdeConfigurationError } from '@tamesystems/jde-wire'
 import {
   assertNever,
   createResourceCache,
@@ -70,6 +70,7 @@ import {
 import {
   classifyBindingOutcome,
   classifyThrown,
+  extractThrownNoticeMeta,
   type JdeOutcome,
   type JdeOutcomeStatus,
 } from './classify.ts'
@@ -82,6 +83,8 @@ import {
   type ReconcileEvidenceVerdict,
 } from './compare.ts'
 import { compileTagWriteIntent, executeIntent } from './durable-write-capability.ts'
+import { enforceSessionApprovalPep, entitlementDeniedReasonForSpec } from './approval-pep.ts'
+import { isOfflineMockEnterpriseOne } from './effect-realm.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import {
   evaluateExpr,
@@ -105,12 +108,9 @@ import {
   type RollbackStackOptions,
   type StackCatalogConfig,
 } from './jde-catalog.ts'
+import { sameOperatingContext, type HostOperatingContext } from './host-controller.ts'
 import {
-  isStackEntitled,
-  type AuthorizedBranchOption,
-  type HostOperatingContext,
-} from './host-controller.ts'
-import {
+  classifyTagWriteResult,
   findBadQualityDeclaredTags,
   findBadQualityTagsForCall,
   type StackTagBridge,
@@ -300,23 +300,6 @@ class ReactiveQueryFailureError extends Error {
     this.status = status
     this.technicalDetail = meta?.technicalDetail
     this.actionHint = meta?.actionHint
-  }
-}
-
-function extractThrownNoticeMeta(caught: unknown): {
-  readonly technicalDetail?: string | undefined
-  readonly actionHint?: 'connect-ais' | undefined
-} {
-  if (!isJdeError(caught)) {
-    return {}
-  }
-  return {
-    ...(typeof caught.cause === 'string' && caught.cause.trim() !== ''
-      ? { technicalDetail: caught.cause }
-      : {}),
-    ...(caught.domainCode === 'ais_data_service_unavailable'
-      ? { actionHint: 'connect-ais' as const }
-      : {}),
   }
 }
 
@@ -570,63 +553,6 @@ interface SessionEpochTicket {
 }
 
 const INITIAL_RECONCILE_CHECK: ReconcileCheckState = { phase: 'unchecked' }
-
-function sameStringList(
-  a: readonly string[] | undefined,
-  b: readonly string[] | undefined,
-): boolean {
-  const left = a ?? []
-  const right = b ?? []
-  return left.length === right.length && left.every((val, idx) => val === right[idx])
-}
-
-function sameAuthorizedBranches(
-  a: readonly AuthorizedBranchOption[] | undefined,
-  b: readonly AuthorizedBranchOption[] | undefined,
-): boolean {
-  const left = a ?? []
-  const right = b ?? []
-  return (
-    left.length === right.length &&
-    left.every((item, idx) => item.code === right[idx]?.code && item.label === right[idx]?.label)
-  )
-}
-
-function sameOperatingContext(a: HostOperatingContext, b: HostOperatingContext): boolean {
-  return (
-    (a.branchPlant?.trim() || undefined) === (b.branchPlant?.trim() || undefined) &&
-    a.employeeId === b.employeeId &&
-    a.workCenter === b.workCenter &&
-    sameStringList(a.entitlements, b.entitlements) &&
-    sameAuthorizedBranches(a.authorizedBranches, b.authorizedBranches)
-  )
-}
-
-function classifyTagWriteResult(
-  result: TagWriteResult,
-  value: unknown,
-  tagPath: string,
-): { readonly status: JdeOutcomeStatus; readonly message: string } {
-  const detail = result.message?.trim()
-  if (result.status === 'confirmed') {
-    return {
-      status: 'success',
-      message: `Wrote ${formatDisplayValue(value)} to ${tagPath}.`,
-    }
-  }
-  if (result.status === 'rejected') {
-    return {
-      status: 'failure',
-      message: detail || `Ignition Gateway refused writing ${tagPath}.`,
-    }
-  }
-  return {
-    status: 'unknown',
-    message:
-      detail ||
-      `Ignition Gateway did not confirm writing ${formatDisplayValue(value)} to ${tagPath}. Verify the tag value before retrying.`,
-  }
-}
 
 export class StackSession {
   #spec: StackSpec | undefined
@@ -1146,14 +1072,10 @@ export class StackSession {
   }
 
   #entitlementDeniedReason(): string | undefined {
-    const required = this.#spec?.meta.requiredEntitlements
-    if (required === undefined || required.length === 0) {
-      return undefined
-    }
-    if (isStackEntitled(required, this.#operatingContext)) {
-      return undefined
-    }
-    return `Your operator profile lacks the required workflow entitlement (${required.join(' or ')}) to submit updates in this Stack.`
+    return entitlementDeniedReasonForSpec(
+      this.#spec?.meta.requiredEntitlements,
+      this.#operatingContext.entitlements,
+    )
   }
 
   #preflightMutationGate(options: {
@@ -1248,7 +1170,7 @@ export class StackSession {
       this.#onChange()
       return false
     }
-    if (isWriteBlockedEffectMode(effectMode)) {
+    if (isWriteBlockedEffectMode(effectMode, isOfflineMockEnterpriseOne(this.#e1))) {
       const guidance = formatWriteBlockedMessage(
         effectMode,
         options.label,
@@ -2622,7 +2544,7 @@ export class StackSession {
         )
       } else if (metric.widgetId) {
         const effectMode = requireStackEffectMode(this.#env)
-        if (isWriteBlockedEffectMode(effectMode)) {
+        if (isWriteBlockedEffectMode(effectMode, isOfflineMockEnterpriseOne(this.#e1))) {
           const next = { ...this.#state }
           delete next[uiStateKey.widget(metric.id)]
           next[uiStateKey.widgetError(metric.id)] =
@@ -4654,6 +4576,79 @@ export class StackSession {
     }
   }
 
+  #enforceMutationApprovalPep(
+    ticket: SessionWorkTicket,
+    action: CallAction,
+    binding: MutationBinding,
+    resolvedInputs: Readonly<Record<string, unknown>>,
+    startedAt: number,
+    item?: Record<string, unknown>,
+  ): boolean {
+    const pep = enforceSessionApprovalPep({
+      spec: ticket.spec,
+      bindingKey: action.binding,
+      resolvedInputs,
+      ctx: this.context(item),
+      envelope: ticket.envelope,
+      nowMs: startedAt,
+    })
+    if (pep.allowed) {
+      return true
+    }
+    this.#notice = { status: 'failure', headline: `${binding.label} blocked`, guidance: pep.reason }
+    this.#onChange()
+    return false
+  }
+
+  #prepareMutationUnit(
+    action: CallAction,
+    binding: MutationBinding,
+    prepared: {
+      readonly resolvedInputs: Readonly<Record<string, unknown>>
+      readonly payload: ReturnType<typeof buildOrchestrationPayload>
+      readonly inputsSummary: string
+    },
+    ticket: SessionWorkTicket,
+    dispatchedSpecId: string,
+    startedAt: number,
+    item?: Record<string, unknown>,
+  ): PreparedDispatchUnit | undefined {
+    if (
+      !this.#enforceMutationApprovalPep(
+        ticket,
+        action,
+        binding,
+        prepared.resolvedInputs,
+        startedAt,
+        item,
+      )
+    ) {
+      return undefined
+    }
+    const reconcileInputs =
+      binding.reconcileBinding?.inputs !== undefined
+        ? resolveInputs(binding.reconcileBinding.inputs, this.context(item))
+        : undefined
+    const intent = compileBindingWriteIntent(binding, prepared.resolvedInputs, {
+      preparedPayload: prepared.payload,
+    })
+    return createPreparedDispatchUnit({
+      specId: dispatchedSpecId,
+      branchPlant: ticket.branchPlant,
+      bindingKey: action.binding,
+      orchestration: binding.name,
+      label: binding.label,
+      inputsSummary: prepared.inputsSummary,
+      resolvedInputs: prepared.resolvedInputs,
+      mappedPayload: prepared.payload,
+      intent,
+      baselineRows: this.#captureBaselineRows(binding),
+      reconcileInputs,
+      executionEnvelope: ticket.envelope,
+      now: startedAt,
+    })
+  }
+
   async #executeMutationCall(
     e1: EnterpriseOne,
     action: CallAction,
@@ -4672,33 +4667,23 @@ export class StackSession {
     readonly outcomeStatus: JdeOutcomeStatus
     readonly stale: boolean
   }> {
-    const envelope = ticket.envelope
-    const reconcileInputs =
-      binding.reconcileBinding?.inputs !== undefined
-        ? resolveInputs(binding.reconcileBinding.inputs, this.context(item))
-        : undefined
-    const intent = compileBindingWriteIntent(binding, prepared.resolvedInputs, {
-      preparedPayload: prepared.payload,
-    })
-    const unit = createPreparedDispatchUnit({
-      specId: dispatchedSpecId,
-      branchPlant: ticket.branchPlant,
-      bindingKey: action.binding,
-      orchestration: binding.name,
-      label: binding.label,
-      inputsSummary: prepared.inputsSummary,
-      resolvedInputs: prepared.resolvedInputs,
-      mappedPayload: prepared.payload,
-      intent,
-      baselineRows: this.#captureBaselineRows(binding),
-      reconcileInputs,
-      executionEnvelope: envelope,
-      now: startedAt,
-    })
+    const unit = this.#prepareMutationUnit(
+      action,
+      binding,
+      prepared,
+      ticket,
+      dispatchedSpecId,
+      startedAt,
+      item,
+    )
+    if (unit === undefined) {
+      return { ok: false, outcomeStatus: 'failure', stale: false }
+    }
     const result = await dispatchPreparedMutation<InvokeBindingReplied>({
       unit,
       env: this.#env,
       beforeSend: () => ticket.isCurrent(),
+      offlineMock: isOfflineMockEnterpriseOne(e1),
       send: (attempt) =>
         this.#withCloseGuard(true, async () => {
           const invoked = await invokeMutation(e1, binding, attempt, {
@@ -5382,7 +5367,7 @@ export class StackSession {
 
   #blockShellHostIfRestricted(label: string, hasHost: boolean): boolean {
     const effectMode = requireStackEffectMode(this.#env)
-    if (!hasHost || !isWriteBlockedEffectMode(effectMode)) {
+    if (!hasHost || !isWriteBlockedEffectMode(effectMode, isOfflineMockEnterpriseOne(this.#e1))) {
       return false
     }
     const guidance = formatWriteBlockedMessage(effectMode, label, this.#env.durabilityPolicyMessage)
@@ -5982,7 +5967,8 @@ export class StackSession {
         }
         return executed.result
       },
-      classifyResult: (result) => classifyTagWriteResult(result, value, tagPath),
+      classifyResult: (result) =>
+        classifyTagWriteResult(result, formatDisplayValue(value), tagPath),
       formatUncertainNotice: (message) => ({
         headline: `Tag write unconfirmed for "${label}"`,
         guidance: `${message} Verify the PLC tag value in Ignition before acknowledging reconciliation; repeats and conflicting writes to this tag are blocked.`,
