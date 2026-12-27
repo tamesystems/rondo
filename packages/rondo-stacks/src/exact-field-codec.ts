@@ -297,6 +297,30 @@ export interface BidirectionalFieldCodec<T> {
   readonly formatExport: (state: FieldState<T>) => string
 }
 
+const LEADING_FOREIGN_CURRENCY_RE = /^([+-])?\s*[$€£¥]/
+
+function stripConfiguredCurrencyPrefix(
+  raw: string,
+  currencySymbol: string,
+): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly reason: string } {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return { ok: true, value: '' }
+  }
+  const sign = trimmed.startsWith('-') || trimmed.startsWith('+') ? trimmed.slice(0, 1) : ''
+  const rest = sign !== '' ? trimmed.slice(1).trimStart() : trimmed
+  const stripped = rest.startsWith(currencySymbol)
+    ? rest.slice(currencySymbol.length).trimStart()
+    : rest
+  if (stripped.includes(currencySymbol) || LEADING_FOREIGN_CURRENCY_RE.test(stripped)) {
+    return {
+      ok: false,
+      reason: `Unexpected currency symbol in "${trimmed}" (expected "${currencySymbol}").`,
+    }
+  }
+  return { ok: true, value: `${sign}${stripped}` }
+}
+
 /** Creates a single bidirectional `FieldCodec` shared across Web, Native, and Ignition ViewModels. */
 export function createExactDecimalFieldCodec(options?: {
   readonly kind?: 'decimal' | 'currency' | undefined
@@ -309,11 +333,15 @@ export function createExactDecimalFieldCodec(options?: {
   return {
     kind,
     decode: (raw) => {
-      const stripped =
-        typeof raw === 'string' && currencySymbol !== undefined && currencySymbol !== ''
-          ? raw.replaceAll(currencySymbol, '')
-          : raw
-      return parseExactDecimal(stripped, {
+      let normalized: unknown = raw
+      if (typeof raw === 'string' && currencySymbol !== undefined && currencySymbol !== '') {
+        const prefixCheck = stripConfiguredCurrencyPrefix(raw, currencySymbol)
+        if (!prefixCheck.ok) {
+          return { kind: 'invalid', raw, reason: prefixCheck.reason }
+        }
+        normalized = prefixCheck.value
+      }
+      return parseExactDecimal(normalized, {
         allowCurrencyAndCommas: true,
         ...(scale !== undefined ? { maxScale: scale } : {}),
       })

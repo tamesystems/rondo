@@ -322,6 +322,29 @@ function usePrinterSetupState(
 const UNCONFIRMED_PRINT =
   'Test label sent to printer (not confirmed). Check the printer before reprinting.'
 
+function classifyTestPrintExecution(
+  out: Awaited<ReturnType<typeof executeIntent>>,
+):
+  | { readonly outcome: 'confirmed'; readonly output: true; readonly message: string }
+  | { readonly outcome: 'uncertain'; readonly message: string } {
+  const detail = out.kind === 'print' ? out.receipt.detail?.trim() : undefined
+  if (out.kind === 'print' && out.receipt.acknowledged) {
+    return { outcome: 'confirmed', output: true, message: detail || 'Test label printed.' }
+  }
+  return {
+    outcome: 'uncertain',
+    message: detail ? `${detail}. Check the printer before reprinting.` : UNCONFIRMED_PRINT,
+  }
+}
+
+function formatTestPrintEndpoint(saved: LabelPrinterSettings): string | undefined {
+  const ep =
+    saved.transport === 'tcp'
+      ? `${saved.host ?? ''}:${saved.port ?? DEFAULT_ZPL_TCP_PORT}`
+      : (saved.bluetoothAddress ?? '')
+  return ep || undefined
+}
+
 async function runDurableTestPrint(
   saved: LabelPrinterSettings,
   printer: LabelPrinterDriver,
@@ -334,11 +357,12 @@ async function runDurableTestPrint(
         : 'Test printing is disabled outside live mode; no label was sent.'
     return { status: { tone: 'danger', text } }
   }
-  const ep =
-    saved.transport === 'tcp'
-      ? `${saved.host ?? ''}:${saved.port ?? DEFAULT_ZPL_TCP_PORT}`
-      : (saved.bluetoothAddress ?? '')
-  const req = { label: 'Printer Test', zpl: TEST_LABEL_ZPL, copies: 1, endpoint: ep || undefined }
+  const req = {
+    label: 'Printer Test',
+    zpl: TEST_LABEL_ZPL,
+    copies: 1,
+    endpoint: formatTestPrintEndpoint(saved),
+  }
   const res = await runDurableEffect({
     store: createStackMutationJournalStore(env),
     scopeKey: testPrintScopeKey(saved),
@@ -348,24 +372,10 @@ async function runDurableTestPrint(
     clock: env.now,
     isRejectedError: hasNotSentEvidence,
     dispatch: (attempt) =>
-      executeIntent(attempt, { printer, expectedKind: 'print' }).then((out) => {
-        const detail = out.kind === 'print' ? out.receipt.detail?.trim() : undefined
-        return out.kind === 'print' && out.receipt.acknowledged
-          ? {
-              outcome: 'confirmed' as const,
-              output: true,
-              message: detail || 'Test label printed.',
-            }
-          : {
-              outcome: 'uncertain' as const,
-              message: detail
-                ? `${detail}. Check the printer before reprinting.`
-                : UNCONFIRMED_PRINT,
-            }
-      }),
+      executeIntent(attempt, { printer, expectedKind: 'print' }).then(classifyTestPrintExecution),
   })
   if (res.outcome === 'confirmed') {
-    return { status: { tone: 'success', text: 'Test label printed.' } }
+    return { status: { tone: 'success', text: res.message ?? 'Test label printed.' } }
   }
   const pendingClaim =
     res.outcome === 'uncertain'

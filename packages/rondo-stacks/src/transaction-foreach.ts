@@ -7,6 +7,7 @@ import {
 
 import { classifyThrown } from './classify.ts'
 import { extractRowsForCompare } from './compare.ts'
+import { acquireDurableScopeAdmissionLock } from './durable-domain.ts'
 import {
   compileLabelPrintIntent,
   executeIntent,
@@ -20,7 +21,10 @@ import {
   type InvokeBindingReplied,
 } from './invoke-binding.ts'
 import { prepareZplLabel } from './label-print.ts'
-import { createStackMutationJournalStore } from './mutation-checkpoint-journal.ts'
+import {
+  createStackMutationJournalStore,
+  findBlockingScopeClaimAsync,
+} from './mutation-checkpoint-journal.ts'
 import {
   buildForEachStepOutput,
   isJournalStepInFlight,
@@ -631,12 +635,8 @@ async function dispatchSingleForEachUnit(options: {
   }
 
   const store = createStackMutationJournalStore(hooks.env)
-  const scopeKey = transactionSubUnitScopeKey(
-    journalRunEffectScope(run),
-    run.runId,
-    step.id,
-    unit.unitKey,
-  )
+  const runScope = journalRunEffectScope(run)
+  const scopeKey = transactionSubUnitScopeKey(runScope, run.runId, step.id, unit.unitKey)
   let dispatchedRun = run
   const intent = compileForEachUnitIntent(binding, unit)
 
@@ -645,26 +645,64 @@ async function dispatchSingleForEachUnit(options: {
   const intentField = intent !== undefined ? { intent } : {}
   const payload = { ...basePayload, resolvedInputs, mappedPayload, ...intentField }
 
-  const effectResult = await runChildEffect({
-    store,
-    scopeKey,
-    attemptPrefix: 'txu',
-    runEffect: runRetainedEffect,
-    payload,
-    admit: hooks.beforeStepSend,
-    allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-    clock: hooks.env.now,
-    onClaimed: async () => {
-      dispatchedRun = await assertRunHeadAndSync(run, headEpoch, store, hooks)
-    },
-    dispatch: async (attempt) => {
-      const invoked =
-        binding.mode === 'mutation'
-          ? await hooks.invokeMutationStep(binding, attempt)
-          : await hooks.invokeQueryStep(binding, unit.resolvedInputs, unit.mappedPayload)
-      return attachForEachServerIdReceipt(bindingResultToDispatchResult(invoked), step.serverIdPath)
-    },
-  })
+  const admissionLease =
+    binding.mode === 'mutation'
+      ? await acquireDurableScopeAdmissionLock(store, hooks.env, runScope)
+      : undefined
+  let leaseReleased = false
+  const releaseAdmission = () => {
+    if (!leaseReleased && admissionLease !== undefined) {
+      leaseReleased = true
+      admissionLease.release()
+    }
+  }
+  let effectResult: RunChildEffectResult<unknown, InvokeBindingReplied<'mutation' | 'query'>>
+  try {
+    if (binding.mode === 'mutation') {
+      const crossBlocking = await findBlockingScopeClaimAsync(store, runScope, scopeKey)
+      if (crossBlocking !== undefined) {
+        releaseAdmission()
+        return haltSubUnitRun({
+          run,
+          stepIndex,
+          step,
+          subUnits,
+          unitIndex,
+          isUnknown: false,
+          message: `Another tab or earlier action has an unresolved ${crossBlocking.status} claim ("${crossBlocking.scopeKey}") in this Stack. Refresh and reconcile before continuing.`,
+          hooks,
+        })
+      }
+    }
+    effectResult = await runChildEffect({
+      store,
+      scopeKey,
+      attemptPrefix: 'txu',
+      runEffect: runRetainedEffect,
+      payload,
+      admit: () => {
+        releaseAdmission()
+        return hooks.beforeStepSend !== undefined ? hooks.beforeStepSend() : true
+      },
+      allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
+      clock: hooks.env.now,
+      onClaimed: async () => {
+        dispatchedRun = await assertRunHeadAndSync(run, headEpoch, store, hooks)
+      },
+      dispatch: async (attempt) => {
+        const invoked =
+          binding.mode === 'mutation'
+            ? await hooks.invokeMutationStep(binding, attempt)
+            : await hooks.invokeQueryStep(binding, unit.resolvedInputs, unit.mappedPayload)
+        return attachForEachServerIdReceipt(
+          bindingResultToDispatchResult(invoked),
+          step.serverIdPath,
+        )
+      },
+    })
+  } finally {
+    releaseAdmission()
+  }
   const dispatchedUnits = dispatchedRun.steps[stepIndex]?.subUnits ?? subUnits
   const settled = { ...options, effectResult, dispatchedRun, dispatchedUnits, unit }
   return applyForEachUnitEffectResult(settled)
@@ -806,72 +844,101 @@ async function dispatchPhysicalPrintEffect(options: {
   const { run, step, copies, endpoint, zpl, printer, store, scopeKey, hooks, headEpoch } = options
   const printIntent = compileLabelPrintIntent({ label: step.label, zpl, copies, endpoint })
   let dispatchedRun = run
-  const effectResult = await runChildEffect<
-    {
-      readonly runId: string
-      readonly stepId: string
-      readonly label: string
-      readonly copies: number
-      readonly endpoint?: string | undefined
-      readonly intent: DurableWriteIntent
-    },
-    { readonly printed: true; readonly copies: number; readonly zpl: string }
-  >({
-    store,
-    scopeKey,
-    attemptPrefix: 'txp',
-    runEffect: runRetainedEffect,
-    payload: {
-      runId: run.runId,
-      stepId: step.id,
-      label: step.label,
-      copies,
-      ...(endpoint !== undefined ? { endpoint } : {}),
-      intent: printIntent,
-    },
-    admit: hooks.beforeStepSend,
-    allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-    clock: hooks.env.now,
-    onClaimed: async () => {
-      dispatchedRun = await assertRunHeadAndSync(run, headEpoch, store, hooks)
-    },
-    dispatch: async (attempt) => {
-      try {
-        const execution = await executeIntent(attempt, {
-          printer,
-          expectedKind: 'print',
-          effectMode: hooks.env.effectMode,
-        })
-        if (execution.kind !== 'print' || execution.receipt.acknowledged !== true) {
+  const runScope = journalRunEffectScope(run)
+  const admissionLease = await acquireDurableScopeAdmissionLock(store, hooks.env, runScope)
+  let leaseReleased = false
+  const releaseAdmission = () => {
+    if (!leaseReleased) {
+      leaseReleased = true
+      admissionLease.release()
+    }
+  }
+  try {
+    const crossBlocking = await findBlockingScopeClaimAsync(store, runScope, scopeKey)
+    if (crossBlocking !== undefined) {
+      releaseAdmission()
+      const msg = `Another tab or earlier action has an unresolved ${crossBlocking.status} claim ("${crossBlocking.scopeKey}") in this Stack. Refresh and reconcile before continuing.`
+      return {
+        dispatchedRun,
+        effectResult: {
+          kind: 'error' as const,
+          message: msg,
+          error: new Error(msg),
+        },
+      }
+    }
+    const effectResult = await runChildEffect<
+      {
+        readonly runId: string
+        readonly stepId: string
+        readonly label: string
+        readonly copies: number
+        readonly endpoint?: string | undefined
+        readonly intent: DurableWriteIntent
+      },
+      { readonly printed: true; readonly copies: number; readonly zpl: string }
+    >({
+      store,
+      scopeKey,
+      attemptPrefix: 'txp',
+      runEffect: runRetainedEffect,
+      payload: {
+        runId: run.runId,
+        stepId: step.id,
+        label: step.label,
+        copies,
+        ...(endpoint !== undefined ? { endpoint } : {}),
+        intent: printIntent,
+      },
+      admit: () => {
+        releaseAdmission()
+        return hooks.beforeStepSend !== undefined ? hooks.beforeStepSend() : true
+      },
+      allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
+      clock: hooks.env.now,
+      onClaimed: async () => {
+        dispatchedRun = await assertRunHeadAndSync(run, headEpoch, store, hooks)
+      },
+      dispatch: async (attempt) => {
+        try {
+          const execution = await executeIntent(attempt, {
+            printer,
+            expectedKind: 'print',
+            effectMode: hooks.env.effectMode,
+          })
+          if (execution.kind !== 'print' || execution.receipt.acknowledged !== true) {
+            return {
+              outcome: 'uncertain',
+              message: `Sent to printer (not confirmed): sent ${copies} label copy/copies for "${step.label}". Printer acceptance is not confirmed.`,
+            }
+          }
+          return {
+            outcome: 'confirmed',
+            output: { printed: true, copies, zpl },
+            message: `Printed ${copies} label copy/copies for "${step.label}".`,
+          }
+        } catch (caught: unknown) {
+          const thrown = classifyThrown(caught)
+          if (thrown.outcome === 'rejected') {
+            return {
+              outcome: 'rejected',
+              dispatch: 'not-sent',
+              error: caught,
+              message: `Label print failed before sending (${thrown.message}). JD Edwards updates remain confirmed; retry to reprint without re-posting.`,
+            }
+          }
           return {
             outcome: 'uncertain',
-            message: `Sent to printer (not confirmed): sent ${copies} label copy/copies for "${step.label}". Printer acceptance is not confirmed.`,
-          }
-        }
-        return {
-          outcome: 'confirmed',
-          output: { printed: true, copies, zpl },
-          message: `Printed ${copies} label copy/copies for "${step.label}".`,
-        }
-      } catch (caught: unknown) {
-        const thrown = classifyThrown(caught)
-        if (thrown.outcome === 'rejected') {
-          return {
-            outcome: 'rejected',
-            dispatch: 'not-sent',
             error: caught,
-            message: `Label print failed before sending (${thrown.message}). JD Edwards updates remain confirmed; retry to reprint without re-posting.`,
+            message: `Label print outcome is unconfirmed (${thrown.message}). Check the printer before confirming or reprinting.`,
           }
         }
-        return {
-          outcome: 'uncertain',
-          error: caught,
-          message: `Label print outcome is unconfirmed (${thrown.message}). Check the printer before confirming or reprinting.`,
-        }
-      }
-    },
-  })
-  return { effectResult, dispatchedRun }
+      },
+    })
+    return { effectResult, dispatchedRun }
+  } finally {
+    releaseAdmission()
+  }
 }
 
 /**

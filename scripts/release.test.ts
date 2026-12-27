@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import {
   cpSync,
   existsSync,
@@ -279,6 +279,46 @@ describe('a release, against a real repository', () => {
     repo.shell(['commit', '--quiet', '-m', 'Incomplete evidence'])
     expect(() => repo.release(['major'])).toThrow(/Release admission refused before tagging/)
     expect(repo.tags()).toEqual([])
+  })
+
+  it('signs and verifies Ed25519 qualification statements when release signing keys are configured', () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const repo = repository()
+    const request = parseRequest(['major'])
+    if (typeof request === 'string') {
+      throw new Error(request)
+    }
+    const signedTools = {
+      ...repo.tools,
+      env: {
+        ...repo.tools.env,
+        RONDO_RELEASE_SIGNING_PRIVATE_KEY_PEM: privateKey.export({
+          type: 'pkcs8',
+          format: 'pem',
+        }) as string,
+        RONDO_RELEASE_SIGNING_PUBLIC_KEY_PEM: publicKey.export({
+          type: 'spki',
+          format: 'pem',
+        }) as string,
+        RONDO_RELEASE_SIGNING_KEY_ID: 'rel-ed25519-2026',
+      },
+    }
+    expect(runRelease(signedTools, request)).toBe(0)
+    const sigPath = join(repo.root, 'release', 'release-qualification-statement.sig.json')
+    const sig = JSON.parse(readFileSync(sigPath, 'utf8')) as {
+      readonly keyId: string
+      readonly algorithm: string
+      readonly signatureBase64: string
+      readonly statement: {
+        readonly predicate: {
+          readonly gateReceipts: readonly { readonly inputDigest?: string }[]
+        }
+      }
+    }
+    expect(sig.keyId).toBe('rel-ed25519-2026')
+    expect(sig.algorithm).toBe('ed25519')
+    expect(sig.signatureBase64.length).toBeGreaterThan(20)
+    expect(sig.statement.predicate.gateReceipts.every((r) => Boolean(r.inputDigest))).toBe(true)
   })
 
   it.each([

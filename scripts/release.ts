@@ -29,7 +29,9 @@ import {
   admitReleaseByDigest,
   buildQualificationStatement,
   parseGuaranteeEvidenceEntries,
+  signQualificationStatement,
   type QualificationGateReceipt,
+  type SignedQualificationEnvelope,
 } from './release-admission.ts'
 
 // `pnpm release` shows where things stand. `pnpm release patch|minor|major [--rc] [--dry-run]`
@@ -604,16 +606,99 @@ export function writeReleaseEvidenceManifest(
   writeFileSync(outputPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
 }
 
+interface ReleaseSigningEnv {
+  readonly privateKeyPem: string
+  readonly publicKeyPem: string
+  readonly keyId: string
+}
+
+function readReleaseSigningEnv(env: NodeJS.ProcessEnv): ReleaseSigningEnv | undefined {
+  const privateKeyPem = env['RONDO_RELEASE_SIGNING_PRIVATE_KEY_PEM']?.trim() ?? ''
+  const publicKeyPem = env['RONDO_RELEASE_SIGNING_PUBLIC_KEY_PEM']?.trim() ?? ''
+  const keyId = env['RONDO_RELEASE_SIGNING_KEY_ID']?.trim() ?? ''
+  const populated = [privateKeyPem, publicKeyPem, keyId].filter((v) => v !== '').length
+  if (populated === 0) {
+    return undefined
+  }
+  if (populated !== 3) {
+    throw new Error(
+      'Incomplete release signing configuration: set RONDO_RELEASE_SIGNING_PRIVATE_KEY_PEM, RONDO_RELEASE_SIGNING_PUBLIC_KEY_PEM, and RONDO_RELEASE_SIGNING_KEY_ID together.',
+    )
+  }
+  return { privateKeyPem, publicKeyPem, keyId }
+}
+
+function writeAndAdmitQualificationStatement(options: {
+  readonly tools: Tools
+  readonly version: string
+  readonly commit: string
+  readonly zip: string
+  readonly gateReceipts?: readonly QualificationGateReceipt[] | undefined
+}): void {
+  const evidencePath = join(options.tools.root, 'docs', 'verifiability', 'guarantee-evidence.json')
+  if (!existsSync(evidencePath)) {
+    throw new Error(
+      'Release qualification admission failed: missing docs/verifiability/guarantee-evidence.json.',
+    )
+  }
+  const checkSteps = steps(options.tools.root).checks
+  const receipts: readonly QualificationGateReceipt[] =
+    options.gateReceipts ??
+    checkSteps.map((step) => ({
+      id: step.id,
+      status: 'passed',
+      exitCode: 0,
+      inputDigest: options.commit,
+    }))
+  const statement = buildQualificationStatement({
+    root: options.tools.root,
+    version: options.version,
+    commit: options.commit,
+    artifactPaths: [options.zip],
+    gateReceipts: receipts,
+  })
+  const signing = readReleaseSigningEnv(options.tools.env)
+  const signedEnvelope: SignedQualificationEnvelope | undefined =
+    signing !== undefined
+      ? signQualificationStatement(statement, signing.privateKeyPem, signing.keyId)
+      : undefined
+  const admission = admitReleaseByDigest({
+    root: options.tools.root,
+    statement,
+    expectedCommit: options.commit,
+    requiredGateIds: checkSteps.map((step) => step.id),
+    ...(signedEnvelope !== undefined && signing !== undefined
+      ? { signedEnvelope, publicKeyPem: signing.publicKeyPem, requireSignature: true }
+      : {}),
+  })
+  if (!admission.admitted) {
+    throw new Error(`Artifact digest admission failed: ${admission.failures.join('; ')}`)
+  }
+  writeFileSync(
+    join(options.tools.root, 'release', 'release-qualification-statement.json'),
+    `${JSON.stringify(statement, null, 2)}\n`,
+    'utf8',
+  )
+  if (signedEnvelope !== undefined) {
+    writeFileSync(
+      join(options.tools.root, 'release', 'release-qualification-statement.sig.json'),
+      `${JSON.stringify(signedEnvelope, null, 2)}\n`,
+      'utf8',
+    )
+  }
+}
+
 function copyAndAdvise(
   tools: Tools,
   version: string,
   zip: string,
   directory: string | undefined,
+  gateReceipts?: readonly QualificationGateReceipt[],
 ): number {
   const name = relative(tools.root, zip)
+  const commit = headCommit(tools) ?? 'unknown'
   try {
     writeChecksum(zip)
-    const commit = headCommit(tools) ?? 'unknown'
     const manifest = buildReleaseEvidenceManifest({
       root: tools.root,
       version,
@@ -624,39 +709,19 @@ function copyAndAdvise(
       manifest,
       join(tools.root, 'release', 'release-evidence-manifest.json'),
     )
-    const evidencePath = join(tools.root, 'docs', 'verifiability', 'guarantee-evidence.json')
-    if (existsSync(evidencePath)) {
-      const checkSteps = steps(tools.root).checks
-      const statement = buildQualificationStatement({
-        root: tools.root,
-        version,
-        commit,
-        artifactPaths: [zip],
-        gateReceipts: checkSteps.map((step) => ({
-          id: step.id,
-          status: 'passed',
-          exitCode: 0,
-        })),
-      })
-      const admission = admitReleaseByDigest({
-        root: tools.root,
-        statement,
-        expectedCommit: commit,
-        requiredGateIds: checkSteps.map((step) => step.id),
-      })
-      if (!admission.admitted) {
-        throw new Error(`Artifact digest admission failed: ${admission.failures.join('; ')}`)
-      }
-      writeFileSync(
-        join(tools.root, 'release', 'release-qualification-statement.json'),
-        `${JSON.stringify(statement, null, 2)}\n`,
-        'utf8',
-      )
-    }
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error)
     tools.write(
       `  ${name}\n  Its .sha256 couldn't be written: ${reason}\n  The release stands. Fix that, then run: pnpm release finish\n`,
+    )
+    return 1
+  }
+  try {
+    writeAndAdmitQualificationStatement({ tools, version, commit, zip, gateReceipts })
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error)
+    tools.write(
+      `  ${name}\n  Release qualification admission failed: ${reason}\n  Fix the qualification issue, then run: pnpm release finish\n`,
     )
     return 1
   }
@@ -714,9 +779,11 @@ function unchanged(tools: Tools, commit: string, when: string): void {
 
 function enforcePreTagAdmission(options: {
   readonly root: string
+  readonly env: NodeJS.ProcessEnv
   readonly version: string
   readonly commit: string
   readonly checkSteps: readonly Step[]
+  readonly gateReceipts: readonly QualificationGateReceipt[]
 }): void {
   const evidenceRel = join('docs', 'verifiability', 'guarantee-evidence.json')
   const evidenceAbs = join(options.root, evidenceRel)
@@ -725,29 +792,53 @@ function enforcePreTagAdmission(options: {
       `Release admission refused before tagging: missing ${evidenceRel}. Restore verified guarantee evidence before releasing.`,
     )
   }
-  const gateReceipts: QualificationGateReceipt[] = options.checkSteps.map((step) => ({
-    id: step.id,
-    status: 'passed',
-    exitCode: 0,
-  }))
   const statement = buildQualificationStatement({
     root: options.root,
     version: options.version,
     commit: options.commit,
     artifactPaths: [evidenceAbs],
-    gateReceipts,
+    gateReceipts: options.gateReceipts,
   })
+  const signing = readReleaseSigningEnv(options.env)
+  const signedEnvelope =
+    signing !== undefined
+      ? signQualificationStatement(statement, signing.privateKeyPem, signing.keyId)
+      : undefined
   const decision = admitReleaseByDigest({
     root: options.root,
     statement,
     expectedCommit: options.commit,
     requiredGateIds: options.checkSteps.map((step) => step.id),
+    ...(signedEnvelope !== undefined && signing !== undefined
+      ? { signedEnvelope, publicKeyPem: signing.publicKeyPem, requireSignature: true }
+      : {}),
   })
   if (!decision.admitted) {
     throw new Error(
       `Release admission refused before tagging:\n- ${decision.failures.join('\n- ')}`,
     )
   }
+}
+
+function executeReleaseCheckReceipts(
+  tools: Tools,
+  checkSteps: readonly Step[],
+  commit: string,
+): readonly QualificationGateReceipt[] {
+  const gateReceipts: QualificationGateReceipt[] = []
+  for (const step of checkSteps) {
+    const passed = tools.run(step)
+    gateReceipts.push({
+      id: step.id,
+      status: passed ? 'passed' : 'failed',
+      exitCode: passed ? 0 : 1,
+      inputDigest: commit,
+    })
+    if (!passed) {
+      throw new Error('Nothing was released. Fix the checks above, commit, and run it again.')
+    }
+  }
+  return gateReceipts
 }
 
 function makeRelease(tools: Tools, request: Request, bump: Bump): number {
@@ -766,9 +857,7 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
     `${request.dryRun ? 'Dry run: ' : ''}Release ${version} (from ${repository.latest}, ${count}), copied to ${directory ?? 'nowhere'}\n\n${notes.split('\n').slice(2).join('\n')}\n`,
   )
   const checkSteps = steps(tools.root).checks
-  if (!checkSteps.every((step) => tools.run(step))) {
-    throw new Error('Nothing was released. Fix the checks above, commit, and run it again.')
-  }
+  const gateReceipts = executeReleaseCheckReceipts(tools, checkSteps, repository.commit)
   if (request.dryRun) {
     tools.write('\nDry run: the checks passed. Nothing was tagged, built, packaged, or copied.\n')
     return 0
@@ -783,9 +872,11 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
   // GC-16.1 (SOL-18): Enforce SLSA/in-toto digest admission BEFORE creating the git tag.
   enforcePreTagAdmission({
     root: tools.root,
+    env: tools.env,
     version,
     commit: repository.commit,
     checkSteps,
+    gateReceipts,
   })
   tools.must(['tag', '-a', tag, '--cleanup=verbatim', '-m', notes, repository.commit])
   // Until the zip is saved, a failure takes the tag back; after, the release stands.
@@ -803,7 +894,7 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
     untag(tools, tag, reason)
   }
   tools.write(`\nReleased ${version}\n`)
-  return copyAndAdvise(tools, version, zip, directory)
+  return copyAndAdvise(tools, version, zip, directory, gateReceipts)
 }
 
 /**

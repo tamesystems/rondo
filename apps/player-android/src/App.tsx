@@ -875,7 +875,7 @@ function renderActiveReauthSheet(options: {
       readonly enterpriseOne: EnterpriseOne
       readonly session?: StoredAndroidSession | undefined
     }>,
-  ) => Promise<void>
+  ) => Promise<{ readonly ok: boolean; readonly error?: string | undefined }>
   readonly onSignOut: () => void
   readonly onDismiss: () => void
 }): ReactNode {
@@ -1125,6 +1125,7 @@ function useAndroidHostLifecycle(options: {
 }) {
   const hostControllerRef = useRef<StackHostController | undefined>(undefined)
   const authCoordinatorRef = useRef(createSingleFlightAuthCoordinator())
+  const lastAuthErrorRef = useRef<string | undefined>(undefined)
   const [operatingContext, setOperatingContext] = useState<HostOperatingContext>(
     options.initialOperatingContext ?? {},
   )
@@ -1159,10 +1160,11 @@ function useAndroidHostLifecycle(options: {
       readonly enterpriseOne: EnterpriseOne
       readonly session?: StoredAndroidSession | undefined
     }>,
-  ) => {
+  ): Promise<{ readonly ok: boolean; readonly error?: string | undefined }> => {
     setReauthBusy(true)
     setReauthError(undefined)
     try {
+      let threw = false
       let taskError: unknown
       const renewedOk = await authCoordinatorRef.current.handleHttp444(async () => {
         try {
@@ -1172,20 +1174,26 @@ function useAndroidHostLifecycle(options: {
           const nextEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
           options.onSessionRenewed(renewed.enterpriseOne, renewed.session, nextEpoch !== prevEpoch)
           setReauthReason(undefined)
+          lastAuthErrorRef.current = undefined
           return true
         } catch (err: unknown) {
+          threw = true
           taskError = err
+          lastAuthErrorRef.current = err instanceof Error ? err.message : 'Unable to renew session.'
           throw err
         }
       })
-      if (taskError !== undefined) {
+      if (threw) {
         throw taskError
       }
       if (!renewedOk) {
-        throw new Error('Unable to renew session.')
+        throw new Error(lastAuthErrorRef.current ?? 'Unable to renew session.')
       }
+      return { ok: true }
     } catch (caught: unknown) {
-      setReauthError(caught instanceof Error ? caught.message : 'Unable to renew session.')
+      const message = caught instanceof Error ? caught.message : 'Unable to renew session.'
+      setReauthError(message)
+      return { ok: false, error: message }
     } finally {
       setReauthBusy(false)
     }
@@ -1499,7 +1507,7 @@ function useShiftHandoffState(options: {
       readonly enterpriseOne: EnterpriseOne
       readonly session?: StoredAndroidSession | undefined
     }>,
-  ) => Promise<void>
+  ) => Promise<{ readonly ok: boolean; readonly error?: string | undefined }>
 }) {
   const [shiftOpen, setShiftOpen] = useState(false)
   const [lockedByIdle, setLockedByIdle] = useState(false)
@@ -1523,7 +1531,7 @@ function useShiftHandoffState(options: {
     setShiftError(undefined)
     try {
       const baseUrl = options.storedSession?.baseUrl ?? options.config.aisBaseUrl
-      await options.runInlineReauth(async () =>
+      const outcome = await options.runInlineReauth(async () =>
         options.onSwitchOperator
           ? { enterpriseOne: await options.onSwitchOperator(creds) }
           : await signInWithAisToken(
@@ -1539,6 +1547,10 @@ function useShiftHandoffState(options: {
               { onSessionExpired: options.onSessionExpired },
             ),
       )
+      if (!outcome.ok) {
+        setShiftError(outcome.error ?? 'Unable to switch operator.')
+        return
+      }
       setLockedByIdle(false)
       setShiftOpen(false)
     } catch (caught: unknown) {

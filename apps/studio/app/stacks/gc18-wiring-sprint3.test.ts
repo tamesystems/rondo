@@ -287,6 +287,8 @@ describe('Wiring Sprint 3: Contracts, Core Templates, Exact Codecs, GitOps & Sur
     const decodedEur = eurCodec.decode('€1,234.50')
     expect(decodedEur.kind).toBe('valid')
     expect(eurCodec.formatDisplay(decodedEur)).toBe('€1,234.50')
+    expect(eurCodec.decode('$1,234.50').kind).toBe('invalid')
+    expect(eurCodec.decode('1€234.50').kind).toBe('invalid')
 
     const pdfBytes = new TextEncoder().encode('%PDF-1.4\n%%EOF\n')
     const pdfB64 = Buffer.from(pdfBytes).toString('base64')

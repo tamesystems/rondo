@@ -644,8 +644,9 @@ async function uploadSingleTransactionBlob(options: {
     )
     return { ...halted, uploaded: false }
   }
+  const runScope = journalRunEffectScope(currentRun)
   const blobScopeKey = transactionBlobScopeKey(
-    journalRunEffectScope(currentRun),
+    runScope,
     currentRun.runId,
     step.id,
     ref.attachmentIndex,
@@ -659,61 +660,98 @@ async function uploadSingleTransactionBlob(options: {
     bytes: stored.bytes,
   })
   let dispatchedRun = currentRun
-  const uploadEffect = await runChildEffect({
-    store,
-    scopeKey: blobScopeKey,
-    attemptPrefix: 'txb',
-    runEffect: runRetainedEffect,
-    payload: {
-      runId: currentRun.runId,
-      stepId: step.id,
-      blobId: ref.blobId,
-      structure: step.structure,
-      moKey: keyValues,
-      intent: uploadIntent,
-    },
-    admit: hooks.beforeStepSend,
-    allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-    clock: hooks.env.now,
-    onClaimed: async () => {
-      dispatchedRun = await assertRunHeadAndSync(currentRun, headEpoch, store, hooks)
-    },
-    dispatch: async (attempt) => {
-      const executed = await executeIntent(attempt, {
-        client: hooks.e1.client,
-        mediaUploadBytes: stored.bytes,
-        expectedKind: 'moUpload',
-        effectMode: hooks.env.effectMode,
-        onHandoffCommitted: options.markRemoteAttempted,
-      })
-      if (executed.kind !== 'moUpload') {
-        throw new Error(`Unexpected write intent kind "${executed.kind}" for Media Object upload.`)
-      }
-      const uploaded = executed.result
-      if (uploaded.outcome === 'confirmed') {
-        return {
-          outcome: 'confirmed',
-          output: {
-            uploaded: true,
-            moKey: keyValues,
-            ...(uploaded.sequence !== undefined ? { sequence: uploaded.sequence } : {}),
-          },
-          message: uploaded.message,
+  const admissionLease = await acquireDurableScopeAdmissionLock(store, hooks.env, runScope)
+  let leaseReleased = false
+  const releaseAdmission = () => {
+    if (!leaseReleased) {
+      leaseReleased = true
+      admissionLease.release()
+    }
+  }
+  let uploadEffect: RunChildEffectResult<
+    unknown,
+    {
+      readonly uploaded: true
+      readonly moKey: readonly string[]
+      readonly sequence?: number | undefined
+    }
+  >
+  try {
+    const crossBlocking = await findBlockingScopeClaimAsync(store, runScope, blobScopeKey)
+    if (crossBlocking !== undefined) {
+      releaseAdmission()
+      const halted = await haltStepRun(
+        currentRun,
+        stepIndex,
+        false,
+        `Another tab or earlier action has an unresolved ${crossBlocking.status} claim ("${crossBlocking.scopeKey}") in this Stack. Refresh and reconcile before continuing.`,
+        hooks,
+      )
+      return { ...halted, uploaded: false }
+    }
+    uploadEffect = await runChildEffect({
+      store,
+      scopeKey: blobScopeKey,
+      attemptPrefix: 'txb',
+      runEffect: runRetainedEffect,
+      payload: {
+        runId: currentRun.runId,
+        stepId: step.id,
+        blobId: ref.blobId,
+        structure: step.structure,
+        moKey: keyValues,
+        intent: uploadIntent,
+      },
+      admit: () => {
+        releaseAdmission()
+        return hooks.beforeStepSend !== undefined ? hooks.beforeStepSend() : true
+      },
+      allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
+      clock: hooks.env.now,
+      onClaimed: async () => {
+        dispatchedRun = await assertRunHeadAndSync(currentRun, headEpoch, store, hooks)
+      },
+      dispatch: async (attempt) => {
+        const executed = await executeIntent(attempt, {
+          client: hooks.e1.client,
+          mediaUploadBytes: stored.bytes,
+          expectedKind: 'moUpload',
+          effectMode: hooks.env.effectMode,
+          onHandoffCommitted: options.markRemoteAttempted,
+        })
+        if (executed.kind !== 'moUpload') {
+          throw new Error(
+            `Unexpected write intent kind "${executed.kind}" for Media Object upload.`,
+          )
         }
-      }
-      if (uploaded.outcome === 'rejected') {
-        return {
-          outcome: 'rejected',
-          dispatch: 'sent',
-          message: uploaded.message ?? 'JD Edwards rejected the Media Object upload.',
+        const uploaded = executed.result
+        if (uploaded.outcome === 'confirmed') {
+          return {
+            outcome: 'confirmed',
+            output: {
+              uploaded: true,
+              moKey: keyValues,
+              ...(uploaded.sequence !== undefined ? { sequence: uploaded.sequence } : {}),
+            },
+            message: uploaded.message,
+          }
         }
-      }
-      return {
-        outcome: 'uncertain',
-        message: uploaded.message ?? 'JD Edwards did not confirm the Media Object upload.',
-      }
-    },
-  })
+        if (uploaded.outcome === 'rejected') {
+          return {
+            outcome: 'rejected',
+            dispatch: 'sent',
+            message: uploaded.message ?? 'JD Edwards rejected the Media Object upload.',
+          }
+        }
+        return {
+          outcome: 'uncertain',
+          message: uploaded.message ?? 'JD Edwards did not confirm the Media Object upload.',
+        }
+      },
+    })
+  } finally {
+    releaseAdmission()
+  }
 
   return settleSingleUploadedBlob({
     dispatchedRun,

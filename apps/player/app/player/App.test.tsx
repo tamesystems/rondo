@@ -148,12 +148,10 @@ describe('StackPlayerApp (Mode A)', () => {
       (b) => b.textContent?.trim() === 'Open',
     )
     openButtons[1]!.click()
-    await flushMicrotasks()
-    root.flush()
-    await flushMicrotasks()
-    root.flush()
-
-    expect(container.textContent).toContain('240118')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('240118')
+    })
     expect(container.textContent).toContain('← All apps')
     expect(container.textContent).not.toContain('All Stacks')
     root.dispose()

@@ -630,7 +630,14 @@ function renderBehavioralDescriptorsSection(
                   ...queryKeys.map((qk) => ({ value: qk, label: qk })),
                 ]}
                 onChange={(nextKey) => {
-                  if (nextKey !== '') {
+                  if (nextKey === '') {
+                    const { reconcileBinding: _cleared, ...withoutReconcile } = binding
+                    onPatch({
+                      op: 'setOrchestration',
+                      key: bindingKey,
+                      binding: withoutReconcile as OrchestrationBinding,
+                    })
+                  } else {
                     patchBindingPath(['reconcileBinding', 'bindingKey'], nextKey)
                   }
                 }}

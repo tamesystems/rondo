@@ -374,10 +374,45 @@ function wrapIgnitionFencedEnterpriseOne(
     return next()
   })
   return {
-    ...base,
+    get user() {
+      return base.user
+    },
     client,
+    connectionProfile: base.connectionProfile,
+    stationKey: base.stationKey,
+    targetIdentity: base.targetIdentity,
     setUser: (user) => base.setUser(user),
+    authenticateSession: (creds) => base.authenticateSession(creds),
+    checkHealth: () => base.checkHealth(),
   }
+}
+
+function resetRuntimeEnvForKey(
+  conn: HostConnections,
+  props: E1StackPlayerProps,
+  key: string,
+  keyChanged: boolean,
+): IgnitionRuntimeEnv {
+  if (conn.runtimeEnv !== undefined && !keyChanged) {
+    return conn.runtimeEnv
+  }
+  conn.runtimeEnv?.stationFence.disconnectSession(conn.sessionId)
+  if (keyChanged) {
+    conn.hostController?.dispose()
+    conn.hostController = undefined
+  }
+  conn.key = key
+  conn.runtimeEnv = createIgnitionRuntimeEnv({
+    basePath: props.basePath,
+    connectionProfile: props.connectionProfile,
+    stationKey: props.stationKey ?? 'hmi-station',
+    csrfToken: props.csrfToken,
+    tagBridge: conn.tagBridge,
+    fetch: props.fetch,
+  })
+  conn.activeFenceLease = conn.runtimeEnv.stationFence.acquire(conn.sessionId, Date.now())
+  conn.fencedE1 = undefined
+  return conn.runtimeEnv
 }
 
 function connectionKeyFor(props: E1StackPlayerProps): string {
@@ -394,20 +429,7 @@ function ensureHostConnections(
 ): { readonly e1: IgnitionGatewayEnterpriseOne; readonly runtimeEnv: IgnitionRuntimeEnv } {
   const key = connectionKeyFor(props)
   const keyChanged = conn.key !== key
-  if (conn.runtimeEnv === undefined || keyChanged) {
-    conn.runtimeEnv?.stationFence.disconnectSession(conn.sessionId)
-    conn.key = key
-    conn.runtimeEnv = createIgnitionRuntimeEnv({
-      basePath: props.basePath,
-      connectionProfile: props.connectionProfile,
-      stationKey: props.stationKey ?? 'hmi-station',
-      csrfToken: props.csrfToken,
-      tagBridge: conn.tagBridge,
-      fetch: props.fetch,
-    })
-    conn.activeFenceLease = conn.runtimeEnv.stationFence.acquire(conn.sessionId, Date.now())
-    conn.fencedE1 = undefined
-  }
+  const runtimeEnv = resetRuntimeEnvForKey(conn, props, key, keyChanged)
   if (props.enterpriseOne !== undefined) {
     if (conn.e1 !== props.enterpriseOne) {
       conn.e1 = props.enterpriseOne
@@ -428,7 +450,7 @@ function ensureHostConnections(
     conn.e1.setUser(props.user)
   }
   conn.fencedE1 ??= wrapIgnitionFencedEnterpriseOne(conn.e1, conn, props.snapshotGuardInput)
-  return { e1: conn.fencedE1, runtimeEnv: conn.runtimeEnv }
+  return { e1: conn.fencedE1, runtimeEnv }
 }
 
 function fetchCatalogSpecEntry(
@@ -560,7 +582,7 @@ function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: 
       reauth.open = false
       reauth.password = ''
       reauth.busy = false
-      conn.hostController?.completeReauth(conn.e1)
+      conn.hostController?.completeReauth(conn.fencedE1 ?? conn.e1)
       render()
     })
     .catch((caught: unknown) => {
@@ -842,6 +864,14 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     return writeTagHandler(tagKey, value)
   })
   const conn: HostConnections = createInitialHostConnections(tagBridge)
+  handle.signal.addEventListener(
+    'abort',
+    () => {
+      conn.runtimeEnv?.stationFence.disconnectSession(conn.sessionId)
+      conn.hostController?.dispose()
+    },
+    { once: true },
+  )
   const liveCatalog: LiveCatalogState = {
     loadedKey: '',
     loading: false,

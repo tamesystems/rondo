@@ -259,11 +259,11 @@ async function runSessionPrintZpl(
           const acknowledged = value.acknowledged === true
           const destination = `Zebra printer${endpoint ? ` (${endpoint})` : ''}`
           const sent = `Sent ${copies} ${copyWord} to ${destination}.`
-          const confirmedDetail = value.detail ? `${sent} ${value.detail}.` : sent
-          const unconfirmedDetail =
-            value.detail && value.detail.trim() !== ''
-              ? `${sent} ${value.detail}.`
-              : `${sent} Printer acceptance is not confirmed.`
+          const trimmedDetail = value.detail?.trim() || undefined
+          const confirmedDetail = trimmedDetail ? `${sent} ${trimmedDetail}.` : sent
+          const unconfirmedDetail = trimmedDetail
+            ? `${sent} ${trimmedDetail}.`
+            : `${sent} Printer acceptance is not confirmed.`
           return {
             status: acknowledged ? 'success' : 'unknown',
             message: acknowledged ? confirmedDetail : unconfirmedDetail,

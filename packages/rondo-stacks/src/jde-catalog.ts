@@ -15,6 +15,7 @@ import {
   isThrownNotSentRejection,
   type JdeOutcomeStatus,
 } from './classify.ts'
+import { acquireDurableScopeAdmissionLock } from './durable-domain.ts'
 import { compileOrchestrationWriteIntent, executeIntent } from './durable-write-capability.ts'
 import {
   DEFAULT_TARGET_IDENTITY,
@@ -27,6 +28,7 @@ import { hasLintErrors, lintStackSpecDeep } from './lint.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
+  findBlockingScopeClaimAsync,
 } from './mutation-checkpoint-journal.ts'
 import { effectScopeKey } from './scope-key.ts'
 import { type StackSpec } from './spec.ts'
@@ -1094,7 +1096,28 @@ async function runDurableCatalogOrchestration(
     prepared.destination.targetIdentity,
   )
   const executionEnvelope = options.currentEnvelope ?? options.expectedEnvelope
+  const admissionLease =
+    options.env !== undefined
+      ? await acquireDurableScopeAdmissionLock(prepared.journal.store, options.env, scopeKey)
+      : undefined
+  let leaseReleased = false
+  const releaseAdmission = () => {
+    if (!leaseReleased && admissionLease !== undefined) {
+      leaseReleased = true
+      admissionLease.release()
+    }
+  }
   try {
+    if (options.env !== undefined) {
+      const blocking = await findBlockingScopeClaimAsync(prepared.journal.store, scopeKey, scopeKey)
+      if (blocking !== undefined) {
+        releaseAdmission()
+        return {
+          status: 'failure',
+          message: `Another tab or earlier publish has an unresolved ${blocking.status} claim ("${blocking.scopeKey}") for this Stack. Reconcile before publishing again.`,
+        }
+      }
+    }
     const effect = await runDurableEffect<
       {
         readonly intent: typeof intent
@@ -1109,7 +1132,10 @@ async function runDurableCatalogOrchestration(
         intent,
         ...(executionEnvelope !== undefined ? { executionEnvelope } : {}),
       },
-      admit: options.admit,
+      admit: () => {
+        releaseAdmission()
+        return options.admit !== undefined ? options.admit() : true
+      },
       allowBestEffortMutations: prepared.journal.allowBestEffort,
       terminal: 'release',
       clock: prepared.journal.clock,
@@ -1164,6 +1190,8 @@ async function runDurableCatalogOrchestration(
       return mapped
     }
     throw caught
+  } finally {
+    releaseAdmission()
   }
 }
 
