@@ -51,6 +51,7 @@ export type RunHeadRecord = {
   readonly epoch: number
   readonly state: Head
   readonly updatedAtMs: number
+  readonly stepsDigest?: string | undefined
 }
 export type TransitionRunHeadOptions =
   | { readonly ifMatch: string | null; readonly expectedEpoch: number | null }
@@ -241,8 +242,20 @@ const parseHead = (v: unknown): RunHeadRecord | undefined =>
   isRec(v) && HEAD_STATES.has(v['state']) && isIdx(v['epoch']) && Number.isFinite(v['updatedAtMs'])
     ? freeze(v as unknown as RunHeadRecord)
     : undefined
-export async function initRunHeadOnceAsync(s: S, id: string, epoch: number, now: number, st: St) {
-  const head: RunHeadRecord = freeze({ epoch, state: 'running', updatedAtMs: now })
+export async function initRunHeadOnceAsync(
+  s: S,
+  id: string,
+  epoch: number,
+  now: number,
+  st: St,
+  stepsDigest?: string,
+) {
+  const head: RunHeadRecord = freeze({
+    epoch,
+    state: 'running',
+    updatedAtMs: now,
+    ...(stepsDigest !== undefined ? { stepsDigest } : {}),
+  })
   return { head, revision: (await put(st, runHeadScopeKey(s, id), head, null)).revision }
 }
 export async function readRunHeadAsync(s: S, id: string, st: St) {
@@ -279,7 +292,12 @@ export async function transitionRunHeadAsync(
   checkHead(id, k, cur, next, o && 'expectedEpoch' in o ? o.expectedEpoch : undefined)
   const curRev = cur?.revision ?? null
   const ifMatch = o && 'ifMatch' in o ? o.ifMatch : curRev
-  const head = freeze({ epoch: (cur?.head.epoch ?? 0) + 1, state: next, updatedAtMs: now })
+  const head = freeze({
+    epoch: (cur?.head.epoch ?? 0) + 1,
+    state: next,
+    updatedAtMs: now,
+    ...(cur?.head.stepsDigest !== undefined ? { stepsDigest: cur.head.stepsDigest } : {}),
+  })
   return { head, revision: (await put(st, k, head, ifMatch)).revision }
 }
 export async function assertRunHeadRunningAsync(s: S, id: string, exp: number | undefined, st: St) {
@@ -464,7 +482,8 @@ function projectEntries(s: S, entries: readonly E[], groups: readonly CG[], mode
   c.orphans.forEach((o) => byO.set(o.runId, [...(byO.get(o.runId) ?? []), o]))
   const oRuns = [...byO.entries()].map(([id, list]) => buildOrphanRun(s, id, list)).sort(cmp)
   const plans = Object.fromEntries(sorted.map((p) => [p.runId, p]))
-  return { status: 'ok' as const, runs: [...runs, ...oRuns], plans, orphans: c.orphans }
+  const heads = Object.fromEntries(sorted.map((p) => [p.runId, subByRun.get(p.runId)?.head]))
+  return { status: 'ok' as const, runs: [...runs, ...oRuns], plans, heads, orphans: c.orphans }
 }
 async function tryLoad<T>(fn: () => Promise<T>) {
   try {

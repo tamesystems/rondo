@@ -26,6 +26,7 @@ import {
   isStackEntitled,
   publishJdeStackSpec,
   readBulkLedgerAsync,
+  recoverProjectedRunsAsync,
   StackSession,
   type StackSpec,
   type TableBulkActionSpec,
@@ -1206,7 +1207,7 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     const store = createMemoryJournalStore({ durability: 'strict' })
     const env = {
       ...createMemoryStackRuntimeEnv('ais:https://dv.example.com', { effectMode: 'live' }),
-      mutationJournalStore: store,
+      journalStore: store,
       now: () => 1_760_000_000_000,
     }
     const invoke = vi.fn(async () => ({ ok: true }))
@@ -1340,7 +1341,7 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     const store = createMemoryJournalStore({ durability: 'strict' })
     const env = {
       ...createMemoryStackRuntimeEnv('ais:https://dv.example.com', { effectMode: 'live' }),
-      mutationJournalStore: store,
+      journalStore: store,
       now: () => 1_760_000_000_000,
     }
     const invoke = vi.fn(async () => ({ ok: true }))
@@ -1743,5 +1744,191 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
       classify: () => ({ status: 'success', message: 'Uploaded on retry' }),
     })
     expect(recoveredAfterReject.outcome).toBe('confirmed')
+  })
+
+  it('Round 10 P0-1, P1-1 & P1-2: legacy reconfirm survives second retry, public recovery preserves truncated runs without spec, and printLabel requires accepted commitment', async () => {
+    const { persistNewRunPlanAsync } = await import('./run-store.ts')
+    const { buildPersistedRunPlan, runPlanScopeKey } = await import('./run-plan.ts')
+    const { buildTransactionExecutionEnvelope } = await import('./execution-envelope.ts')
+    const { getJournalIndexRecord, putJournalIndexRecord } =
+      await import('./mutation-checkpoint-journal.ts')
+    const store = createMemoryJournalStore({ durability: 'strict' })
+    const env = {
+      ...createMemoryStackRuntimeEnv('ais:https://dv.example.com', { effectMode: 'live' }),
+      journalStore: store,
+      now: () => 1_760_000_000_000,
+    }
+
+    // P1-1: Legacy plan with absent disk review fields -> 1st Resume prompts & confirms ->
+    // transient server failure -> 2nd Resume does NOT strand with tamper error and succeeds!
+    let failFirstTry = true
+    const legacyInvoke = vi.fn(async () => {
+      if (failFirstTry) {
+        failFirstTry = false
+        return { status: 'ERROR', message: 'Temporary JDE lock' }
+      }
+      return { jde__status: 'SUCCESS' }
+    })
+    const legacySpec: StackSpec = {
+      version: 1,
+      meta: { id: 'r10-legacy-retry', title: 'R10 Legacy Retry' },
+      initialCard: 'main',
+      initialState: { orderNo: '5001' },
+      orchestrations: {
+        postOrder: {
+          mode: 'mutation',
+          name: 'ORCH_POST_ORDER',
+          label: 'Post Order',
+          inputFormat: 'inputs',
+          confirmMessage: 'Post order?',
+        },
+      },
+      transactions: {
+        postTx: {
+          label: 'Post Order TX',
+          confirmMessage: 'Confirm post?',
+          steps: [
+            {
+              id: 'step1',
+              label: 'Post Order',
+              kind: 'orchestration',
+              binding: 'postOrder',
+              inputs: { OrderNo: { $state: 'orderNo' } },
+            },
+          ],
+        },
+      },
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const legacyE1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920', role: 'BUYER' },
+      targetIdentity: 'ais:https://dv.example.com',
+      client: { invoke: legacyInvoke },
+    }
+    const legacyTx = legacySpec.transactions!['postTx']!
+    const legacyEnvl = buildSessionExecutionEnvelope({
+      spec: legacySpec,
+      enterpriseOne: legacyE1,
+      targetIdentity: 'ais:https://dv.example.com',
+    })
+    const legacyTxEnv = buildTransactionExecutionEnvelope({
+      envelope: legacyEnvl,
+      spec: legacySpec,
+      transactionId: 'postTx',
+      transaction: legacyTx,
+    })
+    const legacyPlan = buildPersistedRunPlan({
+      runId: 'tx-legacy-retry',
+      transactionId: 'postTx',
+      initialStatus: 'running',
+      executionEnvelope: legacyTxEnv,
+      spec: legacySpec,
+      transaction: legacyTx,
+      evalContext: { state: { orderNo: '5001' }, user: legacyE1.user, roles: ['BUYER'] },
+      now: env.now(),
+    })
+    await persistNewRunPlanAsync(legacyPlan, env)
+
+    const session = new StackSession(() => undefined, env)
+    session.sync(legacySpec, legacyE1)
+    session.startCurrentCard()
+    await vi.waitFor(() => {
+      expect(session.snapshot.journalRuns.find((r) => r.runId === 'tx-legacy-retry')).toBeDefined()
+    })
+    const firstTry = await session.resumeJournalRun('tx-legacy-retry')
+    expect(firstTry).toBeUndefined()
+    expect(session.snapshot.pendingConfirm).toBeDefined()
+    session.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => {
+      expect(legacyInvoke).toHaveBeenCalledTimes(1)
+      expect(session.snapshot.journalRuns[0]?.status).toBe('paused_failed')
+    })
+
+    // Second retry MUST NOT strand with COMMITMENT_MISMATCH and MUST succeed cleanly!
+    const secondTry = await session.resumeJournalRun('tx-legacy-retry')
+    expect(secondTry?.status).toBe('completed')
+    expect(legacyInvoke).toHaveBeenCalledTimes(2)
+    session.dispose()
+
+    // P1-2: Public recoverProjectedRunsAsync(scope, env) WITHOUT spec MUST NOT GC a truncated run!
+    const twoStepSpec: StackSpec = {
+      ...legacySpec,
+      meta: { id: 'r10-truncated-public', title: 'R10 Truncated Public' },
+      transactions: {
+        twoStep: {
+          label: 'Two Step TX',
+          confirmMessage: 'Confirm two steps?',
+          steps: [
+            {
+              id: 's1',
+              label: 'Step 1',
+              kind: 'orchestration',
+              binding: 'postOrder',
+              inputs: { OrderNo: '1' },
+            },
+            {
+              id: 's2',
+              label: 'Step 2',
+              kind: 'orchestration',
+              binding: 'postOrder',
+              inputs: { OrderNo: '2' },
+            },
+          ],
+        },
+      },
+    }
+    const twoTx = twoStepSpec.transactions!['twoStep']!
+    const twoEnvl = buildSessionExecutionEnvelope({
+      spec: twoStepSpec,
+      enterpriseOne: legacyE1,
+      targetIdentity: 'ais:https://dv.example.com',
+    })
+    const twoTxEnv = buildTransactionExecutionEnvelope({
+      envelope: twoEnvl,
+      spec: twoStepSpec,
+      transactionId: 'twoStep',
+      transaction: twoTx,
+    })
+    const twoPlan = buildPersistedRunPlan({
+      runId: 'tx-trunc-public',
+      transactionId: 'twoStep',
+      initialStatus: 'running',
+      executionEnvelope: twoTxEnv,
+      spec: twoStepSpec,
+      transaction: twoTx,
+      evalContext: { state: { orderNo: '5001' }, user: legacyE1.user, roles: ['BUYER'] },
+      now: env.now(),
+    })
+    await persistNewRunPlanAsync(twoPlan, env)
+    const jStore = createStackMutationJournalStore(env)
+    const step1Scope = effectScopeKey('tx-step', twoStepSpec.meta.id, 'tx-trunc-public', 's1')
+    await runDurableEffect({
+      store: jStore,
+      scopeKey: step1Scope,
+      payload: { stepId: 's1' },
+      terminal: 'retain',
+      clock: env.now,
+      dispatch: async () => ({ outcome: 'confirmed' as const, output: { ok: true } }),
+    })
+    const planKey = runPlanScopeKey(twoStepSpec.meta.id, 'tx-trunc-public')
+    const savedPlan = await getJournalIndexRecord(jStore, planKey)
+    expect(savedPlan?.status).toBe('ok')
+    if (savedPlan?.status === 'ok') {
+      const savedSteps = (savedPlan.value as { steps: unknown[] }).steps
+      await putJournalIndexRecord({
+        store: jStore,
+        scopeKey: planKey,
+        payload: {
+          ...(savedPlan.value as Record<string, unknown>),
+          // Truncate to confirmed prefix [s1] so projection without digest check looks completed!
+          steps: savedSteps.slice(0, 1),
+        },
+        ifMatch: savedPlan.revision,
+      })
+    }
+    const recoveredPublic = await recoverProjectedRunsAsync(twoStepSpec.meta.id, env)
+    expect(recoveredPublic).toHaveLength(1)
+    expect(recoveredPublic[0]?.runId).toBe('tx-trunc-public')
+    expect(recoveredPublic[0]?.status).toBe('paused_failed')
   })
 })

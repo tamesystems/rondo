@@ -40,7 +40,7 @@ import { freezeJsonClone } from './prepared-dispatch.ts'
 import { runChildEffect, type RunChildEffectResult } from './run-child-effect.ts'
 import * as RS from './run-store.ts'
 import type { OrchestrationBinding, TransactionStepSpec } from './spec.ts'
-import type { TransactionExecutionHooks } from './transaction-runner.ts'
+import { verifyHookEffectCommitment, type TransactionExecutionHooks } from './transaction-runner.ts'
 
 // Bounded `forEach` (with parent container keys & temp->server ID mapping) and independently
 // recoverable `printLabel` steps for durable transactions (Wave 2.3 / R5.3).
@@ -933,6 +933,24 @@ async function dispatchPhysicalPrintEffect(options: {
         dispatchedRun = await assertRunHeadAndSync(run, headEpoch, store, hooks)
       },
       dispatch: async (attempt) => {
+        const verified = verifyHookEffectCommitment(hooks, {
+          commitmentKey: step.id,
+          destination: endpoint ?? 'printer',
+          canonicalPayload: {
+            label: step.label,
+            copies,
+            ...(endpoint !== undefined ? { endpoint } : {}),
+            zpl,
+          },
+          title: step.label,
+        })
+        if (!verified.ok) {
+          return {
+            outcome: 'rejected',
+            dispatch: 'not-sent',
+            message: verified.reason,
+          }
+        }
         try {
           const execution = await executeIntent(attempt, {
             printer,

@@ -589,9 +589,12 @@ function buildConfirmedReauthUser(
   const environment = readNonEmptyRecString(rec, 'environment') ?? credentials.environment
   // Never inherit role/roles from the previous operator or caller-requested credentials;
   // only accept the server-confirmed role/roles returned by the Gateway.
+  // Keep `*ALL` unset on `roles` so catalog/entitlement loaders query F95921 concrete roles.
   const role = readNonEmptyRecString(rec, 'role')
   const explicitRoles = readConfirmedRolesList(rec)
-  const roles = explicitRoles ?? (role !== undefined ? [role] : undefined)
+  const concreteScalarRole =
+    role !== undefined && role.toUpperCase() !== '*ALL' ? [role] : undefined
+  const roles = explicitRoles ?? concreteScalarRole
   return {
     userId: confirmedUserId,
     ...(environment !== undefined ? { environment } : {}),

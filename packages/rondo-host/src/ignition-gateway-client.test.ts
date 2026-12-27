@@ -434,4 +434,27 @@ describe('createIgnitionGatewayClient', () => {
       vi.useRealTimers()
     }
   })
+
+  it('Round 10 P1-4: reauthenticate keeps roles unset for wildcard *ALL while binding concrete scalar roles', async () => {
+    let returnedRole = '*ALL'
+    const gw = createIgnitionGatewayClient({
+      stationKey: 'line-01',
+      user: { userId: 'OP1', environment: 'JDV920', role: 'OLD_ROLE', roles: ['OLD_ROLE'] },
+      perspectiveSessionToken: () => 'tok-reauth-role',
+      fetch: async () =>
+        Response.json({
+          userId: 'OP1',
+          environment: 'JDV920',
+          role: returnedRole,
+        }),
+    })
+    const allUser = await gw.authenticateSession({ username: 'OP1', password: 'pw' })
+    expect(allUser.role).toBe('*ALL')
+    expect(allUser.roles).toBeUndefined()
+
+    returnedRole = 'SHOP_FLOOR'
+    const concreteUser = await gw.authenticateSession({ username: 'OP1', password: 'pw' })
+    expect(concreteUser.role).toBe('SHOP_FLOOR')
+    expect(concreteUser.roles).toEqual(['SHOP_FLOOR'])
+  })
 })

@@ -17,9 +17,11 @@ const COMMITMENT_REGISTRY = new WeakSet<object>()
 
 export interface TrustedRunReviewRecord {
   readonly frozenInputsDigest: string
+  readonly reviewedAuthority?: unknown
   readonly reviewedAuthorityDigest?: string | undefined
   readonly stepCommitments: Readonly<Record<string, EffectCommitment>>
   readonly stepCommitmentDigests: Readonly<Record<string, string>>
+  readonly isReconfirmation?: boolean | undefined
 }
 
 const TRUSTED_RUN_REVIEWS = new Map<string, TrustedRunReviewRecord>()
@@ -165,6 +167,33 @@ export function buildEffectCommitment(options: {
   return commitment
 }
 
+function mergeGenuineStepCommitments(
+  existing: TrustedRunReviewRecord | undefined,
+  incoming: Readonly<Record<string, EffectCommitment>> | undefined,
+): {
+  readonly stepCommitments: Readonly<Record<string, EffectCommitment>>
+  readonly stepCommitmentDigests: Readonly<Record<string, string>>
+} {
+  const stepCommitments: Record<string, EffectCommitment> = {
+    ...(existing !== undefined ? existing.stepCommitments : {}),
+  }
+  const stepCommitmentDigests: Record<string, string> = {
+    ...(existing !== undefined ? existing.stepCommitmentDigests : {}),
+  }
+  if (incoming !== undefined) {
+    for (const [stepId, commitment] of Object.entries(incoming)) {
+      if (isEffectCommitment(commitment)) {
+        stepCommitments[stepId] = commitment
+        stepCommitmentDigests[stepId] = commitment.digest
+      }
+    }
+  }
+  return {
+    stepCommitments: Object.freeze(stepCommitments),
+    stepCommitmentDigests: Object.freeze(stepCommitmentDigests),
+  }
+}
+
 /**
  * Binds an accepted operator-reviewed transaction run's frozen inputs, authority, and genuine
  * `EffectCommitment` objects into a single unified trusted in-memory registry (write-once per
@@ -176,28 +205,30 @@ export function recordTrustedRunReview(options: {
   readonly frozenInputs: unknown
   readonly reviewedAuthority?: unknown
   readonly reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>> | undefined
+  readonly isReconfirmation?: boolean | undefined
 }): void {
   const key = trustedRunReviewKey(options.specId, options.runId)
-  if (TRUSTED_RUN_REVIEWS.has(key)) {
+  const existing = TRUSTED_RUN_REVIEWS.get(key)
+  if (existing !== undefined && options.isReconfirmation !== true) {
     return
   }
-  const stepCommitments: Record<string, EffectCommitment> = {}
-  const stepCommitmentDigests: Record<string, string> = {}
-  if (options.reviewedStepCommitments !== undefined) {
-    for (const [stepId, commitment] of Object.entries(options.reviewedStepCommitments)) {
-      if (isEffectCommitment(commitment)) {
-        stepCommitments[stepId] = commitment
-        stepCommitmentDigests[stepId] = commitment.digest
-      }
-    }
-  }
+  const { stepCommitments, stepCommitmentDigests } = mergeGenuineStepCommitments(
+    existing,
+    options.reviewedStepCommitments,
+  )
+  const effectiveAuthority = options.reviewedAuthority ?? existing?.reviewedAuthority
+  const isReconfirmation = options.isReconfirmation === true || existing?.isReconfirmation === true
   const record: TrustedRunReviewRecord = Object.freeze({
-    frozenInputsDigest: sha256Jcs(options.frozenInputs),
-    ...(options.reviewedAuthority !== undefined
-      ? { reviewedAuthorityDigest: sha256Jcs(options.reviewedAuthority) }
+    frozenInputsDigest: existing?.frozenInputsDigest ?? sha256Jcs(options.frozenInputs),
+    ...(effectiveAuthority !== undefined
+      ? {
+          reviewedAuthority: effectiveAuthority,
+          reviewedAuthorityDigest: sha256Jcs(effectiveAuthority),
+        }
       : {}),
-    stepCommitments: Object.freeze(stepCommitments),
-    stepCommitmentDigests: Object.freeze(stepCommitmentDigests),
+    stepCommitments,
+    stepCommitmentDigests,
+    ...(isReconfirmation ? { isReconfirmation: true } : {}),
   })
   setBoundedMap(TRUSTED_RUN_REVIEWS, key, record, MAX_TRUSTED_RUN_REVIEWS)
 }

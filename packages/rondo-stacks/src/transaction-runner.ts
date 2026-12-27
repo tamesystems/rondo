@@ -76,6 +76,36 @@ import { executeFreshnessStep } from './transaction-freshness.ts'
 // through `@tamesystems/durable-effects` `runDurableEffect` with revision-checked run commits,
 // guaranteeing atomic claim-before-dispatch and zero automatic replay on unconfirmed writes.
 
+export interface StepEffectCommitmentCheck {
+  readonly commitmentKey: string
+  readonly destination: string
+  readonly canonicalPayload: unknown
+  readonly title: string
+}
+
+export type StepEffectCommitmentVerifier = (
+  check: StepEffectCommitmentCheck,
+) => { readonly ok: true } | { readonly ok: false; readonly reason: string }
+
+const HOOK_EFFECT_VERIFIERS = new WeakMap<TransactionExecutionHooks, StepEffectCommitmentVerifier>()
+
+/** Attaches an internal reviewed-effect verifier to a `TransactionExecutionHooks` instance. */
+export function attachHookEffectCommitmentVerifier(
+  hooks: TransactionExecutionHooks,
+  verifier: StepEffectCommitmentVerifier,
+): void {
+  HOOK_EFFECT_VERIFIERS.set(hooks, verifier)
+}
+
+/** Verifies a non-orchestration step effect (`mediaUpload` / `printLabel`) against accepted review commitments. */
+export function verifyHookEffectCommitment(
+  hooks: TransactionExecutionHooks,
+  check: StepEffectCommitmentCheck,
+): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  const verifier = HOOK_EFFECT_VERIFIERS.get(hooks)
+  return verifier !== undefined ? verifier(check) : { ok: true }
+}
+
 const runRetainedEffect: typeof runDurableEffect = (opts) =>
   runDurableEffect({ ...opts, terminal: 'retain' })
 
@@ -268,7 +298,7 @@ async function haltStepRun(
   }
 }
 
-function prepareOrchestrationStepPayload(
+export function prepareOrchestrationStepPayload(
   step: Extract<TransactionStepSpec, { kind: 'orchestration' }>,
   binding: OrchestrationBinding,
   ctx: EvalContext,
@@ -638,6 +668,89 @@ async function settleSingleUploadedBlob(options: {
   return { run: committed, ok: true, uploaded: true }
 }
 
+async function dispatchSingleBlobUploadAttempt(options: {
+  readonly attempt: Parameters<Parameters<typeof runChildEffect>[0]['dispatch']>[0]
+  readonly step: Extract<TransactionStepSpec, { kind: 'mediaUpload' }>
+  readonly ref: JournalBlobRef
+  readonly keyValues: readonly string[]
+  readonly stored: {
+    readonly fileName: string
+    readonly mimeType: string
+    readonly bytes: Uint8Array
+  }
+  readonly hooks: TransactionExecutionHooks
+  readonly markRemoteAttempted: () => void
+}): Promise<
+  | {
+      readonly outcome: 'confirmed'
+      readonly output: {
+        readonly uploaded: true
+        readonly moKey: readonly string[]
+        readonly sequence?: number | undefined
+      }
+      readonly message?: string | undefined
+    }
+  | {
+      readonly outcome: 'rejected'
+      readonly dispatch: 'sent' | 'not-sent'
+      readonly message: string
+    }
+  | {
+      readonly outcome: 'uncertain'
+      readonly message: string
+    }
+> {
+  const { attempt, step, ref, keyValues, stored, hooks, markRemoteAttempted } = options
+  const verified = verifyHookEffectCommitment(hooks, {
+    commitmentKey: `${step.id}\0blob:${ref.blobId}`,
+    destination: `F00165:${step.structure}`,
+    canonicalPayload: {
+      structure: step.structure,
+      moKey: keyValues,
+      blobId: ref.blobId,
+      fileName: stored.fileName,
+      mimeType: stored.mimeType,
+    },
+    title: step.label,
+  })
+  if (!verified.ok) {
+    return { outcome: 'rejected', dispatch: 'not-sent', message: verified.reason }
+  }
+  const executed = await executeIntent(attempt, {
+    client: hooks.e1.client,
+    mediaUploadBytes: stored.bytes,
+    expectedKind: 'moUpload',
+    effectMode: hooks.env.effectMode,
+    onHandoffCommitted: markRemoteAttempted,
+  })
+  if (executed.kind !== 'moUpload') {
+    throw new Error(`Unexpected write intent kind "${executed.kind}" for Media Object upload.`)
+  }
+  const uploaded = executed.result
+  if (uploaded.outcome === 'confirmed') {
+    return {
+      outcome: 'confirmed',
+      output: {
+        uploaded: true,
+        moKey: keyValues,
+        ...(uploaded.sequence !== undefined ? { sequence: uploaded.sequence } : {}),
+      },
+      message: uploaded.message,
+    }
+  }
+  if (uploaded.outcome === 'rejected') {
+    return {
+      outcome: 'rejected',
+      dispatch: 'sent',
+      message: uploaded.message ?? 'JD Edwards rejected the Media Object upload.',
+    }
+  }
+  return {
+    outcome: 'uncertain',
+    message: uploaded.message ?? 'JD Edwards did not confirm the Media Object upload.',
+  }
+}
+
 async function uploadSingleTransactionBlob(options: {
   readonly currentRun: JournalRunRecord
   readonly stepIndex: number
@@ -738,43 +851,16 @@ async function uploadSingleTransactionBlob(options: {
       onClaimed: async () => {
         dispatchedRun = await assertRunHeadAndSync(currentRun, headEpoch, store, hooks)
       },
-      dispatch: async (attempt) => {
-        const executed = await executeIntent(attempt, {
-          client: hooks.e1.client,
-          mediaUploadBytes: stored.bytes,
-          expectedKind: 'moUpload',
-          effectMode: hooks.env.effectMode,
-          onHandoffCommitted: options.markRemoteAttempted,
-        })
-        if (executed.kind !== 'moUpload') {
-          throw new Error(
-            `Unexpected write intent kind "${executed.kind}" for Media Object upload.`,
-          )
-        }
-        const uploaded = executed.result
-        if (uploaded.outcome === 'confirmed') {
-          return {
-            outcome: 'confirmed',
-            output: {
-              uploaded: true,
-              moKey: keyValues,
-              ...(uploaded.sequence !== undefined ? { sequence: uploaded.sequence } : {}),
-            },
-            message: uploaded.message,
-          }
-        }
-        if (uploaded.outcome === 'rejected') {
-          return {
-            outcome: 'rejected',
-            dispatch: 'sent',
-            message: uploaded.message ?? 'JD Edwards rejected the Media Object upload.',
-          }
-        }
-        return {
-          outcome: 'uncertain',
-          message: uploaded.message ?? 'JD Edwards did not confirm the Media Object upload.',
-        }
-      },
+      dispatch: (attempt) =>
+        dispatchSingleBlobUploadAttempt({
+          attempt,
+          step,
+          ref,
+          keyValues,
+          stored,
+          hooks,
+          markRemoteAttempted: options.markRemoteAttempted,
+        }),
     })
   } finally {
     releaseAdmission()

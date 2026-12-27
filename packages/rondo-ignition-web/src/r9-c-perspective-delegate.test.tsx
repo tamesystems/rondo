@@ -74,7 +74,7 @@ interface SentEvent {
   readonly eventObject: Readonly<Record<string, unknown>>
 }
 
-function mountBridge(): {
+function mountBridge(extraProps?: Partial<E1StackPlayerProps>): {
   readonly bridge: E1StackPlayerBridge
   readonly delegate: PerspectiveComponentStoreDelegate
   readonly sent: SentEvent[]
@@ -99,7 +99,7 @@ function mountBridge(): {
         if (url.includes('/stations/') && url.endsWith('/fence')) {
           return new Response(
             JSON.stringify({
-              stationKey: 'hmi-station',
+              stationKey: extraProps?.stationKey ?? 'hmi-station',
               sessionId: 'sess-1',
               generation: 1,
               updatedAtMs: 1,
@@ -109,6 +109,7 @@ function mountBridge(): {
         }
         return new Response('', { status: 404 })
       },
+      ...extraProps,
     },
     emit: () => ({}),
     store,
@@ -240,6 +241,82 @@ describe('R9-C Perspective client ComponentStoreDelegate tag write results', () 
       expect(settled).toBeUndefined()
       await vi.advanceTimersByTimeAsync(15_000)
       await expect(pending).resolves.toMatchObject({ status: 'uncertain' })
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  it('Round 10 P1-6: delayed STALE_FENCE_TOKEN rejection from a prior station does not clear a replacement station fence with the same generation', async () => {
+    let stationBFenceCalls = 0
+    const mounted = mountBridge({
+      stationKey: 'line-01',
+      fetch: async (input) => {
+        const url = input instanceof Request ? input.url : String(input)
+        if (url.includes('/stations/line-02/fence')) {
+          stationBFenceCalls += 1
+          return new Response(
+            JSON.stringify({
+              stationKey: 'line-02',
+              sessionId: 'sess-1',
+              generation: 1,
+              updatedAtMs: Date.now(),
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/stations/line-01/fence')) {
+          return new Response(
+            JSON.stringify({
+              stationKey: 'line-01',
+              sessionId: 'sess-1',
+              generation: 1,
+              updatedAtMs: Date.now(),
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response('', { status: 404 })
+      },
+    })
+    try {
+      const pendingA = mounted.bridge.writeTag('completeAck', true)
+      await vi.waitFor(() => expect(mounted.sent.length).toBe(1))
+      const reqIdA = requestIdOf(mounted.sent)
+
+      // Switch station to line-02 (which also allocates station-local generation 1)
+      ;(mounted.bridge.props.props as { stationKey: string }).stationKey = 'line-02'
+      mounted.bridge.componentDidUpdate()
+      const pendingB1 = mounted.bridge.writeTag('completeAck', true)
+      await vi.waitFor(() => expect(mounted.sent.length).toBe(2))
+      const reqIdB1 = mounted.sent[1]?.eventObject['requestId'] as string
+      mounted.delegate.handleEvent('onTagWriteResult', {
+        requestId: reqIdB1,
+        tagKey: 'completeAck',
+        ok: true,
+      })
+      await expect(pendingB1).resolves.toEqual({ status: 'confirmed' })
+      const callsBeforeDelayedReject = stationBFenceCalls
+
+      // Delayed stale-fence rejection arrives for station A's earlier write (also generation 1)
+      mounted.delegate.handleEvent('onTagWriteRejected', {
+        requestId: reqIdA,
+        tagKey: 'completeAck',
+        ok: false,
+        reason: 'STALE_FENCE_TOKEN: station fence superseded',
+      })
+      await expect(pendingA).resolves.toMatchObject({ status: 'rejected' })
+
+      // A subsequent write on line-02 must STILL reuse its cached generation (no re-acquire!).
+      const pendingB2 = mounted.bridge.writeTag('completeAck', true)
+      await vi.waitFor(() => expect(mounted.sent.length).toBe(3))
+      const reqIdB2 = mounted.sent[2]?.eventObject['requestId'] as string
+      mounted.delegate.handleEvent('onTagWriteResult', {
+        requestId: reqIdB2,
+        tagKey: 'completeAck',
+        ok: true,
+      })
+      await expect(pendingB2).resolves.toEqual({ status: 'confirmed' })
+      expect(stationBFenceCalls).toBe(callsBeforeDelayedReject)
     } finally {
       mounted.unmount()
     }

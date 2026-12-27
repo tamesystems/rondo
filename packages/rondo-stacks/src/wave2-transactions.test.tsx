@@ -181,8 +181,23 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
 
     const synced = await session2.syncQueuedTransactions()
     expect(synced).toHaveLength(1)
-    expect(synced[0]?.status).toBe('completed')
+    // Step 1 (createWo) completed under its accepted commitment and produced WO 910488;
+    // Step 2 (attachPhotos) pauses before dispatch so the operator confirms the resolved WO key!
+    expect(synced[0]?.status).toBe('paused_failed')
     expect(session2.snapshot.state['createdWoNumber']).toBe('910488')
+    expect(uploadedFiles).toHaveLength(0)
+
+    const beforeStep2Confirm = await session2.resumeJournalRun(synced[0]!.runId)
+    expect(beforeStep2Confirm).toBeUndefined()
+    expect(session2.snapshot.pendingConfirm).toBeDefined()
+    expect(session2.snapshot.pendingConfirm?.facts?.some((f) => f.value.includes('910488'))).toBe(
+      true,
+    )
+    session2.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => {
+      expect(session2.snapshot.journalRuns).toHaveLength(0)
+    })
+
     // Both photos uploaded using deferred `$step.createWo.workOrderNumber` key ['910488']!
     expect(uploadedFiles).toEqual([
       { moKey: ['910488'], fileName: 'belt_crack.jpg' },
@@ -307,6 +322,24 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
     confirmBtn!.click()
     await flushUi(40)
 
+    // Step 1 (Create Address Book) completed under its accepted commitment; Step 2 pauses before
+    // dispatch until the operator confirms the newly resolved AddressNumber ("0088412").
+    expect(abCalls).toBe(1)
+    expect(creditCalls).toBe(0)
+    expect(host.textContent).toContain('Resume from Step 2')
+
+    const resumeToConfirmBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Resume from Step 2'),
+    )
+    resumeToConfirmBtn!.click()
+    await flushUi()
+    expect(host.textContent).toContain('0088412')
+    const confirmStep2Btn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Onboard Customer'),
+    )
+    confirmStep2Btn!.click()
+    await flushUi(40)
+
     expect(abCalls).toBe(1)
     expect(creditCalls).toBe(1)
     expect(host.textContent).toContain('Resume from Step 2')
@@ -315,7 +348,7 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
     expect(summary).toContain('Step 1 (Create Address Book): Completed')
     expect(summary).toContain('Step 2 (Setup Credit): Failed')
 
-    // Fix policy error and click "Resume from Step 2"
+    // Fix policy error and click "Resume from Step 2" (Step 2's commitment is now already accepted!)
     shouldFailCredit = false
     const resumeBtn = Array.from(host.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Resume from Step 2'),

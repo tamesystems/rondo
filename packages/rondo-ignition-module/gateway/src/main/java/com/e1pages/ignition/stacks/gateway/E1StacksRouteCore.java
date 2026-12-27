@@ -450,7 +450,7 @@ public final class E1StacksRouteCore {
     String stationKey = pickFirstNonBlank(readString(meta, "stationKey"), req.stationHeader());
     String name = readString(meta, "name");
     String mode = readString(meta, "mode");
-    boolean isDownload = meta.has("isDownload") && meta.get("isDownload").getAsBoolean();
+    boolean isDownload = readOptionalBoolean(meta, "isDownload");
     AisProxyClient.ResolvedOrchestrationRoute route;
     try {
       route = AisProxyClient.resolveOrchestrationRoute(profile, name);
@@ -458,12 +458,25 @@ public final class E1StacksRouteCore {
       return HttpRes.error(400, "BAD_REQUEST", ex.getMessage());
     }
     ParsedOperationFence fence = readOperationFence(req, meta);
+    Optional<String> strictSingleRequestJson =
+        parseSingleRequestMultipartPart(contentType, rawMultipartBody);
+    boolean strictMetaMatches = false;
+    if (strictSingleRequestJson.isPresent()) {
+      JsonObject strictMeta = parseObject(strictSingleRequestJson.get());
+      ParsedOperationFence strictFence = readOperationFence(req, strictMeta);
+      strictMetaMatches =
+          strictMeta.equals(meta)
+              && !strictFence.hasAnyField()
+              && readOptionalBoolean(strictMeta, "isDownload")
+              && "read".equalsIgnoreCase(readString(strictMeta, "mode"))
+              && name.equals(readString(strictMeta, "name"));
+    }
     boolean readOnlyAllowed =
         isDownload
             && !fence.hasAnyField()
             && "read".equalsIgnoreCase(mode)
             && profile.isReadOnlyOrchestration(name)
-            && hasOnlyRequestMultipartPart(contentType, rawMultipartBody);
+            && strictMetaMatches;
     if (!readOnlyAllowed) {
       HttpRes stationFenceError = verifyGatewayStationFence(req, stationKey, meta);
       if (stationFenceError != null) {
@@ -1408,83 +1421,260 @@ public final class E1StacksRouteCore {
     return obj.get(key).getAsString().trim();
   }
 
+  private static boolean readOptionalBoolean(JsonObject obj, String key) {
+    if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
+      return false;
+    }
+    return obj.get(key).isJsonPrimitive()
+        && obj.get(key).getAsJsonPrimitive().isBoolean()
+        && obj.get(key).getAsBoolean();
+  }
+
   private static String extractMultipartBoundary(String contentType) {
     if (contentType == null || contentType.isBlank()) {
       return "";
     }
-    String lower = contentType.toLowerCase(java.util.Locale.ROOT);
-    if (!lower.contains("multipart/")) {
+    String[] segments = contentType.split(";");
+    if (segments.length == 0) {
       return "";
     }
-    for (String segment : contentType.split(";")) {
-      String trimmed = segment.trim();
-      if (trimmed.regionMatches(true, 0, "boundary=", 0, "boundary=".length())) {
-        String val = trimmed.substring("boundary=".length()).trim();
-        if (val.length() >= 2 && val.startsWith("\"") && val.endsWith("\"")) {
-          val = val.substring(1, val.length() - 1).trim();
+    String mediaType = segments[0].trim().toLowerCase(java.util.Locale.ROOT);
+    if (!"multipart/form-data".equals(mediaType)) {
+      return "";
+    }
+    String found = "";
+    for (int i = 1; i < segments.length; i++) {
+      String trimmed = segments[i].trim();
+      if (trimmed.isEmpty()) {
+        continue;
+      }
+      int eq = trimmed.indexOf('=');
+      if (eq <= 0) {
+        return "";
+      }
+      String paramName = trimmed.substring(0, eq).trim();
+      if (!"boundary".equalsIgnoreCase(paramName)) {
+        continue;
+      }
+      if (!found.isEmpty()) {
+        return "";
+      }
+      String val = trimmed.substring(eq + 1).trim();
+      if (val.length() >= 2 && val.startsWith("\"") && val.endsWith("\"")) {
+        val = val.substring(1, val.length() - 1);
+      }
+      if (val.isEmpty() || val.length() > 70) {
+        return "";
+      }
+      for (int c = 0; c < val.length(); c++) {
+        char ch = val.charAt(c);
+        if (ch <= 0x20 || ch > 0x7E || ch == '"' || ch == ';' || ch == '\\') {
+          return "";
         }
-        return val;
+      }
+      found = val;
+    }
+    return found;
+  }
+
+  private static boolean isStrictRequestDisposition(String headerValue) {
+    if (headerValue == null || headerValue.isBlank()) {
+      return false;
+    }
+    List<String> tokens = new java.util.ArrayList<>();
+    StringBuilder current = new StringBuilder();
+    boolean inQuotes = false;
+    boolean escaped = false;
+    for (int i = 0; i < headerValue.length(); i++) {
+      char ch = headerValue.charAt(i);
+      if (escaped) {
+        current.append(ch);
+        escaped = false;
+      } else if (ch == '\\' && inQuotes) {
+        escaped = true;
+      } else if (ch == '"') {
+        inQuotes = !inQuotes;
+        current.append(ch);
+      } else if (ch == ';' && !inQuotes) {
+        tokens.add(current.toString().trim());
+        current.setLength(0);
+      } else {
+        current.append(ch);
       }
     }
-    return "";
+    if (inQuotes || escaped) {
+      return false;
+    }
+    tokens.add(current.toString().trim());
+    if (tokens.isEmpty() || !"form-data".equalsIgnoreCase(tokens.get(0))) {
+      return false;
+    }
+    boolean sawRequestName = false;
+    for (int i = 1; i < tokens.size(); i++) {
+      String param = tokens.get(i);
+      if (param.isEmpty()) {
+        continue;
+      }
+      int eq = param.indexOf('=');
+      if (eq <= 0) {
+        return false;
+      }
+      String pName = param.substring(0, eq).trim().toLowerCase(java.util.Locale.ROOT);
+      String pVal = param.substring(eq + 1).trim();
+      if (pVal.length() >= 2 && pVal.startsWith("\"") && pVal.endsWith("\"")) {
+        pVal = pVal.substring(1, pVal.length() - 1);
+      }
+      if (!"name".equals(pName)) {
+        return false;
+      }
+      if (sawRequestName || !"request".equals(pVal)) {
+        return false;
+      }
+      sawRequestName = true;
+    }
+    return sawRequestName;
+  }
+
+  private static boolean isAllowedRequestPartContentType(String headerValue) {
+    if (headerValue == null || headerValue.isBlank()) {
+      return true;
+    }
+    String[] segments = headerValue.split(";");
+    String media = segments[0].trim().toLowerCase(java.util.Locale.ROOT);
+    if (!"application/json".equals(media) && !"text/plain".equals(media)) {
+      return false;
+    }
+    for (int i = 1; i < segments.length; i++) {
+      String param = segments[i].trim();
+      if (param.isEmpty()) {
+        continue;
+      }
+      int eq = param.indexOf('=');
+      if (eq <= 0) {
+        return false;
+      }
+      String pName = param.substring(0, eq).trim().toLowerCase(java.util.Locale.ROOT);
+      String pVal = param.substring(eq + 1).trim();
+      if (pVal.length() >= 2 && pVal.startsWith("\"") && pVal.endsWith("\"")) {
+        pVal = pVal.substring(1, pVal.length() - 1);
+      }
+      if ("charset".equals(pName) && !"utf-8".equalsIgnoreCase(pVal)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
-   * Verifies that a read-only download multipart payload contains strictly one non-file
-   * {@code request} form part and zero uploaded file parts.
+   * Strictly parses an RFC 2046 multipart body and returns the UTF-8 JSON body of the single
+   * {@code request} part iff the body contains strictly one non-file {@code form-data;
+   * name="request"} part with a valid closing boundary at EOF and zero file parts.
    */
-  static boolean hasOnlyRequestMultipartPart(String contentType, byte[] rawMultipartBody) {
+  public static Optional<String> parseSingleRequestMultipartPart(
+      String contentType, byte[] rawMultipartBody) {
     if (rawMultipartBody == null || rawMultipartBody.length == 0) {
-      return false;
+      return Optional.empty();
     }
     String boundary = extractMultipartBoundary(contentType);
     if (boundary.isEmpty()) {
-      return false;
+      return Optional.empty();
     }
     String raw = new String(rawMultipartBody, StandardCharsets.ISO_8859_1);
-    String delimiter = "--" + boundary;
-    int pos = raw.indexOf(delimiter);
-    if (pos < 0) {
-      return false;
+    String openLine = "--" + boundary;
+    int pos = 0;
+    if (raw.startsWith("\r\n")) {
+      pos = 2;
+    } else if (raw.startsWith("\n")) {
+      pos = 1;
     }
-    int partCount = 0;
-    while (pos >= 0) {
-      int after = pos + delimiter.length();
-      if (raw.startsWith("--", after)) {
-        break;
-      }
-      if (raw.startsWith("\r\n", after)) {
-        after += 2;
-      } else if (raw.startsWith("\n", after)) {
-        after += 1;
-      } else {
-        return false;
-      }
-      int nextDelim = raw.indexOf(delimiter, after);
-      if (nextDelim < 0) {
-        return false;
-      }
-      int headerEnd = raw.indexOf("\r\n\r\n", after);
-      int altEnd = raw.indexOf("\n\n", after);
-      if (altEnd >= 0 && (headerEnd < 0 || altEnd < headerEnd)) {
-        headerEnd = altEnd;
-      }
-      if (headerEnd < 0 || headerEnd > nextDelim) {
-        return false;
-      }
-      String headersLower = raw.substring(after, headerEnd).toLowerCase(java.util.Locale.ROOT);
-      if (headersLower.contains("filename=")
-          || headersLower.contains("filename*=")
-          || !headersLower.contains("name=\"request\"")) {
-        return false;
-      }
-      partCount += 1;
-      if (partCount > 1) {
-        return false;
-      }
-      pos = nextDelim;
+    if (!raw.startsWith(openLine, pos)) {
+      return Optional.empty();
     }
-    return partCount == 1;
+    pos += openLine.length();
+    if (raw.startsWith("\r\n", pos)) {
+      pos += 2;
+    } else if (raw.startsWith("\n", pos)) {
+      pos += 1;
+    } else {
+      return Optional.empty();
+    }
+    int headerEnd = raw.indexOf("\r\n\r\n", pos);
+    int sepLen = 4;
+    int altEnd = raw.indexOf("\n\n", pos);
+    if (altEnd >= 0 && (headerEnd < 0 || altEnd < headerEnd)) {
+      headerEnd = altEnd;
+      sepLen = 2;
+    }
+    if (headerEnd < 0) {
+      return Optional.empty();
+    }
+    String headerBlock = raw.substring(pos, headerEnd);
+    String[] headerLines = headerBlock.split("\\r?\\n");
+    int dispositionCount = 0;
+    int contentTypeCount = 0;
+    boolean validDisposition = false;
+    for (String line : headerLines) {
+      if (line.isEmpty() || Character.isWhitespace(line.charAt(0))) {
+        return Optional.empty();
+      }
+      int colon = line.indexOf(':');
+      if (colon <= 0) {
+        return Optional.empty();
+      }
+      String hName = line.substring(0, colon).trim();
+      String hVal = line.substring(colon + 1).trim();
+      if (hName.isEmpty()) {
+        return Optional.empty();
+      }
+      if ("Content-Disposition".equalsIgnoreCase(hName)) {
+        dispositionCount += 1;
+        validDisposition = isStrictRequestDisposition(hVal);
+      } else if ("Content-Type".equalsIgnoreCase(hName)) {
+        contentTypeCount += 1;
+        if (contentTypeCount > 1 || !isAllowedRequestPartContentType(hVal)) {
+          return Optional.empty();
+        }
+      } else if ("Content-Transfer-Encoding".equalsIgnoreCase(hName)) {
+        String enc = hVal.toLowerCase(java.util.Locale.ROOT);
+        if (!"7bit".equals(enc) && !"8bit".equals(enc) && !"binary".equals(enc)) {
+          return Optional.empty();
+        }
+      }
+    }
+    if (dispositionCount != 1 || !validDisposition) {
+      return Optional.empty();
+    }
+    int bodyStart = headerEnd + sepLen;
+    String crlfDelim = "\r\n" + openLine;
+    String lfDelim = "\n" + openLine;
+    int nextCrlf = raw.indexOf(crlfDelim, bodyStart);
+    int nextLf = raw.indexOf(lfDelim, bodyStart);
+    int delimPos;
+    int delimLineLen;
+    if (nextCrlf >= 0 && (nextLf < 0 || nextCrlf <= nextLf)) {
+      delimPos = nextCrlf;
+      delimLineLen = crlfDelim.length();
+    } else if (nextLf >= 0) {
+      delimPos = nextLf;
+      delimLineLen = lfDelim.length();
+    } else {
+      return Optional.empty();
+    }
+    int closeMarkerPos = delimPos + delimLineLen;
+    if (!raw.startsWith("--", closeMarkerPos)) {
+      return Optional.empty();
+    }
+    String trailing = raw.substring(closeMarkerPos + 2);
+    if (!trailing.isEmpty() && !trailing.matches("[ \\t]*(?:\\r?\\n)?")) {
+      return Optional.empty();
+    }
+    byte[] bodyBytes = java.util.Arrays.copyOfRange(rawMultipartBody, bodyStart, delimPos);
+    String json = new String(bodyBytes, StandardCharsets.UTF_8).trim();
+    return json.isEmpty() ? Optional.empty() : Optional.of(json);
+  }
+
+  static boolean hasOnlyRequestMultipartPart(String contentType, byte[] rawMultipartBody) {
+    return parseSingleRequestMultipartPart(contentType, rawMultipartBody).isPresent();
   }
 
   private static String pickFirstNonBlank(String a, String b) {

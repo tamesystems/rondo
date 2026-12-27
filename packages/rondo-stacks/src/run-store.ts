@@ -1,6 +1,7 @@
 import * as DE from '@tamesystems/durable-effects'
 import { releaseBlobOwnerBestEffort, resolveBlobStore, type StackBlobStore } from './blob-store.ts'
 import type { StackRuntimeEnv as Env } from './bulk-recovery.ts'
+import { computeCanonicalDigest } from './effect-commitment.ts'
 import type * as Spec from './spec.ts'
 import {
   createStackMutationJournalStore as storeOf,
@@ -227,7 +228,15 @@ export async function persistNewRunPlanAsync(plan: Plan, env: Env) {
   await loadScopeOrThrow(s, st, 'live')
   await RP.persistRunPlanOnceAsync(plan, st)
   const ep = plan.initialStatus === 'queued' ? 0 : 1
-  const { head, revision } = await RP.initRunHeadOnceAsync(s, plan.runId, ep, env.now(), st)
+  const stepsDigest = computeCanonicalDigest(plan.steps)
+  const { head, revision } = await RP.initRunHeadOnceAsync(
+    s,
+    plan.runId,
+    ep,
+    env.now(),
+    st,
+    stepsDigest,
+  )
   return { plan, head, headRevision: revision, committed: true as const }
 }
 export async function createRunPlanAsync(plan: Plan, env: Env): Promise<ProjectedRunSnapshot> {
@@ -249,6 +258,24 @@ export const projectScopeRunsAsync = (scope: S, env: Env, mode: RunProjectionMod
 export async function recoverProjectedRunsAsync(s: S, env: Env): Promise<readonly ProjectedRun[]> {
   return recoverProjectedRunsForSpecAsync(s, env)
 }
+function isTruncatedOrMismatchedCompletedRun(
+  run: ProjectedRun,
+  plan: Plan | undefined,
+  head: RP.RunHeadRecord | undefined,
+  spec: Spec.StackSpec | undefined,
+): boolean {
+  if (run.status !== 'completed' || plan === undefined) {
+    return false
+  }
+  if (plan.steps.length === 0) {
+    return true
+  }
+  if (head?.stepsDigest !== undefined && computeCanonicalDigest(plan.steps) !== head.stepsDigest) {
+    return true
+  }
+  return spec !== undefined && !RP.verifyPersistedPlanStepsMatchSpec(plan, spec)
+}
+
 export async function recoverProjectedRunsForSpecAsync(
   s: S,
   env: Env,
@@ -259,12 +286,12 @@ export async function recoverProjectedRunsForSpecAsync(
   const active: ProjectedRun[] = []
   for (const run of loaded.runs) {
     const plan = loaded.plans[run.runId]
-    const truncatedOrMismatched =
-      run.status === 'completed' &&
-      plan !== undefined &&
-      (plan.steps.length === 0 ||
-        (spec !== undefined && !RP.verifyPersistedPlanStepsMatchSpec(plan, spec)))
-    if (truncatedOrMismatched) {
+    let head: RP.RunHeadRecord | undefined
+    if (run.status === 'completed' && plan !== undefined) {
+      const headRes = await RP.readRunHeadAsync(s, run.runId, st)
+      head = headRes !== null && headRes !== 'corrupt' ? headRes.head : undefined
+    }
+    if (isTruncatedOrMismatchedCompletedRun(run, plan, head, spec)) {
       active.push({
         ...run,
         status: 'paused_failed',

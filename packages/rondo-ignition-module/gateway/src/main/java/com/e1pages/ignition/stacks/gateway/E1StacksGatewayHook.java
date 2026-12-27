@@ -304,7 +304,9 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
               String contentType = servletReq != null ? servletReq.getContentType() : "";
               byte[] rawBytes =
                   servletReq != null ? servletReq.getInputStream().readAllBytes() : new byte[0];
-              String requestPart = extractMultipartRequestJson(rawBytes);
+              String requestPart =
+                  E1StacksRouteCore.parseSingleRequestMultipartPart(contentType, rawBytes)
+                      .orElseGet(() -> extractMultipartRequestJson(rawBytes));
               E1StacksRouteCore.HttpReq req = toCoreRequest(ctx, sessionVault, false);
               E1StacksRouteCore.HttpRes reply =
                   routeCore.handleInvokeFiles(req, requestPart, contentType, rawBytes);

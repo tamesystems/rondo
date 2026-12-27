@@ -1080,6 +1080,13 @@ describe('StackRenderer', () => {
     await new Promise((r) => setTimeout(r, 30))
     root.flush()
 
+    // Step 2 (ORCH_FINALIZE) depends on the newly repaired DOC-7741, so continuing opens
+    // WYSIWYS confirmation showing the resolved document number before dispatching!
+    expect(container.textContent).toContain('DOC-7741')
+    clickButton(container, 'Create and Finalize')
+    await new Promise((r) => setTimeout(r, 30))
+    root.flush()
+
     // Never resent ORCH_CREATE_LINE; proceeded straight to ORCH_FINALIZE with repaired ID!
     expect(calls.map((c) => c.orchestration)).toEqual(['ORCH_CREATE_LINE', 'ORCH_FINALIZE'])
     expect(JSON.stringify(calls[1]?.payload)).toContain('DOC-7741')

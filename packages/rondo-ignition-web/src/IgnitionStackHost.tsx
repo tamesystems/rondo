@@ -328,6 +328,7 @@ interface HostConnections {
   lastSyncedPropUserKey: string | undefined
   lastSyncedPropRolesKey: string | undefined
   lastAppliedHostRolesKey: string | undefined
+  lastAppliedHostUserKey: string | undefined
   lastSyncedPropOpCtxKey: string | undefined
   reauthOverrideActive: boolean
   trust: GatewayTrustState
@@ -357,6 +358,7 @@ function createInitialHostConnections(tagBridge: PerspectiveTagBridge): HostConn
     lastSyncedPropUserKey: undefined,
     lastSyncedPropRolesKey: undefined,
     lastAppliedHostRolesKey: undefined,
+    lastAppliedHostUserKey: undefined,
     lastSyncedPropOpCtxKey: undefined,
     reauthOverrideActive: false,
     trust: {
@@ -600,6 +602,14 @@ function effectiveHostRoles(
   propRoles: readonly string[] | undefined,
 ): readonly string[] | undefined {
   const nextKey = propRolesFingerprint(propRoles)
+  if (propRoles !== undefined && propRoles.length === 0) {
+    // An explicitly empty roles array always expresses zero roles, even under reauth override.
+    if (nextKey !== conn.lastSyncedPropRolesKey) {
+      conn.reauthOverrideActive = false
+    }
+    conn.lastSyncedPropRolesKey = nextKey
+    return propRoles
+  }
   if (conn.reauthOverrideActive) {
     if (nextKey === conn.lastSyncedPropRolesKey) {
       // Preserve server-confirmed reauth roles until Perspective supplies an updated roles prop.
@@ -615,9 +625,8 @@ function propUserFingerprint(user: EnterpriseUser | undefined): string | undefin
   if (user === undefined) {
     return undefined
   }
-  return [user.userId, user.environment ?? '', user.role ?? '', (user.roles ?? []).join(',')].join(
-    '\0',
-  )
+  const rolesKey = user.roles !== undefined ? user.roles.join(',') : '__unset__'
+  return [user.userId, user.environment ?? '', user.role ?? '', rolesKey].join('\0')
 }
 
 function syncHostUserIfChanged(conn: HostConnections, nextUser: EnterpriseUser | undefined): void {
@@ -841,6 +850,8 @@ function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: 
       reauth.busy = false
       conn.reauthOverrideActive = true
       conn.lastAppliedHostRolesKey = '__unset__'
+      conn.lastAppliedHostUserKey =
+        conn.e1 !== undefined ? propUserFingerprint(conn.e1.user) : undefined
       conn.fencedE1 = undefined
       if (conn.e1 !== undefined) {
         conn.fencedE1 = wrapIgnitionFencedEnterpriseOne(
@@ -976,9 +987,11 @@ function ensureIgnitionHostController(
 ): void {
   const effectiveRoles = effectiveHostRoles(conn, props.roles)
   const effectiveRolesKey = propRolesFingerprint(effectiveRoles)
+  const currentUserKey = propUserFingerprint(e1.user)
   const opCtxKey = propOperatingContextFingerprint(props.operatingContext)
   if (conn.hostController === undefined) {
     conn.lastAppliedHostRolesKey = effectiveRolesKey
+    conn.lastAppliedHostUserKey = currentUserKey
     conn.lastSyncedPropOpCtxKey = opCtxKey
     conn.hostController = createStackHostController({
       mode: props.mode === 'catalog' ? 'catalog' : 'baked',
@@ -987,8 +1000,12 @@ function ensureIgnitionHostController(
       verifyOptions,
       operatingContext: props.operatingContext,
     })
-  } else if (effectiveRolesKey !== conn.lastAppliedHostRolesKey) {
+  } else if (
+    effectiveRolesKey !== conn.lastAppliedHostRolesKey ||
+    currentUserKey !== conn.lastAppliedHostUserKey
+  ) {
     conn.lastAppliedHostRolesKey = effectiveRolesKey
+    conn.lastAppliedHostUserKey = currentUserKey
     conn.lastSyncedPropOpCtxKey = opCtxKey
     conn.hostController.completeReauth(
       wrapEffectiveHostEnterpriseOne(e1, effectiveRoles),
