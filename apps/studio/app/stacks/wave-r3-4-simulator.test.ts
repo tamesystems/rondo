@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
-import { toReadOnlyClient, type StackSpec } from '@tamesystems/rondo-stacks'
+import {
+  isReadOnlyHost,
+  StackSession,
+  toReadOnlyClient,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
+import { createMemoryStackRuntimeEnv } from '../../../../packages/rondo-stacks/src/testing.ts'
 
 import {
   defaultSimulatorConfig,
@@ -79,10 +85,35 @@ describe('Wave R3-4 AT1: the simulator answers table reads the session cannot se
     })
     expect(sent).toEqual([])
     const passthrough = wrapSimulatedEnterpriseOne(live, { ...config, userId: 'OTHER_BA' })
+    expect(isReadOnlyHost(passthrough)).toBe(true)
     expect(await toReadOnlyClient(passthrough.client).callDataService(TABLE_READ)).toEqual({
       rows: [{ id: 1 }],
     })
     expect(sent).toEqual(['/dataservice.ais'])
+
+    // Sprint 6.1 SOL-02: simulator identity override preserves ReadOnlyHost branding AND
+    // STRIPPED_SHELL_CAPS so shell actions report "Blocked (simulated)" instead of missing-JAS-host
+    const openMessageCenter = () => true
+    const liveWithShell: EnterpriseOne = { ...live, openMessageCenter }
+    const simHost = wrapSimulatedEnterpriseOne(liveWithShell, { ...config, userId: 'OTHER_BA' })
+    expect(isReadOnlyHost(simHost)).toBe(true)
+    expect(simHost.openMessageCenter).toBeUndefined()
+    const previewEnv = createMemoryStackRuntimeEnv('https://ais.local/jderest', {
+      effectMode: 'preview',
+    })
+    const shellSpec: StackSpec = {
+      version: 1,
+      meta: { id: 'sim-shell-cap-test', title: 'Sim Shell Cap Test' },
+      initialCard: 'main',
+      initialState: {},
+      orchestrations: {},
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const simSession = new StackSession(() => {}, previewEnv)
+    simSession.sync(shellSpec, simHost)
+    await simSession.runActions([{ type: 'openMessageCenter' }])
+    expect(simSession.snapshot.notice?.guidance).toMatch(/blocked \(simulated\)/i)
+    simSession.dispose()
   })
 })
 

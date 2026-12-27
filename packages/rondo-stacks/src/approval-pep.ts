@@ -460,17 +460,16 @@ export function entitlementDeniedReasonForContext(
   },
   user?: { readonly userId: string; readonly environment?: string | undefined },
 ): string | undefined {
-  if (required === undefined || required.length === 0) {
-    return undefined
-  }
   const snapshot = context.entitlementSnapshot
   if (snapshot !== undefined) {
     const expectedIdentityKey =
       user !== undefined
         ? `${user.userId.trim().toLowerCase()}|${(user.environment ?? '').trim().toLowerCase()}`
         : ''
-    const expectedEpoch = context.scopeEpoch ?? snapshot.epoch
-    if (!isEntitlementSnapshotCurrent(snapshot, expectedEpoch, expectedIdentityKey)) {
+    if (
+      context.scopeEpoch === undefined ||
+      !isEntitlementSnapshotCurrent(snapshot, context.scopeEpoch, expectedIdentityKey)
+    ) {
       return 'Your operator entitlement snapshot is stale for the current session identity or epoch; refresh your session before submitting updates.'
     }
     return entitlementDeniedReasonForSpec(required, snapshot.entitlements)

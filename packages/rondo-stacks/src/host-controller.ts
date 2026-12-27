@@ -2,7 +2,11 @@ import { createFSM } from 'xstate/fsm'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
-import { createEntitlementSnapshot, type EntitlementSnapshot } from './approval-pep.ts'
+import {
+  createEntitlementSnapshot,
+  entitlementDeniedReasonForContext,
+  type EntitlementSnapshot,
+} from './approval-pep.ts'
 
 import {
   loadJdeStackCatalog,
@@ -207,14 +211,51 @@ function sameAuthorizedBranches(
   )
 }
 
+function sameEntitlementSnapshot(
+  a: EntitlementSnapshot | undefined,
+  b: EntitlementSnapshot | undefined,
+): boolean {
+  if (a === undefined && b === undefined) {
+    return true
+  }
+  if (a === undefined || b === undefined) {
+    return false
+  }
+  return (
+    a.epoch === b.epoch &&
+    a.identityKey === b.identityKey &&
+    sameStringList(a.entitlements, b.entitlements)
+  )
+}
+
 /** Structural equality comparison for two `HostOperatingContext` snapshots. */
 export function sameOperatingContext(a: HostOperatingContext, b: HostOperatingContext): boolean {
   return (
     (a.branchPlant?.trim() || undefined) === (b.branchPlant?.trim() || undefined) &&
     a.employeeId === b.employeeId &&
     a.workCenter === b.workCenter &&
+    a.scopeEpoch === b.scopeEpoch &&
     sameStringList(a.entitlements, b.entitlements) &&
+    sameEntitlementSnapshot(a.entitlementSnapshot, b.entitlementSnapshot) &&
     sameAuthorizedBranches(a.authorizedBranches, b.authorizedBranches)
+  )
+}
+
+function isHostStateEntitled(
+  requiredEntitlements: readonly string[] | undefined,
+  state: HostControllerState,
+): boolean {
+  return (
+    entitlementDeniedReasonForContext(
+      requiredEntitlements,
+      {
+        ...state.operatingContext,
+        ...(state.entitlementSnapshot !== undefined
+          ? { entitlementSnapshot: state.entitlementSnapshot, scopeEpoch: state.scopeEpoch }
+          : {}),
+      },
+      state.e1.user,
+    ) === undefined
   )
 }
 
@@ -327,7 +368,7 @@ async function runHostOpenStack(
     if (state.disposed || epoch !== state.requestEpoch) {
       return undefined
     }
-    if (!isStackEntitled(spec.meta.requiredEntitlements, state.operatingContext)) {
+    if (!isHostStateEntitled(spec.meta.requiredEntitlements, state)) {
       state.error = `Access denied for "${spec.meta.title}": requires workflow entitlement (${spec.meta.requiredEntitlements?.join(', ') ?? ''}).`
       state.activeSpec = undefined
       transitionHost(state, { type: 'FAIL' })
@@ -349,6 +390,43 @@ async function runHostOpenStack(
   }
 }
 
+function applyReauthOperatingContext(
+  state: HostControllerState,
+  nextId: string,
+  identityChanged: boolean,
+  nextOperatingContext: HostOperatingContext | undefined,
+): void {
+  if (nextOperatingContext !== undefined) {
+    const entitlementsChanged = !sameStringList(
+      nextOperatingContext.entitlements,
+      state.operatingContext.entitlements,
+    )
+    const nextEpoch =
+      identityChanged || entitlementsChanged ? state.scopeEpoch + 1 : state.scopeEpoch
+    if (entitlementsChanged && !identityChanged) {
+      state.scopeEpoch = nextEpoch
+    }
+    state.operatingContext = nextOperatingContext
+    state.entitlementSnapshot =
+      nextOperatingContext.entitlements !== undefined
+        ? createEntitlementSnapshot({
+            epoch: nextEpoch,
+            identityKey: nextId,
+            entitlements: nextOperatingContext.entitlements,
+          })
+        : undefined
+    return
+  }
+  if (identityChanged) {
+    // GC-10.3: atomically clear prior operator's entitlements on identity change; preserve host branch allowlist.
+    state.operatingContext = {
+      ...state.operatingContext,
+      entitlements: undefined,
+    }
+    state.entitlementSnapshot = undefined
+  }
+}
+
 function applyCompleteReauth(
   state: HostControllerState,
   mode: 'baked' | 'catalog',
@@ -361,24 +439,7 @@ function applyCompleteReauth(
   if (nextEnterpriseOne !== undefined) {
     state.e1 = nextEnterpriseOne
   }
-  if (nextOperatingContext !== undefined) {
-    state.operatingContext = nextOperatingContext
-    state.entitlementSnapshot =
-      nextOperatingContext.entitlements !== undefined
-        ? createEntitlementSnapshot({
-            epoch: identityChanged ? state.scopeEpoch + 1 : state.scopeEpoch,
-            identityKey: nextId,
-            entitlements: nextOperatingContext.entitlements,
-          })
-        : undefined
-  } else if (identityChanged) {
-    // GC-10.3: atomically clear prior operator's entitlements on identity change; preserve host branch allowlist.
-    state.operatingContext = {
-      ...state.operatingContext,
-      entitlements: undefined,
-    }
-    state.entitlementSnapshot = undefined
-  }
+  applyReauthOperatingContext(state, nextId, identityChanged, nextOperatingContext)
   state.reauthMessage = undefined
   state.error = undefined
   if (identityChanged) {
@@ -482,7 +543,7 @@ export function createStackHostController(
   }
 
   if (options.mode === 'baked' && state.activeSpec !== undefined) {
-    if (!isStackEntitled(state.activeSpec.meta.requiredEntitlements, state.operatingContext)) {
+    if (!isHostStateEntitled(state.activeSpec.meta.requiredEntitlements, state)) {
       state.error = `Access denied for "${state.activeSpec.meta.title}": requires workflow entitlement (${state.activeSpec.meta.requiredEntitlements?.join(', ') ?? ''}).`
       state.activeSpec = undefined
       transitionHost(state, { type: 'FAIL' })
@@ -556,10 +617,14 @@ export function createStackHostController(
     },
 
     setOperatingContext(next: HostOperatingContext): void {
-      const changed =
+      const branchChanged =
         (next.branchPlant ?? '').trim() !== (state.operatingContext.branchPlant ?? '').trim()
+      const entitlementsChanged = !sameStringList(
+        next.entitlements,
+        state.operatingContext.entitlements,
+      )
       state.operatingContext = next
-      if (changed) {
+      if (branchChanged || entitlementsChanged) {
         state.scopeEpoch += 1
       }
       state.entitlementSnapshot =

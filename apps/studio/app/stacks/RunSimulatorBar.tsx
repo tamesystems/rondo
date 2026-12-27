@@ -289,25 +289,13 @@ export function wrapSimulatedEnterpriseOne(
   const hasSimCafeOne = Object.keys(simCafeOne).length > 0
   const hasIdentityOverride = hasSimulatorIdentityOverride(sim, base)
   const bindingLabels = new Map(Object.values(bindings ?? {}).map((b) => [b.name, b.label]))
-  // When overriding user/environment/roles against a live host, strip all shell/write capabilities
-  // via the OCap ReadOnlyHost membrane and wrap the membrane's read-only client directly.
-  const baseHost: EnterpriseOne = hasIdentityOverride
-    ? createReadOnlyHostMembrane(base, {
-        reason:
-          'Simulator identity/role overrides run in RehearsalRealm and cannot dispatch live writes.',
-      }).enterpriseOne
-    : base
-  const host = simulationHost(baseHost.client, sim.network)
-  return {
-    ...baseHost,
-    user,
-    ...(hasSimCafeOne
-      ? {
-          readCafeOneInterconnect: (keyOrId: string, byDesc?: boolean) =>
-            simCafeOne[keyOrId.trim()] ?? base.readCafeOneInterconnect?.(keyOrId, byDesc),
-        }
-      : {}),
-    client: wrapOrchestrationClient(host, async (call, next) => {
+  const readCafeOneOverride = hasSimCafeOne
+    ? (keyOrId: string, byDesc?: boolean) =>
+        simCafeOne[keyOrId.trim()] ?? base.readCafeOneInterconnect?.(keyOrId, byDesc)
+    : undefined
+  const wrapClient = (sourceClient: EnterpriseOne['client']): EnterpriseOne['client'] => {
+    const host = simulationHost(sourceClient, sim.network)
+    return wrapOrchestrationClient(host, async (call, next) => {
       const started = Date.now()
       const mode = resolveSimulatedMode(call, mutationNames)
       const label =
@@ -366,7 +354,25 @@ export function wrapSimulatedEnterpriseOne(
         })
         throw caught
       }
-    }),
+    })
+  }
+  if (hasIdentityOverride) {
+    // Strip all shell/write capabilities via the OCap ReadOnlyHost membrane and layer the
+    // simulator fault/trace wrapper strictly over the membrane's read-only client so ReadOnlyHost
+    // branding and stripped shell capability metadata are preserved without double-wrapping.
+    return createReadOnlyHostMembrane(base, {
+      reason:
+        'Simulator identity/role overrides run in RehearsalRealm and cannot dispatch live writes.',
+      user,
+      readCafeOneInterconnect: readCafeOneOverride,
+      wrapReadOnlyClient: wrapClient,
+    }).enterpriseOne
+  }
+  return {
+    ...base,
+    user,
+    ...(readCafeOneOverride !== undefined ? { readCafeOneInterconnect: readCafeOneOverride } : {}),
+    client: wrapClient(base.client),
   }
 }
 

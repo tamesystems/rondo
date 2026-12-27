@@ -220,6 +220,12 @@ export interface ReadOnlyHostMembraneOptions {
   readonly reason?: string | undefined
   readonly allowedReadOrchestrations?: ReadonlySet<string> | undefined
   readonly blockedBehavior?: 'throw' | 'simulated-error' | undefined
+  readonly user?: EnterpriseOne['user'] | undefined
+  readonly readCafeOneInterconnect?: EnterpriseOne['readCafeOneInterconnect'] | undefined
+  /** Optional read-only interceptor layered strictly around the membrane's read-only client (never sees the raw base client). */
+  readonly wrapReadOnlyClient?:
+    | ((readOnlyClient: OrchestrationClient) => OrchestrationClient)
+    | undefined
 }
 
 function simulatedPreviewBlockedReply(target: string): Record<string, unknown> {
@@ -322,11 +328,16 @@ export function createReadOnlyHostMembrane(
     })
   }
   const readOnlyClient = buildReadOnlyClientMembrane(enterpriseOne.client, options, blocked)
-  const readCafeOne = enterpriseOne.readCafeOneInterconnect?.bind(enterpriseOne)
+  const effectiveClient =
+    options.wrapReadOnlyClient !== undefined
+      ? options.wrapReadOnlyClient(readOnlyClient)
+      : readOnlyClient
+  const readCafeOne =
+    options.readCafeOneInterconnect ?? enterpriseOne.readCafeOneInterconnect?.bind(enterpriseOne)
   const subscribeCafeOne = enterpriseOne.subscribeCafeOneInterconnect?.bind(enterpriseOne)
   const wrapped: EnterpriseOne = Object.freeze({
-    user: Object.freeze({ ...enterpriseOne.user }),
-    client: readOnlyClient,
+    user: Object.freeze({ ...(options.user ?? enterpriseOne.user) }),
+    client: effectiveClient,
     ...(enterpriseOne.targetIdentity !== undefined
       ? { targetIdentity: enterpriseOne.targetIdentity }
       : {}),
@@ -351,6 +362,7 @@ export function createReadOnlyHostMembrane(
   }) as unknown as ReadOnlyHost
   READ_ONLY_HOST_REGISTRY.add(wrapped)
   READ_ONLY_HOST_REGISTRY.add(readOnlyClient)
+  READ_ONLY_HOST_REGISTRY.add(effectiveClient)
   READ_ONLY_HOST_REGISTRY.add(membrane)
   STRIPPED_SHELL_CAPS.set(wrapped, collectStrippedShellCaps(enterpriseOne))
   return membrane

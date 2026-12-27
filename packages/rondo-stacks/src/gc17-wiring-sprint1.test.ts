@@ -28,6 +28,7 @@ import {
   consumeApprovalGrant,
   createEntitlementSnapshot,
   createReadOnlyHostMembrane,
+  createStackHostController,
   createStackMutationJournalStore,
   effectScopeKey,
   enforceEffectRealmHost,
@@ -46,6 +47,7 @@ import {
   type StackSpec,
 } from './core.ts'
 import { compileFormServiceWriteIntent } from './durable-write-capability.ts'
+import { sameOperatingContext } from './host-controller.ts'
 import { resolveBindingCommitmentPayload } from './invoke-binding.ts'
 import { tagWriteScopeKey } from './mutation-checkpoint-journal.ts'
 import { transactionStepScopeKey } from './mutation-journal.ts'
@@ -1055,30 +1057,109 @@ describe('Wiring Sprint 1 + 1.5 + 2: real production entrypoint verification', (
         requiredEntitlements: ['PO_APPROVAL'],
       },
     }
-    // 1. Stale EntitlementSnapshot minted for OP_A / epoch 1 passed into OP_B session MUST fail closed
-    const staleSnapshot = createEntitlementSnapshot({
+    // 1. Stale EntitlementSnapshot: prove BOTH identity-only staleness, epoch-only staleness,
+    // missing scopeEpoch fail-closed, AND stale-snapshot rejection even without requiredEntitlements
+    const staleIdentitySnapshot = createEntitlementSnapshot({
       epoch: 1,
       identityKey: 'op_a|jdv920',
       entitlements: ['PO_APPROVAL'],
       now: 1000,
     })
+    const staleEpochOnlySnapshot = createEntitlementSnapshot({
+      epoch: 1,
+      identityKey: 'op_b|jdv920',
+      entitlements: ['PO_APPROVAL'],
+      now: 1000,
+    })
     const session = new StackSession(() => {}, env)
     session.sync(entitledSpec, e1OpB, undefined, ['DIR_APPROVER'])
+    // 1a. Missing scopeEpoch fails closed (no tautological fallback)
     session.setOperatingContext({
       entitlements: ['PO_APPROVAL'],
-      entitlementSnapshot: staleSnapshot,
+      entitlementSnapshot: staleEpochOnlySnapshot,
+    })
+    expect(session.snapshot.entitlementDenied).toContain('stale')
+    // 1b. Same identity, mismatched epoch fails closed and blocks confirmed mutation execution
+    session.setOperatingContext({
+      entitlements: ['PO_APPROVAL'],
+      entitlementSnapshot: staleEpochOnlySnapshot,
       scopeEpoch: 2,
     })
     expect(session.snapshot.entitlementDenied).toContain('stale')
-    await session.runActions([
+    const suspended = await session.runActions([
       {
         type: 'callOrchestration',
         binding: 'approvePo',
         inputs: { orderNumber: '45001', amount: 500 },
       },
     ])
+    expect(suspended).toBe('suspended')
+    session.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => {
+      expect(session.snapshot.notice?.guidance).toContain('stale')
+    })
+    // Also verify a non-confirming mutation halts directly with 'halted'
+    const directSpec: StackSpec = {
+      ...entitledSpec,
+      meta: { id: 'entitlement-direct-halt', title: 'Entitlement Direct Halt' },
+      orchestrations: {
+        ...entitledSpec.orchestrations,
+        approvePo: { ...entitledSpec.orchestrations.approvePo!, confirmMessage: undefined },
+      },
+    }
+    const directSession = new StackSession(() => {}, env)
+    directSession.sync(directSpec, e1OpB, undefined, ['DIR_APPROVER'])
+    directSession.setOperatingContext({
+      entitlements: ['PO_APPROVAL'],
+      entitlementSnapshot: staleEpochOnlySnapshot,
+      scopeEpoch: 2,
+    })
+    // Stale snapshot is rejected even when requiredEntitlements is omitted on directSpec
+    expect(directSession.snapshot.entitlementDenied).toContain('stale')
+    const haltedEpoch = await directSession.runActions([
+      {
+        type: 'callOrchestration',
+        binding: 'approvePo',
+        inputs: { orderNumber: '45001', amount: 500 },
+      },
+    ])
+    expect(haltedEpoch).toBe('halted')
+    // 1c. Identity mismatch fails closed and sameOperatingContext detects snapshot/epoch updates
+    expect(
+      sameOperatingContext(
+        {
+          entitlements: ['PO_APPROVAL'],
+          entitlementSnapshot: staleEpochOnlySnapshot,
+          scopeEpoch: 1,
+        },
+        {
+          entitlements: ['PO_APPROVAL'],
+          entitlementSnapshot: staleEpochOnlySnapshot,
+          scopeEpoch: 2,
+        },
+      ),
+    ).toBe(false)
+    session.setOperatingContext({
+      entitlements: ['PO_APPROVAL'],
+      entitlementSnapshot: staleIdentitySnapshot,
+      scopeEpoch: 1,
+    })
+    expect(session.snapshot.entitlementDenied).toContain('stale')
     expect(invoke).not.toHaveBeenCalled()
     expect(await createStackMutationJournalStore(env).list('v2|')).toHaveLength(0)
+
+    // 1d. HostController bumps scopeEpoch on entitlement-only changes (same identity/branch)
+    const ctrl = createStackHostController({
+      mode: 'catalog',
+      enterpriseOne: e1OpB,
+      operatingContext: { branchPlant: '00030', entitlements: ['PO_APPROVAL'] },
+    })
+    const epochBefore = ctrl.getSnapshot().scopeEpoch
+    ctrl.setOperatingContext({ branchPlant: '00030', entitlements: ['RECEIVING'] })
+    const snapAfter = ctrl.getSnapshot()
+    expect(snapAfter.scopeEpoch).toBe(epochBefore + 1)
+    expect(snapAfter.entitlementSnapshot?.epoch).toBe(epochBefore + 1)
+    expect(snapAfter.operatingContext.scopeEpoch).toBe(epochBefore + 1)
 
     // 2. Bulk per-row PEP: operator holds MGR_APPROVER (passes pre-gate), row 1 succeeds, row 2 self-approval blocked pre-claim
     const bulkSpec: StackSpec = {
