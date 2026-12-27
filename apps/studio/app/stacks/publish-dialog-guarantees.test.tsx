@@ -234,6 +234,12 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
 
   it('Quick Publish requires signing for production and sends the operator release version', async () => {
     const backend = createBackend()
+    const keys = generateEd25519SigningKeyPair()
+    const trustManifest = {
+      version: 1 as const,
+      publicKeys: { 'quick-key': keys.publicKeyHex },
+      allowedEnvironments: ['JPD920'],
+    }
     const e1: EnterpriseOne = {
       user: { userId: 'CNC_ADMIN', environment: 'JPD920' },
       client: backend.client,
@@ -241,7 +247,14 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
     const container = document.createElement('div')
     document.body.appendChild(container)
     const root = createRoot(container)
-    root.render(<PublishPlayerModal spec={SPEC} enterpriseOne={e1} onClose={() => undefined} />)
+    root.render(
+      <PublishPlayerModal
+        spec={SPEC}
+        enterpriseOne={e1}
+        trustManifest={trustManifest}
+        onClose={() => undefined}
+      />,
+    )
     root.flush()
     await settle()
     root.flush()
@@ -266,7 +279,6 @@ describe('Studio publish dialog guarantees (R9-B)', () => {
 
     setInput(container, '#publish-version', '2.3.0')
     setInput(container, '#publish-signing-key-id', 'quick-key')
-    const keys = generateEd25519SigningKeyPair()
     setInput(container, '#publish-signing-private-key', keys.privateKeyHex)
     root.flush()
 

@@ -13,7 +13,7 @@ import {
 
 import type { AisTokenSession } from './ais-auth.ts'
 import { isExpiredBody, readBinaryBody, reportExpiry } from './ais-json-transport.ts'
-import { createDispatchDeadline } from './client-middleware.ts'
+import { attachRootOrchestrationClient, createDispatchDeadline } from './client-middleware.ts'
 import {
   CAPABILITIES_SERVICE,
   DISCOVER_SERVICE,
@@ -672,5 +672,5 @@ export function observeEnterpriseOneExpiry(
         }
       : {}),
   }
-  return { ...enterpriseOne, client }
+  return { ...enterpriseOne, client: attachRootOrchestrationClient(client, inner) }
 }

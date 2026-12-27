@@ -674,7 +674,14 @@ async function dispatchSingleForEachUnit(options: {
   let effectResult: RunChildEffectResult<unknown, InvokeBindingReplied<'mutation' | 'query'>>
   try {
     if (binding.mode === 'mutation') {
-      const crossBlocking = await findBlockingScopeClaimAsync(store, runScope, scopeKey)
+      const destFilter =
+        run.executionEnvelope !== undefined
+          ? {
+              environment: run.executionEnvelope.environment,
+              targetIdentity: run.executionEnvelope.targetIdentity,
+            }
+          : undefined
+      const crossBlocking = await findBlockingScopeClaimAsync(store, runScope, scopeKey, destFilter)
       if (crossBlocking !== undefined) {
         releaseAdmission()
         return haltSubUnitRun({
@@ -869,7 +876,14 @@ async function dispatchPhysicalPrintEffect(options: {
     }
   }
   try {
-    const crossBlocking = await findBlockingScopeClaimAsync(store, runScope, scopeKey)
+    const destFilter =
+      run.executionEnvelope !== undefined
+        ? {
+            environment: run.executionEnvelope.environment,
+            targetIdentity: run.executionEnvelope.targetIdentity,
+          }
+        : undefined
+    const crossBlocking = await findBlockingScopeClaimAsync(store, runScope, scopeKey, destFilter)
     if (crossBlocking !== undefined) {
       releaseAdmission()
       const msg = `Another tab or earlier action has an unresolved ${crossBlocking.status} claim ("${crossBlocking.scopeKey}") in this Stack. Refresh and reconcile before continuing.`

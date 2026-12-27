@@ -6,6 +6,7 @@ import {
 } from '@tamesystems/rondo-host'
 import {
   deriveEd25519PublicKeyHex,
+  isNonProductionJdeEnvironment,
   resolveHostTrustPolicy,
   type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks'
@@ -114,28 +115,32 @@ function resolveActiveDialogPublicKey(options?: {
 }
 
 /**
- * Collects all Ed25519 public keys trusted by Studio for verifying live PD revisions during
- * second-publish review and rollback: boot-pinned `trust-manifest.js`, saved Studio public key,
- * and the public key derived from the dialog's active signing key.
+ * Collects Ed25519 public keys trusted by Studio. Boot-pinned `trust-manifest.js` entries ALWAYS
+ * take precedence and can never be overwritten by `localStorage` or dialog keys. Dialog-derived
+ * keys are only included when explicitly opted in (`allowSelfDerivedPin: true`, non-prod only).
  */
 export function resolveStudioPinnedPublicKeys(options?: {
   readonly signingKeyId?: string | undefined
   readonly signingPrivateKeyHex?: string | undefined
   readonly generatedPublicKeyHex?: string | undefined
+  readonly allowSelfDerivedPin?: boolean | undefined
 }): Readonly<Record<string, string>> | undefined {
   const keys: Record<string, string> = {}
-  const manifest = readStackTrustManifestGlobal()
-  if (manifest.status === 'ok') {
-    Object.assign(keys, manifest.manifest.publicKeys)
-  }
   const stored = loadSigningPublicKey()
   if (stored !== undefined) {
     keys[stored.keyId] = stored.publicKeyHex
   }
-  const activeKeyId = options?.signingKeyId?.trim() ?? ''
-  const activePub = activeKeyId !== '' ? resolveActiveDialogPublicKey(options) : undefined
-  if (activePub !== undefined) {
-    keys[activeKeyId] = activePub
+  if (options?.allowSelfDerivedPin === true) {
+    const activeKeyId = options.signingKeyId?.trim() ?? ''
+    const activePub = activeKeyId !== '' ? resolveActiveDialogPublicKey(options) : undefined
+    if (activePub !== undefined) {
+      keys[activeKeyId] = activePub
+    }
+  }
+  const manifest = readStackTrustManifestGlobal()
+  if (manifest.status === 'ok') {
+    // Boot-pinned trust manifest always wins over localStorage or dialog keys.
+    Object.assign(keys, manifest.manifest.publicKeys)
   }
   return Object.keys(keys).length > 0 ? keys : undefined
 }
@@ -146,10 +151,70 @@ export function readBootTrustManifest(): StackTrustManifest | undefined {
   return manifest.status === 'ok' ? manifest.manifest : undefined
 }
 
+export type StudioTrustPolicyResult =
+  | { readonly ok: true; readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined }
+  | { readonly ok: false; readonly error: string }
+
 /**
- * Resolves full `VerifyStackEnvelopeOptions` for Studio publish and rollback paths, always
- * preserving boot-pinned `trust-manifest.js` key lifecycle metadata (`keyStates`, `revokedKeyIds`,
- * `keyNotAfter`, `allowedEnvironments`) whenever a boot or explicit trust manifest is present.
+ * Resolves full `VerifyStackEnvelopeOptions` for Studio review, publish, and rollback paths:
+ * - Preserves full boot/explicit trust manifest lifecycle metadata (`keyStates`, `revokedKeyIds`,
+ *   `keyNotAfter`, `allowedEnvironments`).
+ * - Fails closed when the boot-pinned `trust-manifest.js` is malformed (never treats invalid as absent).
+ * - Never self-derives a production trust pin from the entered `signingPrivateKeyHex`.
+ */
+export function resolveStudioTrustPolicy(
+  environment: string,
+  options?: {
+    readonly trustManifest?: StackTrustManifest | undefined
+    readonly signingKeyId?: string | undefined
+    readonly signingPrivateKeyHex?: string | undefined
+    readonly generatedPublicKeyHex?: string | undefined
+    readonly allowSelfDerivedPin?: boolean | undefined
+  },
+): StudioTrustPolicyResult {
+  if (options?.trustManifest !== undefined) {
+    return { ok: true, verifyOptions: trustManifestToVerifyOptions(options.trustManifest) }
+  }
+  const boot = readStackTrustManifestGlobal()
+  if (boot.status === 'invalid') {
+    return {
+      ok: false,
+      error: `Boot-pinned trust manifest is invalid: ${boot.error}`,
+    }
+  }
+  if (boot.status === 'ok') {
+    return { ok: true, verifyOptions: trustManifestToVerifyOptions(boot.manifest) }
+  }
+  const nonProd = isNonProductionJdeEnvironment(environment)
+  if (!nonProd) {
+    // Production without a boot/explicit trust manifest: only allow pre-saved public keys,
+    // never self-derive a trust pin from the submitted private key.
+    const stored = loadSigningPublicKey()
+    return stored !== undefined
+      ? {
+          ok: true,
+          verifyOptions: resolveHostTrustPolicy(environment, {
+            publicKeys: { [stored.keyId]: stored.publicKeyHex },
+          }),
+        }
+      : { ok: true, verifyOptions: undefined }
+  }
+  const pinnedKeys = resolveStudioPinnedPublicKeys({
+    ...options,
+    allowSelfDerivedPin: options?.allowSelfDerivedPin ?? true,
+  })
+  return {
+    ok: true,
+    verifyOptions:
+      pinnedKeys !== undefined
+        ? resolveHostTrustPolicy(environment, { publicKeys: pinnedKeys })
+        : undefined,
+  }
+}
+
+/**
+ * Resolves full `VerifyStackEnvelopeOptions` for Studio publish and rollback paths, throwing
+ * fail-closed if the boot-pinned `trust-manifest.js` is malformed.
  */
 export function resolveStudioTrustVerifyOptions(
   environment: string,
@@ -160,12 +225,9 @@ export function resolveStudioTrustVerifyOptions(
     readonly generatedPublicKeyHex?: string | undefined
   },
 ): VerifyStackEnvelopeOptions | undefined {
-  const manifest = options?.trustManifest ?? readBootTrustManifest()
-  if (manifest !== undefined) {
-    return trustManifestToVerifyOptions(manifest)
+  const resolved = resolveStudioTrustPolicy(environment, options)
+  if (!resolved.ok) {
+    throw new Error(`${resolved.error} Nothing was sent to JD Edwards.`)
   }
-  const pinnedKeys = resolveStudioPinnedPublicKeys(options)
-  return pinnedKeys !== undefined
-    ? resolveHostTrustPolicy(environment, { publicKeys: pinnedKeys })
-    : undefined
+  return resolved.verifyOptions
 }

@@ -950,6 +950,48 @@ function assertEditableOrchestrationPatches(
 }
 
 /**
+ * Returns true only when `toolsVersion` is a concrete numeric JD Edwards Tools Release version
+ * (e.g. `9.2.6.0`, `9.2.8.2`), rejecting `undefined`, blank strings, and `'unknown'`.
+ */
+export function isVerifiedToolsVersion(toolsVersion: string | undefined): boolean {
+  if (toolsVersion === undefined) {
+    return false
+  }
+  const clean = toolsVersion.trim()
+  if (clean === '' || clean.toLowerCase() === 'unknown') {
+    return false
+  }
+  return /^\d+\.\d+/.test(clean)
+}
+
+/** Validates live Tools Release verification and patch evidence before saving a new UDO. */
+export function validateNewServiceSaveToolsEvidence(
+  mode: string,
+  doc: WorkbenchDoc,
+): { readonly headline: string; readonly detail: string } | undefined {
+  if (
+    mode === 'live' &&
+    doc.family === 'orchestration' &&
+    !isVerifiedToolsVersion(doc.toolsVersion)
+  ) {
+    return {
+      headline: 'Cannot save orchestration until Studio Tools Release version is verified',
+      detail:
+        'Connect to JD Edwards and verify the live Tools Release version before saving a new orchestration.',
+    }
+  }
+  try {
+    assertEditableDocPatches(doc)
+    return undefined
+  } catch (err: unknown) {
+    return {
+      headline: 'Draft edits require verified Tools evidence before save',
+      detail: err instanceof Error ? err.message : String(err),
+    }
+  }
+}
+
+/**
  * Revalidates EVERY active patch on a `WorkbenchDoc` against its current `toolsVersion` wire
  * evidence (P2 #2: closes the async `versionInfo` arrival & restored-draft save window).
  */

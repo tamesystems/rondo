@@ -94,7 +94,21 @@ function mountBridge(): {
   const bridge = new View({
     props: {
       mode: 'baked',
-      fetch: async () => new Response('', { status: 404 }),
+      fetch: async (input) => {
+        const url = input instanceof Request ? input.url : String(input)
+        if (url.includes('/stations/') && url.endsWith('/fence')) {
+          return new Response(
+            JSON.stringify({
+              stationKey: 'hmi-station',
+              sessionId: 'sess-1',
+              generation: 1,
+              updatedAtMs: 1,
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response('', { status: 404 })
+      },
     },
     emit: () => ({}),
     store,
@@ -166,8 +180,10 @@ describe('R9-C Perspective client ComponentStoreDelegate tag write results', () 
     const mounted = mountBridge()
     try {
       const pending = mounted.bridge.writeTag('completeAck', true)
+      await vi.waitFor(() => expect(mounted.sent.length).toBeGreaterThan(0))
       const requestId = requestIdOf(mounted.sent)
       expect(mounted.sent[0]?.eventObject['tagKey']).toBe('completeAck')
+      expect(mounted.sent[0]?.eventObject['stationFenceGeneration']).toBe(1)
       mounted.delegate.handleEvent('onTagWriteResult', {
         requestId,
         tagKey: 'completeAck',
@@ -183,6 +199,7 @@ describe('R9-C Perspective client ComponentStoreDelegate tag write results', () 
     const mounted = mountBridge()
     try {
       const pending = mounted.bridge.writeTag('completeAck', true)
+      await vi.waitFor(() => expect(mounted.sent.length).toBeGreaterThan(0))
       const requestId = requestIdOf(mounted.sent)
       mounted.delegate.handleEvent('onTagWriteRejected', {
         requestId,
@@ -204,6 +221,7 @@ describe('R9-C Perspective client ComponentStoreDelegate tag write results', () 
     vi.useFakeTimers()
     try {
       const pending = mounted.bridge.writeTag('completeAck', true)
+      await vi.advanceTimersByTimeAsync(0)
       requestIdOf(mounted.sent)
       let settled: TagWriteResult | undefined
       void pending.then((result) => {

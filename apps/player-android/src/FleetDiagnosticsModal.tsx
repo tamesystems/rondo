@@ -37,6 +37,14 @@ export interface DeviceDiagnosticsSnapshot {
   readonly fleetHealth: FleetHealthSummary
 }
 
+const ROOT_ORCHESTRATION_CLIENT_SYMBOL = Symbol.for('rondo.rootOrchestrationClient')
+
+function rootClientOf(client: OrchestrationClient): OrchestrationClient {
+  const rec = client as unknown as Record<symbol, unknown>
+  const root = rec[ROOT_ORCHESTRATION_CLIENT_SYMBOL]
+  return typeof root === 'object' && root !== null ? (root as OrchestrationClient) : client
+}
+
 /**
  * Wraps an `EnterpriseOne` handle so every orchestration call records strictly anonymized
  * duration, outcome, and timeout telemetry (zero PII or business payload data).
@@ -76,6 +84,12 @@ export function instrumentEnterpriseOneTelemetry(
       }
     },
   }
+  Object.defineProperty(client, ROOT_ORCHESTRATION_CLIENT_SYMBOL, {
+    value: rootClientOf(inner),
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  })
   return { ...enterpriseOne, client }
 }
 

@@ -450,53 +450,67 @@ function withReceiptArg(step: Step, receiptPath: string): Step {
   return { ...step, args: [...step.args, `--receipt=${receiptPath}`] }
 }
 
-function stampOptionalIgnitionRelease(tools: Tools, version: string): void {
+function stampOptionalIgnitionRelease(tools: Tools, version: string): string | undefined {
   if (tools.env.E1_RELEASE_WITH_IGNITION !== '1') {
-    return
+    return undefined
   }
   const modl = stampIgnitionModl(tools.root, version, tools.env)
-  if (!modl.ok) {
+  if (!modl.ok || modl.outputPath === undefined) {
     throw new Error(`Ignition .modl release stamping failed: ${modl.message}`)
   }
   tools.write(`${modl.message}\n`)
+  return modl.outputPath
+}
+
+function assertBuiltVersionMatches(root: string, version: string): void {
+  const built = versionIn(
+    readFileSync(join(root, 'apps', 'studio', 'dist', 'home.html'), 'utf8'),
+    'studio',
+  )
+  if (built !== version) {
+    throw new Error(`The build came out as ${built ?? 'no version'}, not ${version}.`)
+  }
+}
+
+function resolveBuildTuple(root: string): readonly [Step, Step, Step] {
+  const [build, smoke, pack] = steps(root).build
+  if (build === undefined || smoke === undefined || pack === undefined) {
+    throw new Error('The build has no smoke or package step.')
+  }
+  return [build, smoke, pack]
 }
 
 function publish(
   tools: Tools,
   version: string,
   commit: string,
-  onBuildAndSmokePassed?: () => void,
-): string {
+  callbacks: {
+    readonly onFreshZipPrepared?: (hadPreExistingZip: boolean) => void
+    readonly onPackageSucceeded?: (zipPath: string) => void
+  } = {},
+): { readonly zip: string; readonly modlPath?: string | undefined } {
   const zip = join(tools.root, 'release', packageName(version))
-  const [build, smoke, pack] = steps(tools.root).build
-  if (build === undefined || smoke === undefined || pack === undefined) {
-    throw new Error('The build has no smoke or package step.')
-  }
+  const [build, smoke, pack] = resolveBuildTuple(tools.root)
   const receiptPath = createInvocationReceiptPath(tools.root, 'studio')
   try {
     if (!tools.run(withReceiptArg(build, receiptPath))) {
       throw new Error('The build failed.')
     }
-    const built = versionIn(
-      readFileSync(join(tools.root, 'apps', 'studio', 'dist', 'home.html'), 'utf8'),
-      'studio',
-    )
-    if (built !== version) {
-      throw new Error(`The build came out as ${built ?? 'no version'}, not ${version}.`)
-    }
+    assertBuiltVersionMatches(tools.root, version)
     if (!tools.run(withReceiptArg(smoke, receiptPath))) {
       throw new Error('The browser smoke check failed.')
     }
     unchanged(tools, commit, 'while it built')
-    onBuildAndSmokePassed?.()
+    callbacks.onFreshZipPrepared?.(existsSync(zip))
     if (!tools.run(withReceiptArg(pack, receiptPath)) || !existsSync(zip)) {
       throw new Error('The package failed.')
     }
+    callbacks.onPackageSucceeded?.(zip)
   } finally {
     rmSync(receiptPath, { force: true })
   }
-  stampOptionalIgnitionRelease(tools, version)
-  return zip
+  const modlPath = stampOptionalIgnitionRelease(tools, version)
+  return modlPath !== undefined ? { zip, modlPath } : { zip }
 }
 
 /** Removes a tag this run made, and says truthfully whether that worked. */
@@ -668,14 +682,55 @@ function saveQualifiedArtifactReceipt(
   commit: string,
   version: string,
   zip: string,
+  modlPath?: string,
 ): void {
   const path = qualifiedArtifactFilePath(root, commit)
   mkdirSync(join(root, 'release'), { recursive: true })
   writeFileSync(
     path,
-    `${JSON.stringify({ commit, version, zipName: basename(zip), zipSha256: sha256(zip) }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        commit,
+        version,
+        zipName: basename(zip),
+        zipSha256: sha256(zip),
+        ...(modlPath !== undefined && existsSync(modlPath)
+          ? { modlName: basename(modlPath), modlSha256: sha256(modlPath) }
+          : {}),
+      },
+      null,
+      2,
+    )}\n`,
     'utf8',
   )
+}
+
+function readQualifiedModlPath(root: string, commit: string, version: string): string | undefined {
+  const receiptPath = qualifiedArtifactFilePath(root, commit)
+  if (!existsSync(receiptPath)) {
+    return undefined
+  }
+  const parsed = JSON.parse(readFileSync(receiptPath, 'utf8')) as {
+    readonly commit?: unknown
+    readonly version?: unknown
+    readonly modlName?: unknown
+    readonly modlSha256?: unknown
+  }
+  if (
+    parsed.commit !== commit ||
+    parsed.version !== version ||
+    typeof parsed.modlName !== 'string' ||
+    typeof parsed.modlSha256 !== 'string'
+  ) {
+    return undefined
+  }
+  const modlPath = join(root, 'release', parsed.modlName)
+  if (!existsSync(modlPath) || sha256(modlPath) !== parsed.modlSha256) {
+    throw new Error(
+      `Ignition .modl artifact ${parsed.modlName} is missing or changed since qualification.`,
+    )
+  }
+  return modlPath
 }
 
 function verifyPreExistingReleaseZip(
@@ -743,15 +798,15 @@ function writeAndAdmitQualificationStatement(options: {
   }
   const checkSteps = steps(options.tools.root).checks
   const artifactPaths = [options.zip]
-  for (const signed of [true, false]) {
-    const modlPath = join(
-      options.tools.root,
-      'release',
-      ignitionModlFilename(options.version, signed),
-    )
-    if (existsSync(modlPath)) {
-      artifactPaths.push(modlPath)
-    }
+  const qualifiedModlPath = readQualifiedModlPath(
+    options.tools.root,
+    options.commit,
+    options.version,
+  )
+  const requiredGateIds = checkSteps.map((step) => step.id)
+  if (qualifiedModlPath !== undefined) {
+    artifactPaths.push(qualifiedModlPath)
+    requiredGateIds.push('ignition-modl-build')
   }
   const statement = buildQualificationStatement({
     root: options.tools.root,
@@ -769,7 +824,7 @@ function writeAndAdmitQualificationStatement(options: {
     root: options.tools.root,
     statement,
     expectedCommit: options.commit,
-    requiredGateIds: checkSteps.map((step) => step.id),
+    requiredGateIds,
     ...(signedEnvelope !== undefined && signing !== undefined
       ? { signedEnvelope, publicKeyPem: signing.publicKeyPem, requireSignature: true }
       : {}),
@@ -944,6 +999,34 @@ function executeReleaseCheckReceipts(
   return gateReceipts
 }
 
+function appendModlBuildReceipt(
+  gateReceipts: readonly QualificationGateReceipt[],
+  modlPath: string | undefined,
+  commit: string,
+): readonly QualificationGateReceipt[] {
+  if (modlPath === undefined) {
+    return gateReceipts
+  }
+  return [
+    ...gateReceipts,
+    { id: 'ignition-modl-build', status: 'passed', exitCode: 0, inputDigest: commit },
+  ]
+}
+
+function canStandAfterPublishFailure(options: {
+  readonly zipExists: boolean
+  readonly packageSucceeded: boolean
+  readonly buildAndSmokePassed: boolean
+  readonly hadPreExistingZip: boolean
+}): boolean {
+  if (!options.zipExists) {
+    return false
+  }
+  // A pre-existing stale archive can ONLY stand if packaging itself succeeded (proving byte match);
+  // a brand-new archive written after build+smoke passed can stand if pack crashed post-save.
+  return options.packageSucceeded || (options.buildAndSmokePassed && !options.hadPreExistingZip)
+}
+
 function makeRelease(tools: Tools, request: Request, bump: Bump): number {
   const directory = copyTarget(tools, request)
   const repository = readRepository(tools)
@@ -982,21 +1065,33 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
     gateReceipts,
   })
   tools.must(['tag', '-a', tag, '--cleanup=verbatim', '-m', notes, repository.commit])
-  // Until the zip is saved, a failure takes the tag back; after, the release stands.
-  let zip: string
+  let published: { readonly zip: string; readonly modlPath?: string | undefined }
   let buildAndSmokePassed = false
+  let hadPreExistingZip = false
+  let packageSucceeded = false
   try {
-    zip = publish(tools, version, repository.commit, () => {
-      buildAndSmokePassed = true
+    published = publish(tools, version, repository.commit, {
+      onFreshZipPrepared: (existedBeforePack) => {
+        buildAndSmokePassed = true
+        hadPreExistingZip = existedBeforePack
+      },
+      onPackageSucceeded: () => {
+        packageSucceeded = true
+      },
     })
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error)
-    if (existsSync(join(tools.root, 'release', packageName(version)))) {
-      if (buildAndSmokePassed) {
-        const savedZip = join(tools.root, 'release', packageName(version))
-        saveGateReceipts(tools.root, repository.commit, gateReceipts)
-        saveQualifiedArtifactReceipt(tools.root, repository.commit, version, savedZip)
-      }
+    const savedZip = join(tools.root, 'release', packageName(version))
+    if (
+      canStandAfterPublishFailure({
+        zipExists: existsSync(savedZip),
+        packageSucceeded,
+        buildAndSmokePassed,
+        hadPreExistingZip,
+      })
+    ) {
+      saveGateReceipts(tools.root, repository.commit, gateReceipts)
+      saveQualifiedArtifactReceipt(tools.root, repository.commit, version, savedZip)
       throw new Error(
         `${reason} The zip for ${version} was saved, so the release stands with its tag. Run: pnpm release finish`,
         { cause: error },
@@ -1004,10 +1099,17 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
     }
     untag(tools, tag, reason)
   }
-  saveGateReceipts(tools.root, repository.commit, gateReceipts)
-  saveQualifiedArtifactReceipt(tools.root, repository.commit, version, zip)
+  const finalReceipts = appendModlBuildReceipt(gateReceipts, published.modlPath, repository.commit)
+  saveGateReceipts(tools.root, repository.commit, finalReceipts)
+  saveQualifiedArtifactReceipt(
+    tools.root,
+    repository.commit,
+    version,
+    published.zip,
+    published.modlPath,
+  )
   tools.write(`\nReleased ${version}\n`)
-  return copyAndAdvise(tools, version, zip, directory, gateReceipts)
+  return copyAndAdvise(tools, version, published.zip, directory, finalReceipts)
 }
 
 /**
@@ -1028,7 +1130,7 @@ function finishRelease(tools: Tools, request: Request): number {
   let zip = join(tools.root, 'release', packageName(version))
   const preExistingZip = existsSync(zip)
   const savedReceipts = loadSavedGateReceipts(tools.root, commit)
-  const gateReceipts =
+  let gateReceipts =
     savedReceipts ?? executeReleaseCheckReceipts(tools, steps(tools.root).checks, commit)
   if (preExistingZip) {
     const checksumPath = `${zip}.sha256`
@@ -1040,10 +1142,17 @@ function finishRelease(tools: Tools, request: Request): number {
     }
   } else {
     unchanged(tools, commit, 'before the build')
-    zip = publish(tools, version, commit)
-    saveQualifiedArtifactReceipt(tools.root, commit, version, zip)
+    const built = publish(tools, version, commit)
+    zip = built.zip
+    if (built.modlPath !== undefined) {
+      gateReceipts = [
+        ...gateReceipts,
+        { id: 'ignition-modl-build', status: 'passed', exitCode: 0, inputDigest: commit },
+      ]
+    }
+    saveQualifiedArtifactReceipt(tools.root, commit, version, zip, built.modlPath)
   }
-  if (savedReceipts === undefined) {
+  if (savedReceipts === undefined || gateReceipts !== savedReceipts) {
     saveGateReceipts(tools.root, commit, gateReceipts)
   }
   return copyAndAdvise(tools, version, zip, directory, gateReceipts)

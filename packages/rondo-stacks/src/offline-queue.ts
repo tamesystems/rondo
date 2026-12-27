@@ -111,6 +111,7 @@ export interface OfflineQueueEntry {
   readonly resolvedInputs: Readonly<Record<string, unknown>>
   readonly payload: OrchestrationPayload
   readonly intent?: DurableWriteIntent | undefined
+  readonly approvalDecision?: 'approve' | 'reject' | undefined
   readonly inputsSummary: string
   readonly createdAt: number
   readonly status: OfflineQueueStatus
@@ -1002,7 +1003,14 @@ async function dispatchQueuedHeadEntry(options: {
     }
   }
   try {
-    const crossBlocking = await findBlockingScopeClaimAsync(store, specId, scopeKey)
+    const destFilter =
+      head.entry.executionEnvelope !== undefined
+        ? {
+            environment: head.entry.executionEnvelope.environment,
+            targetIdentity: head.entry.executionEnvelope.targetIdentity,
+          }
+        : undefined
+    const crossBlocking = await findBlockingScopeClaimAsync(store, specId, scopeKey, destFilter)
     if (crossBlocking !== undefined) {
       releaseAdmission()
       return buildCrossScopeOfflineConflict(crossBlocking, pendingEntry)

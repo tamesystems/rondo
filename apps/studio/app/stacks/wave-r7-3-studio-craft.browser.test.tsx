@@ -338,7 +338,7 @@ describe('R7-3 AT4: template descriptions and outline labels are whole at 1440×
     const tab = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(
       (el) => el.textContent?.trim() === `Templates (${STACK_TEMPLATES.length})`,
     )
-    expect(tab?.textContent?.trim()).toBe('Templates (23)')
+    expect(tab?.textContent?.trim()).toBe('Templates (29)')
     await userEvent.click(tab!)
     root.flush()
     await nextFrames()

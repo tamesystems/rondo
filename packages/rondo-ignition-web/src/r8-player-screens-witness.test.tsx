@@ -180,6 +180,14 @@ function createHostFetch(
         fenceToken: 'ft-witness',
       })
     }
+    if (url.includes('/stations/') && url.endsWith('/fence')) {
+      return jsonResponse({
+        stationKey: 'line-01',
+        sessionId: 'sess-1',
+        generation: 1,
+        updatedAtMs: 1,
+      })
+    }
     if (url.endsWith('/ais/reauth')) {
       return jsonResponse({ userId: 'OP01', environment: 'JPD920' })
     }

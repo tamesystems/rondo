@@ -352,16 +352,17 @@ function validateGateReceipts(
         `Gate receipt "${receipt.id}" did not pass (status=${receipt.status}, exitCode=${receipt.exitCode}).`,
       )
     }
-    if (
-      expectedCommit !== undefined &&
-      expectedCommit.trim() !== '' &&
-      receipt.inputDigest !== undefined &&
-      receipt.inputDigest.trim() !== '' &&
-      receipt.inputDigest !== expectedCommit.trim()
-    ) {
-      failures.push(
-        `Gate receipt "${receipt.id}" inputDigest mismatch: expected ${expectedCommit.trim()}, found ${receipt.inputDigest}.`,
-      )
+    if (expectedCommit !== undefined && expectedCommit.trim() !== '') {
+      const actualDigest = receipt.inputDigest?.trim() ?? ''
+      if (actualDigest === '') {
+        failures.push(
+          `Gate receipt "${receipt.id}" is missing required inputDigest binding for commit ${expectedCommit.trim()}.`,
+        )
+      } else if (actualDigest !== expectedCommit.trim()) {
+        failures.push(
+          `Gate receipt "${receipt.id}" inputDigest mismatch: expected ${expectedCommit.trim()}, found ${actualDigest}.`,
+        )
+      }
     }
   }
   for (const gateId of requiredGateIds) {

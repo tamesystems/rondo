@@ -69,6 +69,55 @@ public final class CheckpointStore implements Closeable {
   public record StationFenceRecord(
       String stationKey, String activeSessionId, long generation, long updatedAtMs) {}
 
+  public record StationFenceAcquireResult(
+      boolean acquired, StationFenceRecord record, String conflictSessionId) {}
+
+  public enum HeartbeatCheckStatus {
+    INCREMENTED,
+    BASELINE_PENDING,
+    NON_POSITIVE,
+    STATIC_OR_REGRESSED
+  }
+
+  public record HeartbeatCheckResult(
+      HeartbeatCheckStatus status, long previous, long current) {}
+
+  private final ConcurrentHashMap<String, Long> stationHeartbeats = new ConcurrentHashMap<>();
+
+  /**
+   * Atomically verifies that a PLC heartbeat tag counter strictly incremented since the last
+   * observed station-wide sample. First positive sample records a baseline and returns
+   * {@link HeartbeatCheckStatus#BASELINE_PENDING} so a frozen PLC's initial value is never accepted
+   * without observing a real increment.
+   */
+  public HeartbeatCheckResult verifyAndAdvanceHeartbeat(
+      String stationKey, String tagKey, long current) {
+    if (current <= 0L) {
+      return new HeartbeatCheckResult(HeartbeatCheckStatus.NON_POSITIVE, 0L, current);
+    }
+    String key =
+        (stationKey != null ? stationKey.trim() : "")
+            + "::"
+            + (tagKey != null ? tagKey.trim() : "");
+    HeartbeatCheckResult[] outcome = new HeartbeatCheckResult[1];
+    stationHeartbeats.compute(
+        key,
+        (k, prev) -> {
+          if (prev == null) {
+            outcome[0] = new HeartbeatCheckResult(HeartbeatCheckStatus.BASELINE_PENDING, 0L, current);
+            return current;
+          }
+          if (current <= prev) {
+            outcome[0] =
+                new HeartbeatCheckResult(HeartbeatCheckStatus.STATIC_OR_REGRESSED, prev, current);
+            return prev;
+          }
+          outcome[0] = new HeartbeatCheckResult(HeartbeatCheckStatus.INCREMENTED, prev, current);
+          return current;
+        });
+    return outcome[0];
+  }
+
   public record StationForceUnlockAudit(
       String stationKey,
       String actorId,
@@ -1329,11 +1378,11 @@ public final class CheckpointStore implements Closeable {
   }
 
   /**
-   * Acquires or transfers the Gateway-authoritative station fence to {@code sessionId},
-   * monotonically advancing the persisted SQLite generation so any previous session's token
-   * fails closed across tabs, devices, and Gateway restarts.
+   * Acquires the Gateway-authoritative station fence for {@code sessionId}. Refuses silent
+   * takeover when another session actively holds the station — a supervisor must call
+   * {@link #forceUnlockStation} first. Same-session re-acquisition is idempotent.
    */
-  public StationFenceRecord acquireStationFence(String stationKey, String sessionId) {
+  public StationFenceAcquireResult tryAcquireStationFence(String stationKey, String sessionId) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
     String cleanSession = sanitizeKey(sessionId, "sessionId");
     ReentrantLock mutex =
@@ -1345,7 +1394,14 @@ public final class CheckpointStore implements Closeable {
             "acquire station fence " + cleanStation,
             () -> {
               long now = clock.millis();
-              long nextGen = readStationFenceGenerationUnlocked(cleanStation) + 1L;
+              StationFenceRecord existing = readStationFenceUnlocked(cleanStation);
+              if (existing != null && !existing.activeSessionId().isEmpty()) {
+                if (existing.activeSessionId().equals(cleanSession)) {
+                  return new StationFenceAcquireResult(true, existing, "");
+                }
+                return new StationFenceAcquireResult(false, existing, existing.activeSessionId());
+              }
+              long nextGen = (existing != null ? existing.generation() : 0L) + 1L;
               try (PreparedStatement ps =
                   connection.prepareStatement(
                       """
@@ -1362,11 +1418,31 @@ public final class CheckpointStore implements Closeable {
                 ps.setLong(4, now);
                 ps.executeUpdate();
               }
-              return new StationFenceRecord(cleanStation, cleanSession, nextGen, now);
+              return new StationFenceAcquireResult(
+                  true, new StationFenceRecord(cleanStation, cleanSession, nextGen, now), "");
             });
       }
     } finally {
       mutex.unlock();
+    }
+  }
+
+  private StationFenceRecord readStationFenceUnlocked(String cleanStation) throws SQLException {
+    try (PreparedStatement ps =
+        connection.prepareStatement(
+            """
+            SELECT station_key, active_session_id, generation, updated_at_ms
+            FROM e1_station_fences
+            WHERE station_key = ?
+            """)) {
+      ps.setString(1, cleanStation);
+      try (ResultSet rs = ps.executeQuery()) {
+        if (!rs.next()) {
+          return null;
+        }
+        return new StationFenceRecord(
+            rs.getString(1), rs.getString(2), rs.getLong(3), rs.getLong(4));
+      }
     }
   }
 

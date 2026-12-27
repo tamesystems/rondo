@@ -481,6 +481,9 @@ function handleDataService(context: AisRequestContext): RouteReply {
     const entry = DATASERVICE_FIXTURES['F0005']
     return jsonReply(200, readRecordedFixtureResponse(entry.fixture), entry.provenanceId)
   }
+  if (target === 'F00950') {
+    return browseRowsReply('fs_DATABROWSE_F00950', [], 'catalog.orch.userroles')
+  }
   if (target === 'F4108') {
     const entry = DATASERVICE_FIXTURES['F4108']
     return jsonReply(200, readRecordedFixtureResponse(entry.fixture), entry.provenanceId)

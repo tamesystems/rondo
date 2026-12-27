@@ -313,6 +313,7 @@ import {
   isWorkbenchEditTicketCurrent,
   currentWireSnapshot,
   assertEditableDocPatches,
+  validateNewServiceSaveToolsEvidence,
   diffWorkbenchDocEntries,
   openWorkbenchDoc,
   pushWorkbenchPatches,
@@ -2345,6 +2346,12 @@ function buildNewServiceSaveArgs(
 async function saveNewService(options: DocumentActionOptions) {
   const { st, client, writeClient: writer, onRender, doc } = options
   if (!canSaveNew(options)) {
+    return
+  }
+  const toolsErr = validateNewServiceSaveToolsEvidence(client.mode, doc)
+  if (toolsErr !== undefined) {
+    st.notice = { tone: 'warning', ...toolsErr }
+    onRender()
     return
   }
   const name = workbenchDocumentIdentity(doc).name.trim()

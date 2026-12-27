@@ -874,6 +874,7 @@ function buildApQueueCard(): StackCard {
               binding: 'decideVoucher',
               approvalPolicyId: 'voucherApproval',
               approvalAmountExpr: { $item: 'F0411_AG' },
+              approvalRequesterExpr: { $item: 'F0411_TORG' },
               confirm: true,
               inputs: {
                 VoucherNumber: { $item: 'F0411_DOC' },

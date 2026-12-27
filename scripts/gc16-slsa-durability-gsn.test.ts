@@ -93,8 +93,8 @@ describe('GC-16.1 SLSA / In-Toto pre-tag digest admission & SDK umbrella parity'
       commit: 'deadbeef',
       artifactPaths: [zipPath],
       gateReceipts: [
-        { id: 'verify', status: 'passed', exitCode: 0 },
-        { id: 'package-api-gate', status: 'passed', exitCode: 0 },
+        { id: 'verify', status: 'passed', exitCode: 0, inputDigest: 'deadbeef' },
+        { id: 'package-api-gate', status: 'passed', exitCode: 0, inputDigest: 'deadbeef' },
       ],
     })
 
@@ -137,6 +137,27 @@ describe('GC-16.1 SLSA / In-Toto pre-tag digest admission & SDK umbrella parity'
         expect.stringMatching(/Gate receipt "verify" did not pass/),
         expect.stringMatching(/Missing required gate receipt "package-api-gate"/),
       ]),
+    )
+
+    // Negative control 1b: missing/blank inputDigest fails closed when expectedCommit is specified
+    const missingDigest = admitReleaseByDigest({
+      root,
+      statement: {
+        ...statement,
+        predicate: {
+          ...statement.predicate,
+          gateReceipts: [
+            { id: 'verify', status: 'passed', exitCode: 0 },
+            { id: 'package-api-gate', status: 'passed', exitCode: 0, inputDigest: '   ' },
+          ],
+        },
+      },
+      expectedCommit: 'deadbeef',
+      requiredGateIds: ['verify', 'package-api-gate'],
+    })
+    expect(missingDigest.admitted).toBe(false)
+    expect(missingDigest.failures).toEqual(
+      expect.arrayContaining([expect.stringMatching(/missing required inputDigest/i)]),
     )
 
     // Negative control 2: empty guaranteesCovered

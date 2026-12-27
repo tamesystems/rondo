@@ -131,8 +131,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'release: a saved zip loses its tag',
     file: 'scripts/release.ts',
-    find: "if (existsSync(join(tools.root, 'release', packageName(version)))) {",
-    replace: 'if (false) {',
+    find: 'return options.packageSucceeded || (options.buildAndSmokePassed && !options.hadPreExistingZip)',
+    replace: 'return false',
   },
   {
     name: 'release: a changed zip vouched for',

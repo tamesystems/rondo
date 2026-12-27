@@ -196,6 +196,7 @@ import { StudioOutlineRail } from './StudioOutlineRail.tsx'
 import { renderCardPills, StudioTopBar } from './StudioTopBar.tsx'
 import type { SimulatorCallTrace } from '../RunSimulatorBar.tsx'
 import { PublishPlayerModal } from '../PublishPlayerModal.tsx'
+import { readBootTrustManifest } from '../signing-pins.ts'
 import {
   menuActionItemId,
   renderVisualStudioMoveMenu,
@@ -3101,6 +3102,7 @@ function renderStudioOverlays(options: {
         <PublishPlayerModal
           spec={spec}
           enterpriseOne={options.enterpriseOne}
+          trustManifest={readBootTrustManifest()}
           onClose={() => {
             closeStudioOverlay(st)
             options.onRender()

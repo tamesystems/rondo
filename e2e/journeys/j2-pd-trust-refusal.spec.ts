@@ -191,7 +191,20 @@ async function assertRefusedWithZeroDispatch(
     const aisAccepts = world.wireLog
       .filter((event) => event.seq > sinceStart && event.kind === 'accept')
       .filter((event) => event.path.startsWith('/jderest/'))
-    const nonCatalogDispatches = aisAccepts.filter((event) => !CATALOG_READ_PATHS.has(event.path))
+    const nonCatalogDispatches = aisAccepts.filter((event) => {
+      if (CATALOG_READ_PATHS.has(event.path)) {
+        return false
+      }
+      if (
+        event.path === '/jderest/v2/dataservice' &&
+        typeof event.body === 'object' &&
+        event.body !== null &&
+        (event.body as { targetName?: unknown }).targetName === 'F00950'
+      ) {
+        return false
+      }
+      return true
+    })
     expect(
       nonCatalogDispatches,
       `${options.label}: refusal must cause zero AIS stack-action dispatch`,

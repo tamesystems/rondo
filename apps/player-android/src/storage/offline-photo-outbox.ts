@@ -137,8 +137,36 @@ async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 function createExpoPhotoFileSystemAdapter(): PhotoFileSystemAdapter {
-  const resolveDir = async () => {
+  const resolveModernFs = async () => {
     const fsMod = (await import('expo-file-system')) as unknown as {
+      Paths?: { readonly document?: unknown }
+      Directory?: new (...uris: unknown[]) => {
+        readonly uri: string
+        create?: (opts?: { intermediates?: boolean; idempotent?: boolean }) => void
+      }
+      File?: new (...uris: unknown[]) => {
+        readonly uri: string
+        readonly exists?: boolean
+        write: (content: Uint8Array | string) => void | Promise<void>
+        bytes: () => Promise<Uint8Array>
+        delete: () => void | Promise<void>
+      }
+    }
+    if (
+      fsMod.Paths?.document !== undefined &&
+      typeof fsMod.Directory === 'function' &&
+      typeof fsMod.File === 'function'
+    ) {
+      const dir = new fsMod.Directory(fsMod.Paths.document, 'e1-photo-outbox')
+      dir.create?.({ intermediates: true, idempotent: true })
+      return { kind: 'modern' as const, File: fsMod.File, dir }
+    }
+    return undefined
+  }
+
+  const resolveLegacyFs = async () => {
+    const legacySpec = 'expo-file-system/legacy'
+    const fsMod = (await import(/* @vite-ignore */ legacySpec)) as unknown as {
       documentDirectory?: string | null
       makeDirectoryAsync?: (uri: string, opts?: { intermediates?: boolean }) => Promise<void>
       writeAsStringAsync?: (
@@ -160,7 +188,13 @@ function createExpoPhotoFileSystemAdapter(): PhotoFileSystemAdapter {
 
   return {
     async writeBytes(sha256: string, bytes: Uint8Array): Promise<string> {
-      const { fsMod, dir } = await resolveDir()
+      const modern = await resolveModernFs()
+      if (modern !== undefined) {
+        const file = new modern.File(modern.dir, `${sha256}.bin`)
+        await file.write(bytes)
+        return file.uri
+      }
+      const { fsMod, dir } = await resolveLegacyFs()
       const uri = `${dir}${sha256}.bin`
       if (typeof fsMod.writeAsStringAsync !== 'function') {
         throw new Error('Expo FileSystem writeAsStringAsync is unavailable.')
@@ -169,7 +203,19 @@ function createExpoPhotoFileSystemAdapter(): PhotoFileSystemAdapter {
       return uri
     },
     async readBytes(fileUri: string): Promise<Uint8Array | undefined> {
-      const { fsMod } = await resolveDir()
+      const modern = await resolveModernFs()
+      if (modern !== undefined) {
+        try {
+          const file = new modern.File(fileUri)
+          if (file.exists === false) {
+            return undefined
+          }
+          return await file.bytes()
+        } catch {
+          return undefined
+        }
+      }
+      const { fsMod } = await resolveLegacyFs()
       if (typeof fsMod.readAsStringAsync !== 'function') {
         return undefined
       }
@@ -181,7 +227,17 @@ function createExpoPhotoFileSystemAdapter(): PhotoFileSystemAdapter {
       }
     },
     async deleteFile(fileUri: string): Promise<void> {
-      const { fsMod } = await resolveDir()
+      const modern = await resolveModernFs()
+      if (modern !== undefined) {
+        try {
+          const file = new modern.File(fileUri)
+          await file.delete()
+        } catch {
+          // Best-effort post-persist cleanup.
+        }
+        return
+      }
+      const { fsMod } = await resolveLegacyFs()
       await fsMod.deleteAsync?.(fileUri, { idempotent: true })
     },
   }
@@ -258,7 +314,6 @@ async function verifyPhotoBytes(
 
 async function drainSinglePhotoEntry(options: {
   readonly entry: OfflinePhotoEntry
-  readonly entries: readonly OfflinePhotoEntry[]
   readonly uploadedIds: Set<string>
   readonly fs: PhotoFileSystemAdapter
   readonly now: () => number
@@ -272,8 +327,7 @@ async function drainSinglePhotoEntry(options: {
   readonly nextEntry: OfflinePhotoEntry
   readonly status: 'noop' | 'skipped' | 'uploaded' | 'failed'
 }> {
-  const { entry, entries, uploadedIds, fs, now, currentSessionIdentity, isSessionLive, upload } =
-    options
+  const { entry, uploadedIds, fs, now, currentSessionIdentity, isSessionLive, upload } = options
   if (entry.status === 'uploaded' || (isSessionLive !== undefined && !isSessionLive())) {
     return { nextEntry: entry, status: 'noop' }
   }
@@ -296,9 +350,6 @@ async function drainSinglePhotoEntry(options: {
     const outcome = await upload(entry, bytes)
     if (outcome.ok) {
       uploadedIds.add(entry.id)
-      if (!hasOtherPendingFileRef(entries, uploadedIds, entry)) {
-        await fs.deleteFile(entry.fileUri).catch(() => undefined)
-      }
       return {
         status: 'uploaded',
         nextEntry: { ...entry, status: 'uploaded', updatedAtMs: now(), error: undefined },
@@ -326,6 +377,31 @@ async function drainSinglePhotoEntry(options: {
   }
 }
 
+const STORAGE_OUTBOX_MUTEXES = new WeakMap<StackStorage, Promise<unknown>>()
+let fallbackOutboxMutex: Promise<unknown> = Promise.resolve()
+
+function runSerializedForStorage<T>(
+  storageGetter: () => StackStorage | undefined,
+  work: () => Promise<T>,
+): Promise<T> {
+  const store = storageGetter()
+  const prev =
+    store !== undefined
+      ? (STORAGE_OUTBOX_MUTEXES.get(store) ?? Promise.resolve())
+      : fallbackOutboxMutex
+  const nextOp = prev.then(work, work)
+  const settled = nextOp.then(
+    () => undefined,
+    () => undefined,
+  )
+  if (store !== undefined) {
+    STORAGE_OUTBOX_MUTEXES.set(store, settled)
+  } else {
+    fallbackOutboxMutex = settled
+  }
+  return nextOp
+}
+
 export function createOfflinePhotoOutbox(options: {
   readonly storage: () => StackStorage | undefined
   readonly fs?: PhotoFileSystemAdapter | undefined
@@ -334,16 +410,9 @@ export function createOfflinePhotoOutbox(options: {
   const fs = options.fs ?? createExpoPhotoFileSystemAdapter()
   const now = options.now ?? (() => Date.now())
   let seq = 0
-  let opTail: Promise<unknown> = Promise.resolve()
 
-  const runSerialized = <T>(work: () => Promise<T>): Promise<T> => {
-    const nextOp = opTail.then(work, work)
-    opTail = nextOp.then(
-      () => undefined,
-      () => undefined,
-    )
-    return nextOp
-  }
+  const runSerialized = <T>(work: () => Promise<T>): Promise<T> =>
+    runSerializedForStorage(options.storage, work)
 
   const loadEntries = async (): Promise<OfflinePhotoEntry[]> => {
     const store = options.storage()
@@ -424,7 +493,6 @@ export function createOfflinePhotoOutbox(options: {
         for (const entry of entries) {
           const res = await drainSinglePhotoEntry({
             entry,
-            entries,
             uploadedIds,
             fs,
             now,
@@ -442,6 +510,19 @@ export function createOfflinePhotoOutbox(options: {
           }
         }
         await saveEntries(next)
+        // Delete local binary files ONLY AFTER durable index persistence succeeds, and only when
+        // no remaining unuploaded entry still references the same content-addressed fileUri.
+        const deletedUris = new Set<string>()
+        for (const entry of next) {
+          if (
+            uploadedIds.has(entry.id) &&
+            !deletedUris.has(entry.fileUri) &&
+            !hasOtherPendingFileRef(next, uploadedIds, entry)
+          ) {
+            deletedUris.add(entry.fileUri)
+            await fs.deleteFile(entry.fileUri).catch(() => undefined)
+          }
+        }
         const remaining = next.filter((e) => e.status !== 'uploaded').length
         return {
           uploaded,

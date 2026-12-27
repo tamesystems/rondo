@@ -635,6 +635,16 @@ describe('a release, against a real repository', () => {
     expect(readdirSync(repo.share)).toContain(packageName('0.0.1'))
   })
 
+  it('P0-2: a failed package step against a pre-existing stale zip untags and never qualifies the stale archive', () => {
+    const repo = repository({ stepFails: 'Package' })
+    mkdirSync(join(repo.root, 'release'), { recursive: true })
+    writeFileSync(join(repo.root, 'release', packageName('0.0.1')), 'stale pre-existing zip bytes')
+    expect(() => repo.release(['patch'])).toThrow(/tag v0\.0\.1 was removed/)
+    expect(repo.tags()).toEqual([])
+    const releaseFiles = readdirSync(join(repo.root, 'release'))
+    expect(releaseFiles.some((f) => f.startsWith('.qualified-artifact.'))).toBe(false)
+  })
+
   it('finish refuses a zip that no longer matches its checksum, rather than vouching for it', () => {
     const repo = repository()
     expect(repo.release(['patch', '--no-copy'])).toBe(0)

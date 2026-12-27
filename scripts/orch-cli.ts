@@ -182,21 +182,78 @@ async function compareRecord(
   }
 }
 
-function writeFileAtomic(targetPath: string, content: string): void {
-  mkdirSync(dirname(targetPath), { recursive: true })
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now().toString(36)}`
+interface StagedFileCommit {
+  readonly targetPath: string
+  readonly tmpPath: string
+  readonly hadOriginal: boolean
+  readonly originalContent?: Buffer | undefined
+}
+
+function unlinkBestEffort(path: string): void {
   try {
-    writeFileSync(tmpPath, content, 'utf8')
-    renameSync(tmpPath, targetPath)
-  } catch (caught: unknown) {
+    if (existsSync(path)) {
+      unlinkSync(path)
+    }
+  } catch {
+    // Best-effort temp cleanup.
+  }
+}
+
+function stageFilesForCommit(
+  writes: readonly { readonly path: string; readonly content: string }[],
+): StagedFileCommit[] {
+  const staged: StagedFileCommit[] = []
+  try {
+    for (const [i, entry] of writes.entries()) {
+      mkdirSync(dirname(entry.path), { recursive: true })
+      const hadOriginal = existsSync(entry.path)
+      const originalContent = hadOriginal ? readFileSync(entry.path) : undefined
+      const tmpPath = `${entry.path}.tmp.${process.pid}.${Date.now()}.${i}.${Math.random().toString(36).slice(2, 8)}`
+      writeFileSync(tmpPath, entry.content, 'utf8')
+      staged.push({ targetPath: entry.path, tmpPath, hadOriginal, originalContent })
+    }
+    return staged
+  } catch (stageErr: unknown) {
+    for (const item of staged) {
+      unlinkBestEffort(item.tmpPath)
+    }
+    throw stageErr
+  }
+}
+
+function rollbackCommittedFiles(
+  committed: readonly StagedFileCommit[],
+  staged: readonly StagedFileCommit[],
+): void {
+  for (const done of [...committed].reverse()) {
     try {
-      if (existsSync(tmpPath)) {
-        unlinkSync(tmpPath)
+      if (done.hadOriginal && done.originalContent !== undefined) {
+        writeFileSync(done.targetPath, done.originalContent)
+      } else {
+        unlinkBestEffort(done.targetPath)
       }
     } catch {
-      // Preserve primary write failure.
+      // Preserve primary commit failure while restoring as much as possible.
     }
-    throw caught
+  }
+  for (const item of staged) {
+    unlinkBestEffort(item.tmpPath)
+  }
+}
+
+function commitFilesAtomicallyWithRollback(
+  writes: readonly { readonly path: string; readonly content: string }[],
+): void {
+  const staged = stageFilesForCommit(writes)
+  const committed: StagedFileCommit[] = []
+  try {
+    for (const item of staged) {
+      renameSync(item.tmpPath, item.targetPath)
+      committed.push(item)
+    }
+  } catch (commitErr: unknown) {
+    rollbackCommittedFiles(committed, staged)
+    throw commitErr
   }
 }
 
@@ -241,16 +298,16 @@ async function runThreeWayDiffForRecords(
       })
       if (absorb) {
         const absorbed = absorbLiveStudioEdits(plan, remote.metaData)
-        // P1 #8: Serialize and atomically write ALL desired Git files BEFORE advancing `.rondo-base`
-        // so an interrupted or failed absorb never leaves partial files or advances the baseline early.
+        // Stage ALL desired Git files + `.rondo-base` first and commit with full rollback on error
+        // so a mid-commit failure never leaves a partial multi-file UDO or skewed baseline.
         const files = serializeUdoToGitFiles(rec.componentId, {
           ...rec.udo,
           metaData: absorbed.nextDesired as Record<string, unknown>,
         })
-        for (const f of files) {
-          writeFileAtomic(join(dir, f.path), f.content)
-        }
-        writeFileAtomic(basePath, `${JSON.stringify(absorbed.nextBase, null, 2)}\n`)
+        commitFilesAtomicallyWithRollback([
+          ...files.map((f) => ({ path: join(dir, f.path), content: f.content })),
+          { path: basePath, content: `${JSON.stringify(absorbed.nextBase, null, 2)}\n` },
+        ])
         lines.push(
           `ABSORBED ${rec.componentId}/${rec.udo.omwObjectName} (${absorbed.absorbedPaths.length} path(s))`,
         )

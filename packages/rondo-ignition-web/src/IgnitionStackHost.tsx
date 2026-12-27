@@ -89,6 +89,12 @@ export interface E1StackPlayerProps {
   readonly snapshotGuardInput?:
     | (() => Parameters<PerspectiveTagBridge['verifySnapshot']>[0] | undefined)
     | undefined
+  /** Notified whenever the HMI acquires or refreshes the Gateway-authoritative station fence generation. */
+  readonly onStationFenceAcquired?: ((generation: number) => void) | undefined
+  /** Registers an async Gateway station fence acquisition callback for sibling Perspective tag writes. */
+  readonly registerAcquireStationFence?:
+    | ((acquire: () => Promise<number | undefined>) => void)
+    | undefined
 }
 
 export interface IgnitionStackHostProps {
@@ -400,18 +406,52 @@ function assertIgnitionMutationGuards(
   }
 }
 
+async function ensureGatewayStationFence(
+  base: IgnitionGatewayEnterpriseOne,
+  onStationFenceAcquired?: (generation: number) => void,
+): Promise<number | undefined> {
+  const existing = base.getStationFenceGeneration?.()
+  if (existing !== undefined && existing > 0) {
+    return existing
+  }
+  if (base.acquireStationFence === undefined) {
+    return undefined
+  }
+  const acquired = await base.acquireStationFence()
+  onStationFenceAcquired?.(acquired.generation)
+  return acquired.generation
+}
+
+const IGNITION_CATALOG_READ_ORCHESTRATIONS = new Set<string>([
+  DEFAULT_STACK_CATALOG_CONFIG.userRolesOrchestration,
+  DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration,
+  DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration,
+])
+
+function isIgnitionOrchestrationMutation(
+  target: string,
+  mutationNames: ReadonlySet<string>,
+): boolean {
+  if (IGNITION_CATALOG_READ_ORCHESTRATIONS.has(target)) {
+    return false
+  }
+  return mutationNames.size === 0 || mutationNames.has(target)
+}
+
 function wrapIgnitionFencedEnterpriseOne(
   base: IgnitionGatewayEnterpriseOne,
   conn: HostConnections,
   getSnapshotGuardInput: E1StackPlayerProps['snapshotGuardInput'],
+  onStationFenceAcquired?: (generation: number) => void,
 ): IgnitionGatewayEnterpriseOne {
   const wrappedClient = wrapOrchestrationClient(base.client, async (call, next) => {
     const isMutation =
       call.kind === 'orchestration'
-        ? conn.mutationNames.size === 0 || conn.mutationNames.has(call.target)
+        ? isIgnitionOrchestrationMutation(call.target, conn.mutationNames)
         : !isReadOnlyIgnitionServiceCall(call.target, call.payload)
     if (isMutation) {
       assertIgnitionMutationGuards(conn, getSnapshotGuardInput)
+      await ensureGatewayStationFence(base, onStationFenceAcquired)
     }
     return next()
   })
@@ -420,17 +460,26 @@ function wrapIgnitionFencedEnterpriseOne(
     baseInvokeWithFiles !== undefined
       ? {
           ...wrappedClient,
-          invokeWithFiles(
+          async invokeWithFiles(
             orchestration: string,
             payload: Parameters<typeof baseInvokeWithFiles>[1],
             files: Parameters<typeof baseInvokeWithFiles>[2],
             options?: Parameters<typeof baseInvokeWithFiles>[3],
           ) {
             assertIgnitionMutationGuards(conn, getSnapshotGuardInput)
+            await ensureGatewayStationFence(base, onStationFenceAcquired)
             return baseInvokeWithFiles(orchestration, payload, files, options)
           },
         }
       : wrappedClient
+  const rootSym = Symbol.for('rondo.rootOrchestrationClient')
+  const rootClient = (base.client as unknown as Record<symbol, unknown>)[rootSym] ?? base.client
+  if (!(rootSym in client)) {
+    Object.defineProperty(client, rootSym, { value: rootClient, enumerable: false })
+  }
+  const acquireStationFenceFn = base.acquireStationFence
+  const getStationFenceGenFn = base.getStationFenceGeneration
+  const setStationFenceGenFn = base.setStationFenceGeneration
   return {
     get user() {
       return base.user
@@ -442,6 +491,15 @@ function wrapIgnitionFencedEnterpriseOne(
     setUser: (user) => base.setUser(user),
     authenticateSession: (creds) => base.authenticateSession(creds),
     checkHealth: () => base.checkHealth(),
+    ...(acquireStationFenceFn !== undefined
+      ? { acquireStationFence: () => acquireStationFenceFn() }
+      : {}),
+    ...(getStationFenceGenFn !== undefined
+      ? { getStationFenceGeneration: () => getStationFenceGenFn() }
+      : {}),
+    ...(setStationFenceGenFn !== undefined
+      ? { setStationFenceGeneration: (gen: number | undefined) => setStationFenceGenFn(gen) }
+      : {}),
   }
 }
 
@@ -507,7 +565,23 @@ function ensureHostConnections(
   } else if (props.user !== undefined) {
     conn.e1.setUser(props.user)
   }
-  conn.fencedE1 ??= wrapIgnitionFencedEnterpriseOne(conn.e1, conn, props.snapshotGuardInput)
+  if (conn.fencedE1 === undefined) {
+    conn.fencedE1 = wrapIgnitionFencedEnterpriseOne(
+      conn.e1,
+      conn,
+      props.snapshotGuardInput,
+      props.onStationFenceAcquired,
+    )
+    const activeBase = conn.e1
+    props.registerAcquireStationFence?.(() =>
+      ensureGatewayStationFence(activeBase, props.onStationFenceAcquired),
+    )
+    if (activeBase.acquireStationFence !== undefined) {
+      void ensureGatewayStationFence(activeBase, props.onStationFenceAcquired).catch(
+        () => undefined,
+      )
+    }
+  }
   return { e1: conn.fencedE1, runtimeEnv }
 }
 

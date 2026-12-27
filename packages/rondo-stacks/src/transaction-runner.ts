@@ -409,6 +409,15 @@ async function settleOrchestrationStepOutcome(options: {
   })
 }
 
+function runDestinationFilter(run: JournalRunRecord) {
+  return run.executionEnvelope !== undefined
+    ? {
+        environment: run.executionEnvelope.environment,
+        targetIdentity: run.executionEnvelope.targetIdentity,
+      }
+    : undefined
+}
+
 async function executeOrchestrationStep(
   run: JournalRunRecord,
   stepIndex: number,
@@ -467,7 +476,12 @@ async function executeOrchestrationStep(
   let effectResult: RunChildEffectResult<unknown, OrchestrationStepDispatchOutput | undefined>
   try {
     if (binding.mode === 'mutation') {
-      const crossBlocking = await findBlockingScopeClaimAsync(store, runScope, scopeKey)
+      const crossBlocking = await findBlockingScopeClaimAsync(
+        store,
+        runScope,
+        scopeKey,
+        runDestinationFilter(run),
+      )
       if (crossBlocking !== undefined) {
         releaseAdmission()
         return haltStepRun(
@@ -680,7 +694,12 @@ async function uploadSingleTransactionBlob(options: {
     }
   >
   try {
-    const crossBlocking = await findBlockingScopeClaimAsync(store, runScope, blobScopeKey)
+    const crossBlocking = await findBlockingScopeClaimAsync(
+      store,
+      runScope,
+      blobScopeKey,
+      runDestinationFilter(currentRun),
+    )
     if (crossBlocking !== undefined) {
       releaseAdmission()
       const halted = await haltStepRun(

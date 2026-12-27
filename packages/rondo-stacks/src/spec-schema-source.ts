@@ -685,6 +685,7 @@ const tableBulkActionSpec = obj(
     rowKeyFields: stringArray,
     approvalPolicyId: nstr,
     approvalAmountExpr: ref('BindingExpr'),
+    approvalRequesterExpr: ref('BindingExpr'),
     confirm: bool,
     onSuccess: actionArray,
   },

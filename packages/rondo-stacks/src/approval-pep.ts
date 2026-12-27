@@ -138,7 +138,11 @@ function resolveRequesterUserId(
   policy: ApprovalPolicySpec,
   ctx: EvalContext,
   resolvedInputs: Readonly<Record<string, unknown>>,
+  requesterOverride?: { readonly value: unknown },
 ): string | undefined {
+  if (requesterOverride !== undefined) {
+    return firstNonEmptyString([requesterOverride.value])
+  }
   const fromExpr =
     policy.requesterExpr !== undefined ? evaluateExpr(policy.requesterExpr, ctx) : undefined
   return firstNonEmptyString([
@@ -156,6 +160,184 @@ function resolveRequesterUserId(
     ctx.item?.['TORG'],
     ctx.item?.['SUBMITTED_BY'],
   ])
+}
+
+function normalizeDecisionKeyword(raw: unknown): ApprovalGrantDecision | undefined {
+  if (typeof raw !== 'string') {
+    return undefined
+  }
+  const clean = raw.trim().toUpperCase()
+  if (clean === 'APPROVE' || clean === 'APPROVED') {
+    return 'approve'
+  }
+  if (
+    clean === 'REJECT' ||
+    clean === 'REJECTED' ||
+    clean === 'DENY' ||
+    clean === 'DENIED' ||
+    clean === 'DECLINE' ||
+    clean === 'DECLINED'
+  ) {
+    return 'reject'
+  }
+  return undefined
+}
+
+function isStaticLiteralString(value: unknown): value is string {
+  return typeof value === 'string' && !value.includes('{{') && value.trim() !== ''
+}
+
+type DecisionDetectionResult =
+  | {
+      readonly ok: true
+      readonly decision: ApprovalGrantDecision | undefined
+      readonly hasDistinguishingField: boolean
+    }
+  | { readonly ok: false; readonly reason: string }
+
+function matchDistinguishingPolicyField(
+  policyLabel: string,
+  key: string,
+  approveLiteral: string,
+  rejectLiteral: string,
+  resolvedInputs: Readonly<Record<string, unknown>>,
+):
+  | { readonly ok: true; readonly decision: ApprovalGrantDecision }
+  | { readonly ok: false; readonly reason: string } {
+  const actualRaw = resolvedInputs[key]
+  const actual = typeof actualRaw === 'string' ? actualRaw.trim().toUpperCase() : ''
+  if (actual === approveLiteral) {
+    return { ok: true, decision: 'approve' }
+  }
+  if (actual === rejectLiteral) {
+    return { ok: true, decision: 'reject' }
+  }
+  return {
+    ok: false,
+    reason: `Transmitted "${key}" value does not match an authorized approve or reject decision for "${policyLabel}"; write refused.`,
+  }
+}
+
+function fallbackDecisionFromStandardKeys(
+  resolvedInputs: Readonly<Record<string, unknown>>,
+): ApprovalGrantDecision | undefined {
+  for (const key of ['Decision', 'decision', 'ApprovalDecision', 'approvalDecision']) {
+    const kw = normalizeDecisionKeyword(resolvedInputs[key])
+    if (kw !== undefined) {
+      return kw
+    }
+  }
+  return undefined
+}
+
+function detectPolicyDistinguishingDecision(
+  policy: ApprovalPolicySpec,
+  resolvedInputs: Readonly<Record<string, unknown>>,
+): DecisionDetectionResult {
+  let hasDistinguishingField = false
+  let transmitted: ApprovalGrantDecision | undefined
+  const approveInputs = policy.approveInputs ?? {}
+  const rejectInputs = policy.rejectInputs ?? {}
+  for (const key of Object.keys(approveInputs)) {
+    const a = approveInputs[key]
+    const r = rejectInputs[key]
+    if (!isStaticLiteralString(a) || !isStaticLiteralString(r)) {
+      continue
+    }
+    const aNorm = a.trim().toUpperCase()
+    const rNorm = r.trim().toUpperCase()
+    if (aNorm === rNorm) {
+      continue
+    }
+    hasDistinguishingField = true
+    const matched = matchDistinguishingPolicyField(policy.label, key, aNorm, rNorm, resolvedInputs)
+    if (!matched.ok) {
+      return matched
+    }
+    if (transmitted !== undefined && transmitted !== matched.decision) {
+      return {
+        ok: false,
+        reason: `Transmitted payload contains conflicting approve and reject decision values for "${policy.label}"; write refused.`,
+      }
+    }
+    transmitted = matched.decision
+  }
+  return {
+    ok: true,
+    decision: transmitted ?? fallbackDecisionFromStandardKeys(resolvedInputs),
+    hasDistinguishingField,
+  }
+}
+
+function resolveSharedBindingDecision(
+  policyLabel: string,
+  explicitDecision: ApprovalGrantDecision | undefined,
+  transmitted: ApprovalGrantDecision | undefined,
+  hasDistinguishingField: boolean,
+):
+  | { readonly ok: true; readonly decision: ApprovalGrantDecision }
+  | { readonly ok: false; readonly reason: string } {
+  if (hasDistinguishingField && transmitted === undefined) {
+    return {
+      ok: false,
+      reason: `Shared approve/reject binding for "${policyLabel}" requires an unambiguous Decision payload; write refused.`,
+    }
+  }
+  const resolved = transmitted ?? explicitDecision
+  return resolved !== undefined
+    ? { ok: true, decision: resolved }
+    : {
+        ok: false,
+        reason: `Shared approve/reject binding for "${policyLabel}" requires an explicit or unambiguous decision; write refused.`,
+      }
+}
+
+function resolveAndVerifyApprovalDecision(
+  governed: {
+    readonly policyId: string
+    readonly policy: ApprovalPolicySpec
+    readonly decision: ApprovalGrantDecision
+  },
+  bindingKey: string,
+  explicitDecision: ApprovalGrantDecision | undefined,
+  resolvedInputs: Readonly<Record<string, unknown>>,
+):
+  | { readonly ok: true; readonly decision: ApprovalGrantDecision }
+  | { readonly ok: false; readonly reason: string } {
+  const { policy } = governed
+  const detected = detectPolicyDistinguishingDecision(policy, resolvedInputs)
+  if (!detected.ok) {
+    return detected
+  }
+  const transmitted = detected.decision
+  if (
+    explicitDecision !== undefined &&
+    transmitted !== undefined &&
+    explicitDecision !== transmitted
+  ) {
+    return {
+      ok: false,
+      reason: `Approval decision "${explicitDecision}" contradicts transmitted payload decision "${transmitted}" for "${policy.label}"; write refused.`,
+    }
+  }
+  if (policy.approveBinding === bindingKey && policy.rejectBinding === bindingKey) {
+    return resolveSharedBindingDecision(
+      policy.label,
+      explicitDecision,
+      transmitted,
+      detected.hasDistinguishingField,
+    )
+  }
+  if (
+    (explicitDecision !== undefined && explicitDecision !== governed.decision) ||
+    (transmitted !== undefined && transmitted !== governed.decision)
+  ) {
+    return {
+      ok: false,
+      reason: `Approval decision does not match binding role "${governed.decision}" for "${policy.label}"; write refused.`,
+    }
+  }
+  return { ok: true, decision: governed.decision }
 }
 
 export function findGoverningApprovalPolicy(
@@ -397,6 +579,7 @@ export function enforceSessionApprovalPep(options: {
   readonly envelope: SessionExecutionEnvelope
   readonly policyId?: string | undefined
   readonly amountOverride?: unknown
+  readonly requesterOverride?: { readonly value: unknown } | undefined
   readonly decision?: ApprovalGrantDecision | undefined
   readonly requesterUserId?: string | undefined
   readonly reason?: string | undefined
@@ -407,7 +590,16 @@ export function enforceSessionApprovalPep(options: {
   if (governed === undefined) {
     return { allowed: true }
   }
-  const expectedDecision = options.decision ?? governed.decision
+  const decisionCheck = resolveAndVerifyApprovalDecision(
+    governed,
+    options.bindingKey,
+    options.decision,
+    options.resolvedInputs,
+  )
+  if (!decisionCheck.ok) {
+    return { allowed: false, reason: decisionCheck.reason }
+  }
+  const expectedDecision = decisionCheck.decision
   if (options.grant !== undefined) {
     return consumeApprovalGrant({
       grant: options.grant,
@@ -424,6 +616,7 @@ export function enforceSessionApprovalPep(options: {
     governed.policy,
     options.ctx,
     options.resolvedInputs,
+    options.requesterOverride,
   )
   const minted = evaluateAndMintApprovalGrant({
     policyId: governed.policyId,

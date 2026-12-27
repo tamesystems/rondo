@@ -810,6 +810,11 @@ describe('R8 P2 SessionOperatorCommand black-box witnesses', () => {
         notes: 'R8 witness release',
         env,
         signing: { privateKeyHex: keys.privateKeyHex, keyId: 'rel-key-1' },
+        verifyOptions: {
+          publicKeys: { 'rel-key-1': keys.publicKeyHex },
+          environment: 'JPD920',
+          requireSignature: true,
+        },
         reviewedLiveText: null,
       },
       expectedEnvelope: envelope,

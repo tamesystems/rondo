@@ -291,6 +291,17 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
           status: 200,
         })
       }
+      if (url.endsWith('/fence')) {
+        return new Response(
+          JSON.stringify({
+            stationKey: 'line-01',
+            sessionId: 'sess-1',
+            generation: 1,
+            updatedAtMs: 1,
+          }),
+          { status: 200 },
+        )
+      }
       if (url.endsWith('/ais/invoke')) {
         if (return444) {
           return new Response(JSON.stringify({ errorCode: 'SESSION_EXPIRED' }), { status: 444 })
@@ -450,6 +461,17 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
         url = input
       } else {
         url = input instanceof URL ? input.href : input.url
+      }
+      if (url.endsWith('/fence')) {
+        return new Response(
+          JSON.stringify({
+            stationKey: 'line-01',
+            sessionId: 'sess-1',
+            generation: 1,
+            updatedAtMs: 1,
+          }),
+          { status: 200 },
+        )
       }
       if (url.endsWith('/ais/invoke')) {
         const rawBody = typeof init?.body === 'string' ? init.body : '{}'
@@ -611,6 +633,17 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
             allowedEnvironments: ['JPD920'],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.endsWith('/fence')) {
+        return new Response(
+          JSON.stringify({
+            stationKey: 'line-01',
+            sessionId: 'sess-1',
+            generation: 1,
+            updatedAtMs: 1,
+          }),
+          { status: 200 },
         )
       }
       if (url.endsWith('/ais/invoke')) {

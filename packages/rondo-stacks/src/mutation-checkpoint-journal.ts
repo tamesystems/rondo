@@ -539,11 +539,16 @@ function normalizeComparableTargetIdentity(raw: string | undefined): string | un
     return undefined
   }
   const trimmed = raw.trim()
-  if (trimmed === '') {
+  if (trimmed === '' || trimmed.toLowerCase() === 'default') {
+    // 'default' means the host did not specify a concrete backend endpoint (e.g. JAS shell without
+    // an explicit AIS URL); treat it as wildcard/unknown so JAS and direct-AIS claims for the
+    // same Stack + environment never miss each other.
     return undefined
   }
-  const withoutPrefix = trimmed.replace(/^ais:/i, '').replace(/\/+$/, '')
-  return withoutPrefix.toLowerCase()
+  const withoutPrefix = trimmed.replace(/^(?:ais|jas):/i, '').replace(/\/+$/, '')
+  return withoutPrefix === '' || withoutPrefix.toLowerCase() === 'default'
+    ? undefined
+    : withoutPrefix.toLowerCase()
 }
 
 function matchesDestinationField(

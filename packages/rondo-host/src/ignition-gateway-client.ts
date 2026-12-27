@@ -73,6 +73,13 @@ export interface IgnitionReauthCredentials {
   readonly role?: string | undefined
 }
 
+export interface IgnitionStationFenceRecord {
+  readonly stationKey: string
+  readonly sessionId: string
+  readonly generation: number
+  readonly updatedAtMs: number
+}
+
 export interface IgnitionGatewayEnterpriseOne extends EnterpriseOne {
   readonly connectionProfile: string
   readonly stationKey: string
@@ -83,6 +90,12 @@ export interface IgnitionGatewayEnterpriseOne extends EnterpriseOne {
   checkHealth(): Promise<IgnitionGatewayHealth>
   /** Updates the active user metadata (e.g. when Perspective `session.props.auth` refreshes). */
   setUser(user: EnterpriseUser): void
+  /** Acquires the Gateway-authoritative monotonic station fence lease (`POST /stations/:station/fence`). */
+  acquireStationFence?(this: void): Promise<IgnitionStationFenceRecord>
+  /** Returns the currently acquired Gateway station fence generation, if any. */
+  getStationFenceGeneration?(this: void): number | undefined
+  /** Updates the active Gateway station fence generation forwarded on mutation dispatches. */
+  setStationFenceGeneration?(this: void, generation: number | undefined): void
 }
 
 function readBrowserCsrfCookie(): string | undefined {
@@ -156,6 +169,7 @@ interface GatewayPostConfig {
   readonly maxResponseChars: number
   readonly fetchFn: typeof fetch
   readonly onSessionExpired: (() => void) | undefined
+  readonly getStationFenceGeneration: () => number | undefined
 }
 
 async function fetchWithTimeout(
@@ -231,31 +245,38 @@ function assertExplicitLeaseAlive(lease: TransportLockFence | undefined): void {
   }
 }
 
+function extractLeaseBodyFields(lease: TransportLockFence): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    lockName: lease.lockName,
+    lockOwnerId: lease.ownerId,
+    lockFenceToken: lease.fenceToken,
+  }
+  if (lease.scopeKey !== undefined && lease.scopeKey !== '') {
+    out['scopeKey'] = lease.scopeKey
+  }
+  if (lease.attemptId !== undefined && lease.attemptId !== '') {
+    out['attemptId'] = lease.attemptId
+  }
+  if (lease.revision !== undefined && lease.revision !== '') {
+    out['revision'] = lease.revision
+  }
+  return out
+}
+
 function withLeaseFields(
   body: Readonly<Record<string, unknown>>,
   lease: TransportLockFence | undefined,
   mode?: 'read' | 'mutation',
+  stationFenceGeneration?: number,
 ): Record<string, unknown> {
   const effectiveMode = mode ?? (lease !== undefined ? 'mutation' : undefined)
   return {
     ...body,
     ...(effectiveMode !== undefined ? { mode: effectiveMode } : {}),
-    ...(lease !== undefined
-      ? {
-          lockName: lease.lockName,
-          lockOwnerId: lease.ownerId,
-          lockFenceToken: lease.fenceToken,
-          ...(lease.scopeKey !== undefined && lease.scopeKey !== ''
-            ? { scopeKey: lease.scopeKey }
-            : {}),
-          ...(lease.attemptId !== undefined && lease.attemptId !== ''
-            ? { attemptId: lease.attemptId }
-            : {}),
-          ...(lease.revision !== undefined && lease.revision !== ''
-            ? { revision: lease.revision }
-            : {}),
-        }
+    ...(stationFenceGeneration !== undefined && stationFenceGeneration > 0
+      ? { stationFenceGeneration }
       : {}),
+    ...(lease !== undefined ? extractLeaseBodyFields(lease) : {}),
   }
 }
 
@@ -263,6 +284,9 @@ const NOT_SENT_GATEWAY_CONFLICT_CODES: ReadonlySet<string> = new Set([
   'LOCK_LOST',
   'ATTEMPT_CONFLICT',
   'DISPATCH_ALREADY_ADMITTED',
+  'STALE_FENCE_TOKEN',
+  'STATION_FENCE_HELD',
+  'STATIC_HEARTBEAT',
 ])
 
 async function postGatewayJson(
@@ -274,7 +298,12 @@ async function postGatewayJson(
 ): Promise<unknown> {
   const lease = dispatchOptions?.fence
   assertExplicitLeaseAlive(lease)
-  const payloadBody = withLeaseFields(body, lease, dispatchOptions?.mode)
+  const payloadBody = withLeaseFields(
+    body,
+    lease,
+    dispatchOptions?.mode,
+    cfg.getStationFenceGeneration(),
+  )
   let conflictRejection: { readonly code: string; readonly message: string } | undefined
   const interceptingFetch: typeof fetch = async (input, init) => {
     const res = await cfg.fetchFn(input, init)
@@ -410,6 +439,7 @@ async function postGatewayFiles(
         },
         lease,
         fileOptions?.mode,
+        cfg.getStationFenceGeneration(),
       ),
     ),
   )
@@ -516,6 +546,66 @@ function buildConfirmedReauthUser(
  * (`/data/e1-stacks/*`), preserving `X-CSRF-Token` auth, `444` expiry handling, and
  * `OutcomeUnknownError` semantics on uncertain writes.
  */
+function parseStationFenceResponse(
+  responseStatus: number,
+  responseOk: boolean,
+  parsed: unknown,
+  stationKey: string,
+): IgnitionStationFenceRecord {
+  throwIfGatewayLockLost(responseStatus, parsed, undefined)
+  if (!responseOk || typeof parsed !== 'object' || parsed === null) {
+    throw new JdeError('rejected', {
+      message: `Ignition Gateway refused station fence acquisition (HTTP ${responseStatus}).`,
+      status: responseStatus,
+      domainCode: 'STATION_FENCE_HELD',
+      dispatch: 'not-sent',
+    })
+  }
+  const rec = parsed as Record<string, unknown>
+  const generation = typeof rec['generation'] === 'number' ? rec['generation'] : 0
+  if (!Number.isFinite(generation) || generation <= 0) {
+    throw new JdeError('rejected', {
+      message: 'Ignition Gateway returned an invalid station fence generation.',
+      status: responseStatus,
+      domainCode: 'STALE_FENCE_TOKEN',
+      dispatch: 'not-sent',
+    })
+  }
+  return {
+    stationKey: readNonEmptyRecString(rec, 'stationKey') ?? stationKey,
+    sessionId: readNonEmptyRecString(rec, 'sessionId') ?? '',
+    generation,
+    updatedAtMs: typeof rec['updatedAtMs'] === 'number' ? rec['updatedAtMs'] : Date.now(),
+  }
+}
+
+async function acquireGatewayStationFence(
+  cfg: GatewayPostConfig,
+): Promise<IgnitionStationFenceRecord> {
+  const response = await fetchWithTimeout(
+    cfg.fetchFn,
+    `${cfg.basePath}/stations/${encodeURIComponent(cfg.stationKey)}/fence`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: buildGatewayHeaders(cfg, true),
+      body: JSON.stringify({ stationKey: cfg.stationKey }),
+    },
+    cfg.timeoutMs,
+    'station fence acquisition',
+  )
+  if (response.status === 444 || response.status === 401) {
+    cfg.onSessionExpired?.()
+    throw new AisSessionExpiredError(
+      'Your JD Edwards session on the Ignition Gateway expired. Sign in again to continue.',
+      response.status,
+    )
+  }
+  const text = await readBoundedText(response, cfg.maxResponseChars)
+  const parsed = parseGatewayJson(text, 'station fence acquisition')
+  return parseStationFenceResponse(response.status, response.ok, parsed, cfg.stationKey)
+}
+
 export function createIgnitionGatewayClient(
   options: IgnitionGatewayClientOptions,
 ): IgnitionGatewayEnterpriseOne {
@@ -523,6 +613,7 @@ export function createIgnitionGatewayClient(
   const connectionProfile = options.connectionProfile?.trim() || 'default'
   const stationKey = options.stationKey?.trim() || 'hmi-station'
   const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis)
+  let stationFenceGeneration: number | undefined
   const cfg: GatewayPostConfig = {
     basePath,
     connectionProfile,
@@ -532,6 +623,7 @@ export function createIgnitionGatewayClient(
     maxResponseChars: options.maxResponseChars ?? RESPONSE_CHARS_MAX,
     fetchFn,
     onSessionExpired: options.onSessionExpired,
+    getStationFenceGeneration: () => stationFenceGeneration,
   }
   let currentUser: EnterpriseUser = { ...options.user }
 
@@ -611,6 +703,17 @@ export function createIgnitionGatewayClient(
     },
     checkHealth(): Promise<IgnitionGatewayHealth> {
       return fetchGatewayHealth(cfg)
+    },
+    getStationFenceGeneration(): number | undefined {
+      return stationFenceGeneration
+    },
+    setStationFenceGeneration(generation: number | undefined): void {
+      stationFenceGeneration = generation
+    },
+    async acquireStationFence(): Promise<IgnitionStationFenceRecord> {
+      const record = await acquireGatewayStationFence(cfg)
+      stationFenceGeneration = record.generation
+      return record
     },
   }
 }

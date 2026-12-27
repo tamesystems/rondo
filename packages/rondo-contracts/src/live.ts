@@ -6,6 +6,7 @@ import {
   buildStackTrustManifest,
   stringifyStackTrustManifest,
   TRUST_MANIFEST_GLOBAL,
+  trustManifestToVerifyOptions,
   type EnterpriseOne,
   type OrchestrationClient,
   type StackTrustManifest,
@@ -195,6 +196,7 @@ interface StudioQuickPublishFormShape {
   readonly reviewedEnvelope: SessionExecutionEnvelope
   readonly journalStore: NonNullable<PublishStackOptions['journalStore']>
   readonly admit: () => boolean
+  readonly trustManifest?: StackTrustManifest | undefined
 }
 
 interface StudioQuickPublishOptionsShape {
@@ -238,6 +240,7 @@ function studioQuickPublishForm(input: {
   readonly targetEnv: string
   readonly reviewedLiveText: string | null
   readonly env: ReturnType<typeof createMemoryStackRuntimeEnv>
+  readonly trustManifest?: StackTrustManifest | undefined
 }): StudioQuickPublishFormShape {
   const enterpriseOne: EnterpriseOne = {
     user: { userId: 'CONTRACTS_CHECK', environment: input.targetEnv, role: '*ALL' },
@@ -264,6 +267,7 @@ function studioQuickPublishForm(input: {
     reviewedEnvelope,
     journalStore: createContractJournalStore(input.env),
     admit: () => true,
+    ...(input.trustManifest !== undefined ? { trustManifest: input.trustManifest } : {}),
   }
 }
 
@@ -577,6 +581,7 @@ function captureStudioPromotion(options: {
   readonly signing: StackSigningConfig | undefined
   readonly reviewedLiveText: string | null
   readonly env: ReturnType<typeof createMemoryStackRuntimeEnv>
+  readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
 }): PublishStackOptions {
   return {
     category: 'Operations',
@@ -588,6 +593,7 @@ function captureStudioPromotion(options: {
     reviewedLiveText: options.reviewedLiveText,
     env: options.env,
     ...(options.signing === undefined ? {} : { signing: options.signing }),
+    ...(options.verifyOptions === undefined ? {} : { verifyOptions: options.verifyOptions }),
   }
 }
 
@@ -605,6 +611,15 @@ async function capturePublish(options: CapturePublishOptions): Promise<CapturedP
     return {}
   }
   return capturePublishForProfile(options, profile)
+}
+
+function promotionVerifyOptionsForCell(
+  cell: ContractCell,
+  signing: StackSigningConfig | undefined,
+): VerifyStackEnvelopeOptions | undefined {
+  return signing !== undefined
+    ? trustManifestToVerifyOptions(trustManifestForCell(cell))
+    : undefined
 }
 
 async function capturePublishForProfile(
@@ -655,6 +670,7 @@ async function capturePublishForProfile(
       signing,
       reviewedLiveText,
       env,
+      verifyOptions: promotionVerifyOptionsForCell(options.cell, signing),
     })
     const result = await publishJdeStackSpec(client, CONTRACT_SPEC, publishOptions)
     if (result.status !== 'success' || capturedSpec === undefined) {
@@ -677,6 +693,7 @@ async function capturePublishForProfile(
     targetEnv: studioTargetEnv(profile),
     reviewedLiveText,
     env,
+    trustManifest: trustManifestForCell(options.cell),
   })
   const publishOptions = quickPublish.buildStudioQuickPublishOptions(form)
   const result = await quickPublish.publishStudioQuickStack(form)

@@ -246,7 +246,7 @@ function buildReadOnlyClientMembrane(
   const hasCallAis = typeof baseClient.callAISService === 'function'
   const baseDiscover = baseClient.discover?.bind(baseClient)
   const baseCapabilities = baseClient.capabilities?.bind(baseClient)
-  return Object.freeze({
+  const client: OrchestrationClient = {
     supportsDispatchBarrier: true as const,
     ...(baseClient.supportsOrchestrationVersion === true
       ? { supportsOrchestrationVersion: true as const }
@@ -301,7 +301,11 @@ function buildReadOnlyClientMembrane(
       : {}),
     ...(baseDiscover !== undefined ? { discover: () => baseDiscover() } : {}),
     ...(baseCapabilities !== undefined ? { capabilities: () => baseCapabilities() } : {}),
-  })
+  }
+  const rootSym = Symbol.for('rondo.rootOrchestrationClient')
+  const rootClient = (baseClient as unknown as Record<symbol, unknown>)[rootSym] ?? baseClient
+  Object.defineProperty(client, rootSym, { value: rootClient, enumerable: false })
+  return Object.freeze(client)
 }
 
 /**
@@ -311,6 +315,22 @@ function buildReadOnlyClientMembrane(
  * absent or throws `JdeConfigurationError` (`dispatch: 'not-sent'`) with zero calls to the
  * underlying client.
  */
+const ROOT_ORCHESTRATION_CLIENT_SYMBOL = Symbol.for('rondo.rootOrchestrationClient')
+
+function attachRootOrchestrationClient(
+  target: OrchestrationClient,
+  source: OrchestrationClient,
+): void {
+  const rootClient =
+    (source as unknown as Record<symbol, unknown>)[ROOT_ORCHESTRATION_CLIENT_SYMBOL] ?? source
+  if (!(ROOT_ORCHESTRATION_CLIENT_SYMBOL in target) && Object.isExtensible(target)) {
+    Object.defineProperty(target, ROOT_ORCHESTRATION_CLIENT_SYMBOL, {
+      value: rootClient,
+      enumerable: false,
+    })
+  }
+}
+
 export function createReadOnlyHostMembrane(
   enterpriseOne: EnterpriseOne,
   reasonOrOptions?: string | ReadOnlyHostMembraneOptions,
@@ -332,6 +352,7 @@ export function createReadOnlyHostMembrane(
     options.wrapReadOnlyClient !== undefined
       ? options.wrapReadOnlyClient(readOnlyClient)
       : readOnlyClient
+  attachRootOrchestrationClient(effectiveClient, enterpriseOne.client)
   const readCafeOne =
     options.readCafeOneInterconnect ?? enterpriseOne.readCafeOneInterconnect?.bind(enterpriseOne)
   const subscribeCafeOne = enterpriseOne.subscribeCafeOneInterconnect?.bind(enterpriseOne)

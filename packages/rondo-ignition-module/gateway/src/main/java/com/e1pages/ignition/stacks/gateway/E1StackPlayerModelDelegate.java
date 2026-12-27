@@ -32,8 +32,6 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
   private final AisSessionVault sessionVault;
   private final TagAllowlistPolicy gatewayTagPolicy;
   private final CheckpointStore checkpointStore;
-  private final java.util.concurrent.ConcurrentHashMap<String, Long> lastHeartbeatCounters =
-      new java.util.concurrent.ConcurrentHashMap<>();
   private volatile String boundSessionId = "";
   private volatile String boundUserId = "";
   private volatile String boundEnvironment = "";
@@ -198,23 +196,10 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
             ? payload.get("stationFenceGeneration").getAsLong()
             : 0L;
 
-    if (checkpointStore != null && !stationKey.isEmpty()) {
-      Optional<CheckpointStore.StationFenceRecord> activeFence =
-          checkpointStore.getStationFence(stationKey);
-      if (activeFence.isPresent()) {
-        CheckpointStore.StationFenceRecord fence = activeFence.get();
-        if (fence.activeSessionId().isEmpty()
-            || !fence.activeSessionId().equals(boundSessionId)
-            || (suppliedFenceGen > 0L && suppliedFenceGen != fence.generation())) {
-          rejectWrite(
-              tagKey,
-              requestId,
-              "STALE_FENCE_TOKEN: Station '"
-                  + stationKey
-                  + "' fence lease belongs to another session or was force-unlocked.");
-          return;
-        }
-      }
+    String stationFenceErr = verifyStationFence(stationKey, suppliedFenceGen);
+    if (stationFenceErr != null) {
+      rejectWrite(tagKey, requestId, stationFenceErr);
+      return;
     }
 
     if (checkpointStore != null
@@ -241,6 +226,14 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
     if (!decision.allowed()) {
       log.warnf("Blocked Perspective writeTag for '%s': %s", tagKey, decision.reason());
       rejectWrite(tagKey, requestId, decision.reason());
+      return;
+    }
+
+    // Revalidate the Gateway station fence immediately before writeAsync to close the TOCTOU
+    // window while the asynchronous PLC tag read above was in flight.
+    String recheckFenceErr = verifyStationFence(stationKey, suppliedFenceGen);
+    if (recheckFenceErr != null) {
+      rejectWrite(tagKey, requestId, recheckFenceErr);
       return;
     }
 
@@ -346,13 +339,21 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
           if (!(val instanceof Number num)) {
             return "STATIC_HEARTBEAT: PLC heartbeat tag '" + key + "' must be an incrementing number.";
           }
-          long current = num.longValue();
-          String counterKey = (stationKey != null ? stationKey.trim() : "") + "::" + key;
-          Long prev = lastHeartbeatCounters.get(counterKey);
-          if (current <= 0L || (prev != null && current <= prev)) {
-            return "STATIC_HEARTBEAT: PLC heartbeat tag '" + key + "' did not increment.";
+          if (checkpointStore == null) {
+            return "STATIC_HEARTBEAT: Station heartbeat store unavailable; PLC write blocked.";
           }
-          lastHeartbeatCounters.put(counterKey, current);
+          long current = num.longValue();
+          CheckpointStore.HeartbeatCheckResult hb =
+              checkpointStore.verifyAndAdvanceHeartbeat(stationKey, key, current);
+          if (hb.status() != CheckpointStore.HeartbeatCheckStatus.INCREMENTED) {
+            return hb.status() == CheckpointStore.HeartbeatCheckStatus.BASELINE_PENDING
+                ? "STATIC_HEARTBEAT: PLC heartbeat tag '"
+                    + key
+                    + "' established baseline counter "
+                    + current
+                    + "; awaiting next incrementing sample."
+                : "STATIC_HEARTBEAT: PLC heartbeat tag '" + key + "' did not increment.";
+          }
           latestHeartbeat = current;
           latestHbTs = ts;
         }
@@ -374,6 +375,33 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
       }
       return "Gateway could not verify server PLC tag quality before tag write: " + ex.getMessage();
     }
+  }
+
+  private String verifyStationFence(String stationKey, long suppliedFenceGen) {
+    if (checkpointStore == null || stationKey == null || stationKey.isEmpty() || boundSessionId.isEmpty()) {
+      return "STALE_FENCE_TOKEN: Station fence enforcement requires an active Perspective session and Gateway checkpoint store.";
+    }
+    if (suppliedFenceGen <= 0L) {
+      return "STALE_FENCE_TOKEN: PLC tag write for station '"
+          + stationKey
+          + "' requires a positive Gateway stationFenceGeneration.";
+    }
+    Optional<CheckpointStore.StationFenceRecord> activeFence =
+        checkpointStore.getStationFence(stationKey);
+    if (activeFence.isEmpty()) {
+      return "STALE_FENCE_TOKEN: Station '"
+          + stationKey
+          + "' has no active Gateway station fence lease.";
+    }
+    CheckpointStore.StationFenceRecord fence = activeFence.get();
+    if (fence.activeSessionId().isEmpty()
+        || !fence.activeSessionId().equals(boundSessionId)
+        || suppliedFenceGen != fence.generation()) {
+      return "STALE_FENCE_TOKEN: Station '"
+          + stationKey
+          + "' fence lease belongs to another session or was force-unlocked.";
+    }
+    return null;
   }
 
   private void rejectWrite(String tagKey, String requestId, String reason) {

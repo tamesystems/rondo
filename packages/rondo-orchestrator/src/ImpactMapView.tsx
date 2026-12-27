@@ -639,7 +639,9 @@ function ImpactExport(
   }
   return () => (
     <div mix={[headRow, pushedRight]}>
-      <span role="status">{status}</span>
+      <span role="status" mix={statusText}>
+        {status}
+      </span>
       <Button size="sm" variant="secondary" onPress={() => void copy()}>
         Copy impact list
       </Button>
@@ -654,8 +656,9 @@ function ImpactExport(
         mix={[button.secondary, button.small]}
         download={handle.props.fileName.replace(/\.csv$/, '-checklist.md')}
         href={`data:text/markdown;charset=utf-8,${encodeURIComponent(handle.props.checklistMd)}`}
+        title="Download manual impact checklist"
       >
-        Download checklist
+        Checklist
       </a>
     </div>
   )
@@ -704,7 +707,7 @@ const mapHead = css({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
   alignItems: 'center',
-  gap: '2px 16px',
+  gap: '2px 8px',
   padding: '12px',
   [WIDE]: { gridTemplateColumns: 'minmax(0, 1fr) auto' },
   borderBottom: `1px solid ${color.border}`,
@@ -723,16 +726,20 @@ const headRow = css({
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
-  gap: '6px 12px',
+  gap: '4px 8px',
   listStyle: 'none',
   margin: 0,
   padding: 0,
   fontSize: typeScale.xs,
   color: color.textSecondary,
 })
+const statusText = css({
+  '&:empty': { display: 'none' },
+})
 const pushedRight = css({
   justifyContent: 'flex-end',
-  [WIDE]: { gridColumn: 2, gridRow: '1 / span 2' },
+  gap: '4px',
+  [WIDE]: { gridColumn: 2, gridRow: '1 / span 2', flexWrap: 'nowrap' },
 })
 const iconLabel = css({ display: 'flex', alignItems: 'center', gap: '4px' })
 // A short bar in the node's own border, the edge it explains: a square reads as an unchecked checkbox.

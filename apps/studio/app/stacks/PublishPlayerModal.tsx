@@ -1,6 +1,6 @@
 import { css, type Handle } from 'remix/component'
 
-import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import type { EnterpriseOne, StackTrustManifest } from '@tamesystems/rondo-host'
 import {
   buildCncRunbookMarkdown,
   buildSessionExecutionEnvelope,
@@ -43,13 +43,14 @@ import {
   SuggestField,
 } from './PromotionWizardModal.tsx'
 import { publishStudioQuickStack } from './quick-publish.ts'
-import { resolveStudioPinnedPublicKeys, saveSigningPublicKey } from './signing-pins.ts'
+import { resolveStudioTrustPolicy, saveSigningPublicKey } from './signing-pins.ts'
 import { resolveStudioCatalogJournal } from './studio-catalog-journal.ts'
 import { listSnapshots, saveSnapshot } from './studio/snapshots.ts'
 
 export interface PublishPlayerModalProps {
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
+  readonly trustManifest?: StackTrustManifest | undefined
   readonly onClose: () => void
 }
 
@@ -369,6 +370,7 @@ function executePromotion(
   spec: StackSpec,
   enterpriseOne: EnterpriseOne,
   onRender: () => void,
+  trustManifest?: StackTrustManifest,
 ): void {
   if (st.publishing) {
     return
@@ -416,6 +418,7 @@ function executePromotion(
     reviewedEnvelope,
     journalStore: journal.store,
     admit: () => st.opGen === opGen,
+    ...(trustManifest !== undefined ? { trustManifest } : {}),
   })
     .then((res) => {
       if (st.opGen !== opGen) {
@@ -638,6 +641,68 @@ function renderPublishDialogBody(options: {
   )
 }
 
+function startPublishLiveReview(options: {
+  readonly st: PromotionFormState
+  readonly props: PublishPlayerModalProps
+  readonly isCurrent: () => boolean
+  readonly onRender: () => void
+}): void {
+  const { st, props, isCurrent, onRender } = options
+  const { spec, enterpriseOne, trustManifest } = props
+  st.reviewStatus = 'checking'
+  st.reviewMessage = undefined
+  st.reviewedLiveText = undefined
+  st.reviewedEnvelope = undefined
+  const actualEnv = normalizeEnvironment(enterpriseOne.user.environment)
+  if (actualEnv !== st.targetEnv) {
+    st.reviewStatus = 'error'
+    st.reviewMessage = `Connected environment is ${actualEnv || 'unknown'}, which does not match selected target ${st.targetEnv}. Select ${actualEnv || 'the connected environment'} or reconnect to the intended environment before publishing. Nothing was sent to JD Edwards.`
+    onRender()
+    return
+  }
+  const trustPolicy = resolveStudioTrustPolicy(st.targetEnv, {
+    trustManifest,
+    signingKeyId: st.signingKeyId,
+    signingPrivateKeyHex: st.signingPrivateKeyHex,
+    generatedPublicKeyHex: st.generatedSigningPublicKeyHex,
+    allowSelfDerivedPin: isNonProductionJdeEnvironment(st.targetEnv),
+  })
+  if (!trustPolicy.ok) {
+    st.reviewStatus = 'error'
+    st.reviewMessage = `${trustPolicy.error} Nothing was sent to JD Edwards.`
+    onRender()
+    return
+  }
+  void loadJdeStackRevision(enterpriseOne.client, spec.meta.id, DEFAULT_STACK_CATALOG_CONFIG, {
+    ...resolveHostTrustPolicy(st.targetEnv),
+    ...trustPolicy.verifyOptions,
+    environment: st.targetEnv,
+    ...(isNonProductionJdeEnvironment(st.targetEnv) ? { requireSignature: false } : {}),
+  })
+    .then((revision) => {
+      if (!isCurrent()) {
+        return
+      }
+      st.reviewedLiveText = revision.rawText
+      st.liveSpec = revision.spec
+      st.reviewedEnvelope = buildSessionExecutionEnvelope({
+        spec,
+        enterpriseOne,
+        environment: st.targetEnv,
+      })
+      st.reviewStatus = 'ready'
+      onRender()
+    })
+    .catch((caught: unknown) => {
+      if (!isCurrent()) {
+        return
+      }
+      st.reviewStatus = 'error'
+      st.reviewMessage = `Could not read the live app before publishing: ${caught instanceof Error ? caught.message : String(caught)}`
+      onRender()
+    })
+}
+
 /** Mode A governance & promotion dialog: diffs against baseline, enforces CNC sign-off for PY/PD, and publishes to E1 Player. */
 export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
   const st: PromotionFormState = {
@@ -671,53 +736,13 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
   let reviewGen = 0
 
   const loadLiveReview = () => {
-    const { spec, enterpriseOne } = handle.props
     const gen = ++reviewGen
-    st.reviewStatus = 'checking'
-    st.reviewMessage = undefined
-    st.reviewedLiveText = undefined
-    st.reviewedEnvelope = undefined
-    const actualEnv = normalizeEnvironment(enterpriseOne.user.environment)
-    if (actualEnv !== st.targetEnv) {
-      st.reviewStatus = 'error'
-      st.reviewMessage = `Connected environment is ${actualEnv || 'unknown'}, which does not match selected target ${st.targetEnv}. Select ${actualEnv || 'the connected environment'} or reconnect to the intended environment before publishing. Nothing was sent to JD Edwards.`
-      onRender()
-      return
-    }
-    const pinnedKeys = resolveStudioPinnedPublicKeys({
-      signingKeyId: st.signingKeyId,
-      signingPrivateKeyHex: st.signingPrivateKeyHex,
-      generatedPublicKeyHex: st.generatedSigningPublicKeyHex,
+    startPublishLiveReview({
+      st,
+      props: handle.props,
+      isCurrent: () => gen === reviewGen && !handle.signal.aborted,
+      onRender,
     })
-    void loadJdeStackRevision(enterpriseOne.client, spec.meta.id, DEFAULT_STACK_CATALOG_CONFIG, {
-      ...resolveHostTrustPolicy(
-        st.targetEnv,
-        pinnedKeys !== undefined ? { publicKeys: pinnedKeys } : undefined,
-      ),
-      ...(isNonProductionJdeEnvironment(st.targetEnv) ? { requireSignature: false } : {}),
-    })
-      .then((revision) => {
-        if (gen !== reviewGen || handle.signal.aborted) {
-          return
-        }
-        st.reviewedLiveText = revision.rawText
-        st.liveSpec = revision.spec
-        st.reviewedEnvelope = buildSessionExecutionEnvelope({
-          spec,
-          enterpriseOne,
-          environment: st.targetEnv,
-        })
-        st.reviewStatus = 'ready'
-        onRender()
-      })
-      .catch((caught: unknown) => {
-        if (gen !== reviewGen || handle.signal.aborted) {
-          return
-        }
-        st.reviewStatus = 'error'
-        st.reviewMessage = `Could not read the live app before publishing: ${caught instanceof Error ? caught.message : String(caught)}`
-        onRender()
-      })
   }
   handle.queueTask(() => loadLiveReview())
 
@@ -765,7 +790,7 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
           onClose,
           onSubmit: () => {
             if (!disableSubmit) {
-              executePromotion(st, spec, enterpriseOne, onRender)
+              executePromotion(st, spec, enterpriseOne, onRender, handle.props.trustManifest)
             }
           },
         })}

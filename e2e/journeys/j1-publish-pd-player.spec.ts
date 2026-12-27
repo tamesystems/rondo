@@ -27,7 +27,7 @@ const JAS_TRUST = {
   publicKeys: { 'pd-key': 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a' },
   allowedEnvironments: ['JPD920'],
 }
-const KEY_ID = 'pd-key-2026'
+const KEY_ID = 'pd-key'
 
 function canonicalize(value: unknown): string {
   if (Array.isArray(value)) {
@@ -167,20 +167,11 @@ async function promoteToPd(app: ReturnType<Page['frameLocator']>, world: World):
   await dialog.locator('#promo-notes').fill('Initial PD release')
   await dialog.locator('#promo-cnc-review').check()
   await dialog.locator('#promo-signing-key-id').fill(KEY_ID)
-  await dialog.getByRole('button', { name: 'Generate signing key pair' }).click()
-  await dialog.getByRole('button', { name: 'I am the key custodian' }).click()
-  const privateKey = await dialog
-    .getByLabel('Private signing key (copy or download now)')
-    .inputValue()
-  expect(privateKey).toMatch(/^[0-9a-f]{64}$/)
-  const publicKeyText = (await dialog.locator('#promo-signing-public-key').textContent()) ?? ''
-  const publicKeyHex = /[0-9a-f]{64}/.exec(publicKeyText)?.[0]
-  if (publicKeyHex === undefined) {
-    throw new Error(`Signing key UI did not expose a 64-char public key: ${publicKeyText}`)
-  }
+  await dialog.locator('#promo-signing-private-key').fill(JAS_PRIVATE_KEY_HEX)
+  const publicKeyHex = JAS_TRUST.publicKeys['pd-key']
   await dialog.getByRole('button', { name: 'Evaluate plan' }).click()
   await expect(dialog.getByText('Ready to promote')).toBeVisible()
-  await expect(dialog.getByText(/Signed with key pd-key-2026/)).toBeVisible()
+  await expect(dialog.getByText(/Signed with key pd-key/)).toBeVisible()
   const promoteButton = dialog.getByRole('button', { name: 'Promote to PD' })
   await expect(promoteButton).toBeEnabled()
   const publishCommit = world.waitForEvent(

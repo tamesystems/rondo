@@ -303,6 +303,10 @@ describe('Studio catalog publish/rollback guarantees (R9-B)', () => {
       publishOptions(backend.client, {
         environment: 'JPD920',
         signing: { privateKeyHex: keys.privateKeyHex, keyId: 'studio-key' },
+        verifyOptions: {
+          publicKeys: { 'studio-key': keys.publicKeyHex },
+          environment: 'JPD920',
+        },
       }),
     )
     expect(signed.status).toBe('success')

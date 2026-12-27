@@ -16,7 +16,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Pure HTTP route controller for {@code /data/e1-stacks/*}. Enforces authenticated sessions,
@@ -194,7 +193,17 @@ public final class E1StacksRouteCore {
   private final Path trustConfigFile;
   private final TagAllowlistPolicy tagPolicy;
   private final TagQualityReader tagQualityReader;
-  private final ConcurrentHashMap<String, Long> lastHeartbeatCounters = new ConcurrentHashMap<>();
+
+  private static final java.util.Set<String> SUPERVISOR_ROLES =
+      java.util.Set.of(
+          "SUPERVISOR",
+          "PLANT_SUPERVISOR",
+          "SHIFT_SUPERVISOR",
+          "ADMIN",
+          "GATEWAY_ADMIN",
+          "E1_ADMIN",
+          "CONTROLS_ENG",
+          "CONTROLS_ENGINEER");
 
   @FunctionalInterface
   public interface TagQualityReader {
@@ -438,8 +447,17 @@ public final class E1StacksRouteCore {
     if (cleanStation.isEmpty()) {
       return HttpRes.error(400, "BAD_REQUEST", "stationKey is required to acquire a station fence.");
     }
-    CheckpointStore.StationFenceRecord record =
-        checkpointStore.acquireStationFence(cleanStation, req.caller().sessionId());
+    CheckpointStore.StationFenceAcquireResult res =
+        checkpointStore.tryAcquireStationFence(cleanStation, req.caller().sessionId());
+    if (!res.acquired()) {
+      return HttpRes.error(
+          409,
+          "STATION_FENCE_HELD",
+          "Station '"
+              + cleanStation
+              + "' is actively held by another HMI session; supervisor force-unlock is required before taking over.");
+    }
+    CheckpointStore.StationFenceRecord record = res.record();
     JsonObject out = new JsonObject();
     out.addProperty("stationKey", record.stationKey());
     out.addProperty("sessionId", record.activeSessionId());
@@ -452,10 +470,12 @@ public final class E1StacksRouteCore {
     if (role == null || role.isBlank()) {
       return false;
     }
-    String upper = role.trim().toUpperCase(java.util.Locale.ROOT);
-    return upper.contains("SUPERVISOR")
-        || upper.contains("ADMIN")
-        || upper.contains("CONTROLS_ENG");
+    for (String token : role.trim().toUpperCase(java.util.Locale.ROOT).split("[,;\\s]+")) {
+      if (SUPERVISOR_ROLES.contains(token)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Revokes the active station fence across all sessions and records an immutable audit row. */
@@ -496,14 +516,13 @@ public final class E1StacksRouteCore {
     long suppliedGen = readOptionalLong(body, "stationFenceGeneration");
     Optional<CheckpointStore.StationFenceRecord> currentOpt =
         checkpointStore.getStationFence(stationKey);
-    if (currentOpt.isEmpty() && suppliedGen <= 0L) {
-      return null;
-    }
-    if (currentOpt.isEmpty()) {
+    if (currentOpt.isEmpty() || suppliedGen <= 0L) {
       return HttpRes.error(
           409,
           "STALE_FENCE_TOKEN",
-          "Station '" + stationKey + "' has no active Gateway station fence lease.");
+          "Station '"
+              + stationKey
+              + "' requires an active Gateway station fence lease and positive stationFenceGeneration.");
     }
     CheckpointStore.StationFenceRecord current = currentOpt.get();
     String callerSession = req.caller() != null && req.caller().sessionId() != null
@@ -560,21 +579,25 @@ public final class E1StacksRouteCore {
                 + "' must report an incrementing numeric counter; non-numeric or missing heartbeat blocks JDE mutation.");
       }
       long current = num.longValue();
-      String counterKey = (stationKey != null ? stationKey.trim() : "") + "::" + tag.key();
-      Long previous = lastHeartbeatCounters.get(counterKey);
-      if (current <= 0L || (previous != null && current <= previous)) {
-        return HttpRes.error(
-            409,
-            "STATIC_HEARTBEAT",
-            "PLC heartbeat tag '"
-                + tag.key()
-                + "' counter did not increment ("
-                + (previous != null ? previous : 0L)
-                + " -> "
-                + current
-                + "); static or frozen PLC blocks JDE mutation.");
+      CheckpointStore.HeartbeatCheckResult hb =
+          checkpointStore.verifyAndAdvanceHeartbeat(stationKey, tag.key(), current);
+      if (hb.status() != CheckpointStore.HeartbeatCheckStatus.INCREMENTED) {
+        String detail =
+            hb.status() == CheckpointStore.HeartbeatCheckStatus.BASELINE_PENDING
+                ? "PLC heartbeat tag '"
+                    + tag.key()
+                    + "' established baseline counter "
+                    + current
+                    + "; awaiting next incrementing sample before allowing JDE mutation."
+                : "PLC heartbeat tag '"
+                    + tag.key()
+                    + "' counter did not increment ("
+                    + hb.previous()
+                    + " -> "
+                    + hb.current()
+                    + "); static or frozen PLC blocks JDE mutation.";
+        return HttpRes.error(409, "STATIC_HEARTBEAT", detail);
       }
-      lastHeartbeatCounters.put(counterKey, current);
     }
     return null;
   }

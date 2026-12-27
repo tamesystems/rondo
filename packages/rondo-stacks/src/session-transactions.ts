@@ -65,7 +65,13 @@ import type { EffectScope } from './scope-key.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
 import type { PreparedActionEnvelope } from './session-dispatch-gate.ts'
 import { resolveInputs, summarizeInputs } from './session-helpers.ts'
-import { buildDispatchedEffectCommitmentPair } from './session-types.ts'
+import {
+  buildDispatchedEffectCommitmentPair,
+  buildSessionCurrentAuthority,
+  buildSessionEffectCommitment,
+  type ReviewedSessionAuthority,
+} from './session-types.ts'
+import type { EffectCommitment } from './effect-commitment.ts'
 import type {
   BindingExpr,
   MutationBinding,
@@ -342,6 +348,7 @@ function buildTransactionHooks(
   transaction: NonNullable<StackSpec['transactions']>[string],
   e1: EnterpriseOne,
   plan: RP.PersistedRunPlan,
+  reviewedAuthority?: ReviewedSessionAuthority,
 ) {
   const blobStore = resolveBlobStore(host.env)
   return {
@@ -425,6 +432,7 @@ function buildTransactionHooks(
         title: binding.label,
         intent: (attempt.payload as { readonly intent?: unknown } | undefined)?.intent,
         now: host.env.now(),
+        reviewedAuthority,
       })
       return host.withCloseGuard(true, () =>
         invokeMutation(e1, binding, attempt, {
@@ -622,6 +630,7 @@ async function executeTransactionNow(
   runId: string,
   blobRefs: readonly JournalBlobRef[],
   adoption: { state: PlanAdoptionState },
+  reviewedAuthority?: ReviewedSessionAuthority,
 ): Promise<JournalRunRecord | undefined> {
   return host.runWork('work', async (ticket) => {
     const { spec, e1, envelope } = ticket
@@ -651,7 +660,7 @@ async function executeTransactionNow(
     ticket.commit(() => host.setJournalRuns(activeRuns))
     const finalRun = await executeJournalRun(
       run,
-      buildTransactionHooks(host, ticket, spec, tx, e1, initial),
+      buildTransactionHooks(host, ticket, spec, tx, e1, initial, reviewedAuthority),
     )
     ticket.commit(() => {
       reportJournalRunResult(host, finalRun)
@@ -726,7 +735,10 @@ async function runWithStagedBlobs(
 export async function runSessionTransaction(
   host: SessionControllerHost,
   transactionId: string,
-  options?: { readonly forceOfflineQueue?: boolean | undefined },
+  options?: {
+    readonly forceOfflineQueue?: boolean | undefined
+    readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
+  },
 ): Promise<JournalRunRecord | undefined> {
   const tx = resolveTransactionTarget(host, transactionId)
   if (tx === undefined) {
@@ -761,7 +773,14 @@ export async function runSessionTransaction(
     return undefined
   }
   return runWithStagedBlobs(blobStore, runId, blobRefs, (adoption) =>
-    executeTransactionNow(host, transactionId, runId, blobRefs, adoption),
+    executeTransactionNow(
+      host,
+      transactionId,
+      runId,
+      blobRefs,
+      adoption,
+      options?.reviewedAuthority,
+    ),
   )
 }
 
@@ -1445,6 +1464,73 @@ export async function syncSessionQueuedTransactions(
   return synced ?? []
 }
 
+function buildTxReviewedConfirmPayload(
+  host: SessionControllerHost,
+  spec: StackSpec,
+  transactionId: string,
+  tx: NonNullable<StackSpec['transactions']>[string],
+): {
+  readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
+  readonly commitment?: EffectCommitment | undefined
+} {
+  const e1 = host.getEnterpriseOne()
+  if (e1 === undefined) {
+    return {}
+  }
+  const roles = host.context().roles
+  const fallbackRoles = e1.user.role ? [e1.user.role] : []
+  const effectiveRoles = roles !== undefined && roles.length > 0 ? roles : fallbackRoles
+  const base = {
+    spec,
+    environment: e1.user.environment ?? '',
+    targetIdentity: e1.targetIdentity ?? host.env.targetIdentity,
+    userId: e1.user.userId,
+    roles: effectiveRoles,
+    branchPlant: host.getActiveBranchPlant?.(),
+    destination: transactionId,
+    canonicalPayload: { transactionId, steps: tx.steps.length },
+  }
+  const {
+    destination: _dest,
+    canonicalPayload: _payload,
+    ...reviewedAuthority
+  } = buildSessionCurrentAuthority(base)
+  const commitment = buildSessionEffectCommitment({
+    ...base,
+    title: tx.confirmTitle?.trim() || tx.label,
+    now: host.env.now(),
+  })
+  return { reviewedAuthority, commitment }
+}
+
+function promptTxConfirmation(options: {
+  readonly host: SessionControllerHost
+  readonly spec: StackSpec
+  readonly action: Extract<StackAction, { type: 'runTransaction' }>
+  readonly tx: NonNullable<StackSpec['transactions']>[string]
+  readonly remaining: readonly StackAction[]
+  readonly item?: Record<string, unknown> | undefined
+  readonly executeNow: (reviewedAuthority?: ReviewedSessionAuthority) => Promise<boolean>
+}): void {
+  const { host, spec, action, tx, remaining, item, executeNow } = options
+  const { reviewedAuthority, commitment } = buildTxReviewedConfirmPayload(
+    host,
+    spec,
+    action.transactionId,
+    tx,
+  )
+  host.promptConfirm({
+    title: tx.confirmTitle?.trim() || `Run ${tx.label}?`,
+    message: tx.confirmMessage?.trim() || `Execute all ${tx.steps.length} steps in JD Edwards?`,
+    actionLabel: tx.confirmActionLabel?.trim() || tx.label,
+    facts: [{ key: 'Transaction', value: `${tx.label} (${tx.steps.length} steps)` }],
+    ...(commitment !== undefined ? { commitment } : {}),
+    run: () => executeNow(reviewedAuthority),
+    remaining,
+    item,
+  })
+}
+
 export async function runSessionTransactionAction(
   host: SessionControllerHost,
   spec: StackSpec,
@@ -1456,9 +1542,12 @@ export async function runSessionTransactionAction(
   if (tx === undefined) {
     return false
   }
-  const needsConfirm = Boolean(action.confirm || tx.confirmMessage?.trim())
-  const executeNow = async (): Promise<boolean> => {
-    const result = await runSessionTransaction(host, action.transactionId)
+  const executeNow = async (reviewedAuthority?: ReviewedSessionAuthority): Promise<boolean> => {
+    const result = await runSessionTransaction(
+      host,
+      action.transactionId,
+      reviewedAuthority !== undefined ? { reviewedAuthority } : undefined,
+    )
     const ok = result?.status === 'completed' || result?.status === 'queued'
     if (ok && action.onSuccess) {
       return (await host.runActions(action.onSuccess, item)) === 'completed'
@@ -1468,15 +1557,8 @@ export async function runSessionTransactionAction(
     }
     return ok
   }
-  if (needsConfirm) {
-    host.promptConfirm({
-      title: tx.confirmTitle?.trim() || `Run ${tx.label}?`,
-      message: tx.confirmMessage?.trim() || `Execute all ${tx.steps.length} steps in JD Edwards?`,
-      actionLabel: tx.confirmActionLabel?.trim() || tx.label,
-      run: executeNow,
-      remaining,
-      item,
-    })
+  if (action.confirm || tx.confirmMessage?.trim()) {
+    promptTxConfirmation({ host, spec, action, tx, remaining, item, executeNow })
     return false
   }
   return executeNow()
@@ -1609,6 +1691,7 @@ function verifyOfflineEntryEnvelopeAndPep(options: {
   const pep = enforceSessionApprovalPep({
     spec: options.spec,
     bindingKey: options.entry.bindingKey,
+    decision: options.entry.approvalDecision,
     resolvedInputs: options.entry.resolvedInputs,
     ctx: options.host.context(),
     envelope: options.currentEnvelope,
@@ -1640,6 +1723,7 @@ function assertOfflineMutationPepAtDispatch(options: {
   const pep = enforceSessionApprovalPep({
     spec: options.spec,
     bindingKey: options.entry.bindingKey,
+    decision: options.entry.approvalDecision,
     resolvedInputs: options.entry.resolvedInputs,
     ctx: options.host.context(),
     envelope: options.envelope,

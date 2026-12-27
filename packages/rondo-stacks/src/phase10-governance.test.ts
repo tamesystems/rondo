@@ -176,6 +176,11 @@ describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & 
       environment: 'JPD920',
       notes: 'Verified in PY',
       signing: { privateKeyHex: keys.privateKeyHex, keyId: 'key-2026' },
+      verifyOptions: {
+        publicKeys: { 'key-2026': keys.publicKeyHex },
+        environment: 'JPD920',
+        requireSignature: true,
+      },
       journalStore,
       reviewedLiveText: null,
     })

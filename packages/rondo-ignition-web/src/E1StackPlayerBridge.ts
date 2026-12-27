@@ -368,6 +368,8 @@ export class E1StackPlayerBridge extends React.Component<
   #sessionIdentity: E1StackPlayerProps['user']
   #previousHeartbeat: HeartbeatSample | undefined
   #latestServerSnapshot: ParsedServerSnapshot | undefined
+  #stationFenceGeneration: number | undefined
+  #acquireStationFence: (() => Promise<number | undefined>) | undefined
   #pendingTagWrites = new Map<string, PendingTagWrite>()
   #tagWriteSeq = 0
 
@@ -482,13 +484,27 @@ export class E1StackPlayerBridge extends React.Component<
     return this.#requestGatewayTagWrite(tagKey, value)
   }
 
-  #requestGatewayTagWrite(tagKey: string, value: unknown): Promise<TagWriteResult> {
+  async #requestGatewayTagWrite(tagKey: string, value: unknown): Promise<TagWriteResult> {
     const delegate = this.props.store?.delegate
     if (delegate === undefined) {
-      return Promise.resolve({
+      return {
         status: 'rejected',
         message: COMPONENT_STORE_DELEGATE_UNAVAILABLE_MESSAGE,
-      })
+      }
+    }
+    let stationFenceGeneration = this.#stationFenceGeneration
+    if (stationFenceGeneration === undefined && this.#acquireStationFence !== undefined) {
+      try {
+        stationFenceGeneration = await this.#acquireStationFence()
+        if (stationFenceGeneration !== undefined && stationFenceGeneration > 0) {
+          this.#stationFenceGeneration = stationFenceGeneration
+        }
+      } catch (caught: unknown) {
+        return {
+          status: 'rejected',
+          message: `Could not acquire Gateway station fence before writing tag "${tagKey}": ${caught instanceof Error ? caught.message : String(caught)}`,
+        }
+      }
     }
     this.#tagWriteSeq += 1
     const requestId = `tagw-${this.#tagWriteSeq}-${Date.now().toString(36)}`
@@ -501,7 +517,14 @@ export class E1StackPlayerBridge extends React.Component<
       }, GATEWAY_TAG_WRITE_TIMEOUT_MS)
       this.#pendingTagWrites.set(requestId, { tagKey, resolve, timer })
       try {
-        delegate.fireEvent('writeTag', { tagKey, value, requestId })
+        delegate.fireEvent('writeTag', {
+          tagKey,
+          value,
+          requestId,
+          ...(stationFenceGeneration !== undefined && stationFenceGeneration > 0
+            ? { stationFenceGeneration }
+            : {}),
+        })
       } catch (caught: unknown) {
         this.#settlePendingTagWrite(requestId, {
           status: 'rejected',
@@ -526,6 +549,14 @@ export class E1StackPlayerBridge extends React.Component<
     const playerProps: E1StackPlayerProps = {
       ...this.props.props,
       ...(mergedUser !== undefined ? { user: mergedUser } : {}),
+      onStationFenceAcquired: (gen) => {
+        this.#stationFenceGeneration = gen
+        this.props.props.onStationFenceAcquired?.(gen)
+      },
+      registerAcquireStationFence: (acquire) => {
+        this.#acquireStationFence = acquire
+        this.props.props.registerAcquireStationFence?.(acquire)
+      },
       ...(this.props.props.snapshotGuardInput === undefined &&
       this.#latestServerSnapshot !== undefined
         ? { snapshotGuardInput: () => this.#buildSnapshotGuardInput() }

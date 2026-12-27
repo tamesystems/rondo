@@ -262,6 +262,7 @@ import {
   matchesReadback,
   maybeBuildConfirmationCommitment,
   ReactiveQueryFailureError,
+  refreshApprovalPolicyContext,
   type AcknowledgeReconcileOptions,
   type AcknowledgeRecoveredBulkOptions,
   type ActionRunOutcome,
@@ -4342,32 +4343,7 @@ export class StackSession {
     }
   }
 
-  #enforceMutationApprovalPep(
-    ticket: SessionWorkTicket,
-    action: CallAction,
-    binding: MutationBinding,
-    resolvedInputs: Readonly<Record<string, unknown>>,
-    startedAt: number,
-    item?: Record<string, unknown>,
-  ): boolean {
-    const pep = enforceSessionApprovalPep({
-      spec: ticket.spec,
-      bindingKey: action.binding,
-      decision: action.approvalDecision,
-      resolvedInputs,
-      ctx: this.context(item),
-      envelope: ticket.envelope,
-      nowMs: startedAt,
-    })
-    if (pep.allowed) {
-      return true
-    }
-    this.#notice = { status: 'failure', headline: `${binding.label} blocked`, guidance: pep.reason }
-    this.#onChange()
-    return false
-  }
-
-  #prepareMutationUnit(
+  async #prepareMutationUnit(
     action: CallAction,
     binding: MutationBinding,
     prepared: {
@@ -4378,42 +4354,79 @@ export class StackSession {
     ticket: SessionWorkTicket,
     dispatchedSpecId: string,
     startedAt: number,
-    item?: Record<string, unknown>,
-  ): PreparedDispatchUnit | undefined {
-    if (
-      !this.#enforceMutationApprovalPep(
-        ticket,
-        action,
-        binding,
-        prepared.resolvedInputs,
-        startedAt,
-        item,
-      )
-    ) {
-      return undefined
+    item: Record<string, unknown> | undefined,
+    hasCommitment: boolean,
+  ): Promise<{ readonly unit?: PreparedDispatchUnit | undefined; readonly stale: boolean }> {
+    const refreshed = await refreshApprovalPolicyContext({
+      e1: ticket.e1,
+      spec: ticket.spec,
+      bindingKey: action.binding,
+      actionInputs: action.inputs,
+      currentResolvedInputs: prepared.resolvedInputs,
+      hasCommitment,
+      baseCtx: this.context(item),
+      isCurrent: () => ticket.isCurrent(),
+      onRefreshedState: (key, value) =>
+        ticket.commit(() => {
+          this.#state = { ...this.#state, [key]: value }
+        }),
+    })
+    if (!refreshed.ok) {
+      if (!refreshed.stale) {
+        ticket.commit(() => {
+          this.#notice = {
+            status: 'failure',
+            headline: `${binding.label} blocked`,
+            guidance: refreshed.reason,
+          }
+          this.#onChange()
+        })
+      }
+      return { stale: refreshed.stale }
+    }
+    const pep = enforceSessionApprovalPep({
+      spec: ticket.spec,
+      bindingKey: action.binding,
+      decision: action.approvalDecision,
+      resolvedInputs: prepared.resolvedInputs,
+      ctx: refreshed.ctx,
+      envelope: ticket.envelope,
+      nowMs: startedAt,
+    })
+    if (!pep.allowed) {
+      this.#notice = {
+        status: 'failure',
+        headline: `${binding.label} blocked`,
+        guidance: pep.reason,
+      }
+      this.#onChange()
+      return { stale: false }
     }
     const reconcileInputs =
       binding.reconcileBinding?.inputs !== undefined
-        ? resolveInputs(binding.reconcileBinding.inputs, this.context(item))
+        ? resolveInputs(binding.reconcileBinding.inputs, refreshed.ctx)
         : undefined
     const intent = compileBindingWriteIntent(binding, prepared.resolvedInputs, {
       preparedPayload: prepared.payload,
     })
-    return createPreparedDispatchUnit({
-      specId: dispatchedSpecId,
-      branchPlant: ticket.branchPlant,
-      bindingKey: action.binding,
-      orchestration: binding.name,
-      label: binding.label,
-      inputsSummary: prepared.inputsSummary,
-      resolvedInputs: prepared.resolvedInputs,
-      mappedPayload: prepared.payload,
-      intent,
-      baselineRows: this.#captureBaselineRows(binding),
-      reconcileInputs,
-      executionEnvelope: ticket.envelope,
-      now: startedAt,
-    })
+    return {
+      stale: false,
+      unit: createPreparedDispatchUnit({
+        specId: dispatchedSpecId,
+        branchPlant: ticket.branchPlant,
+        bindingKey: action.binding,
+        orchestration: binding.name,
+        label: binding.label,
+        inputsSummary: prepared.inputsSummary,
+        resolvedInputs: prepared.resolvedInputs,
+        mappedPayload: prepared.payload,
+        intent,
+        baselineRows: this.#captureBaselineRows(binding),
+        reconcileInputs,
+        executionEnvelope: ticket.envelope,
+        now: startedAt,
+      }),
+    }
   }
 
   async #executeMutationCall(
@@ -4435,7 +4448,7 @@ export class StackSession {
     readonly outcomeStatus: JdeOutcomeStatus
     readonly stale: boolean
   }> {
-    const unit = this.#prepareMutationUnit(
+    const prepped = await this.#prepareMutationUnit(
       action,
       binding,
       prepared,
@@ -4443,9 +4456,11 @@ export class StackSession {
       dispatchedSpecId,
       startedAt,
       item,
+      commitment !== undefined,
     )
+    const unit = prepped.unit
     if (unit === undefined) {
-      return { ok: false, outcomeStatus: 'failure', stale: false }
+      return { ok: false, outcomeStatus: 'failure', stale: prepped.stale }
     }
     const currentAuthority = buildMutationCurrentAuthority({
       commitment,

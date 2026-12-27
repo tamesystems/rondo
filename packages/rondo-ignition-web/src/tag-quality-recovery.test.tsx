@@ -113,6 +113,12 @@ const gatewayFetch: typeof fetch = async (input) => {
       { status: 200 },
     )
   }
+  if (url.includes('/stations/') && url.endsWith('/fence')) {
+    return new Response(
+      JSON.stringify({ stationKey: 'line-01', sessionId: 'sess-1', generation: 1, updatedAtMs: 1 }),
+      { status: 200 },
+    )
+  }
   if (url.includes('/checkpoints/')) {
     return url.includes('?prefix=')
       ? new Response(JSON.stringify({ entries: [], dispatches: [] }), { status: 200 })

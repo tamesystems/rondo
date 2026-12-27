@@ -76,6 +76,28 @@ export type OrchestrationClientInterceptor = (
   next: () => Promise<unknown>,
 ) => Promise<unknown>
 
+const ROOT_ORCHESTRATION_CLIENT_SYMBOL = Symbol.for('rondo.rootOrchestrationClient')
+
+function rootClientOf(client: OrchestrationClient): OrchestrationClient {
+  const rec = client as unknown as Record<symbol, unknown>
+  const root = rec[ROOT_ORCHESTRATION_CLIENT_SYMBOL]
+  return typeof root === 'object' && root !== null ? (root as OrchestrationClient) : client
+}
+
+/** Propagates root transport identity across non-authority client wrappers. */
+export function attachRootOrchestrationClient<T extends OrchestrationClient>(
+  wrapped: T,
+  inner: OrchestrationClient,
+): T {
+  Object.defineProperty(wrapped, ROOT_ORCHESTRATION_CLIENT_SYMBOL, {
+    value: rootClientOf(inner),
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  })
+  return wrapped
+}
+
 /**
  * Wraps an `OrchestrationClient` so `interceptor` observes or controls both `invoke` and `callAISService`.
  *
@@ -89,7 +111,7 @@ export function wrapOrchestrationClient(
   const discover = base.discover?.bind(base)
   const capabilities = base.capabilities?.bind(base)
   const invokeWithFiles = base.invokeWithFiles?.bind(base)
-  return {
+  const wrapped: OrchestrationClient = {
     supportsDispatchBarrier: base.supportsDispatchBarrier,
     supportsResponseByteLimit: base.supportsResponseByteLimit,
     supportsOrchestrationVersion: base.supportsOrchestrationVersion,
@@ -120,4 +142,5 @@ export function wrapOrchestrationClient(
         }
       : {}),
   }
+  return attachRootOrchestrationClient(wrapped, base)
 }

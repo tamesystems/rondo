@@ -124,6 +124,10 @@ describe('Ed25519 Stack signing end to end (Studio producer -> PD player consume
       environment: plan.targetProfile.jdeEnvironment,
       notes: plan.releaseNotes,
       signing: { privateKeyHex: keys.privateKeyHex, keyId },
+      verifyOptions: {
+        publicKeys: { [keyId]: keys.publicKeyHex },
+        environment: plan.targetProfile.jdeEnvironment,
+      },
       journalStore: createMemoryJournalStore({ durability: 'strict' }),
       reviewedLiveText: null,
     })

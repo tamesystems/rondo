@@ -39,6 +39,7 @@ import {
   findBlockingScopeClaimAsync,
   getJournalIndexRecord,
   journalRecordToBulkLedger,
+  listJournalIndexRecords,
   putJournalIndexRecord,
   type BulkLedgerPayload,
 } from './mutation-checkpoint-journal.ts'
@@ -53,7 +54,12 @@ import {
   summarizeInputs,
   type CallAction,
 } from './session-helpers.ts'
-import { buildDispatchedEffectCommitmentPair } from './session-types.ts'
+import {
+  buildDispatchedEffectCommitmentPair,
+  buildSessionEffectCommitment,
+  collectConfirmationFacts,
+} from './session-types.ts'
+import type { EffectCommitment } from './effect-commitment.ts'
 import type {
   MutationBinding,
   OrchestrationBinding,
@@ -246,6 +252,34 @@ function deriveBulkRowIdentity(
   return { ok: true, rowKey: `row#${rowIndex + 1}` }
 }
 
+function resolveBulkRowRequester(
+  bulk: TableBulkActionSpec,
+  rowCtx: ReturnType<SessionControllerHost['context']>,
+  resolvedInputs: Readonly<Record<string, unknown>>,
+  rowData: Readonly<Record<string, unknown>>,
+): string | undefined {
+  const candidates: readonly unknown[] =
+    bulk.approvalRequesterExpr !== undefined
+      ? [evaluateExpr(bulk.approvalRequesterExpr, rowCtx)]
+      : [
+          resolvedInputs['requesterUserId'],
+          resolvedInputs['RequesterUserId'],
+          resolvedInputs['F0411_TORG'],
+          resolvedInputs['TORG'],
+          rowData['requesterUserId'],
+          rowData['RequesterUserId'],
+          rowData['F0411_TORG'],
+          rowData['TORG'],
+          rowData['SUBMITTED_BY'],
+        ]
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim() !== '') {
+      return candidate.trim()
+    }
+  }
+  return undefined
+}
+
 function enforceBulkRowApprovalPep(
   host: SessionControllerHost,
   ticket: SessionWorkTicket,
@@ -270,6 +304,7 @@ function enforceBulkRowApprovalPep(
     bulk.approvalAmountExpr !== undefined
       ? evaluateExpr(bulk.approvalAmountExpr, rowCtx)
       : undefined
+  const rowRequester = resolveBulkRowRequester(bulk, rowCtx, resolvedInputs, rowData)
   const pep = enforceSessionApprovalPep({
     spec: pepSpec,
     bindingKey: bulk.binding,
@@ -278,6 +313,7 @@ function enforceBulkRowApprovalPep(
     envelope: executionEnvelope,
     policyId: bulk.approvalPolicyId,
     ...(bulk.approvalAmountExpr !== undefined ? { amountOverride } : {}),
+    requesterOverride: { value: rowRequester },
     nowMs: host.env.now(),
   })
   return pep.allowed ? undefined : pep.reason
@@ -293,6 +329,7 @@ async function runAdmittedBulkRowEffect(options: {
   readonly e1: NonNullable<ReturnType<SessionControllerHost['getEnterpriseOne']>>
   readonly binding: MutationBinding
   readonly ticket: SessionWorkTicket
+  readonly reviewedCommitment?: EffectCommitment | undefined
 }): Promise<
   | { readonly blocked: true; readonly message: string }
   | {
@@ -304,7 +341,18 @@ async function runAdmittedBulkRowEffect(options: {
       readonly hasReply: boolean
     }
 > {
-  const { host, store, specId, branchPlant, scopeKey, ledgerPayload, e1, binding, ticket } = options
+  const {
+    host,
+    store,
+    specId,
+    branchPlant,
+    scopeKey,
+    ledgerPayload,
+    e1,
+    binding,
+    ticket,
+    reviewedCommitment,
+  } = options
   const effectScope = { stackId: specId, branchPlant }
   const admissionLease = await acquireDurableScopeAdmissionLock(store, host.env, effectScope)
   let leaseReleased = false
@@ -317,7 +365,10 @@ async function runAdmittedBulkRowEffect(options: {
   let capturedReply: unknown
   let hasReply = false
   try {
-    const crossBlocking = await findBlockingScopeClaimAsync(store, effectScope, scopeKey)
+    const crossBlocking = await findBlockingScopeClaimAsync(store, effectScope, scopeKey, {
+      environment: ticket.envelope.environment,
+      targetIdentity: ticket.envelope.targetIdentity,
+    })
     if (crossBlocking !== undefined) {
       releaseAdmission()
       return {
@@ -350,6 +401,7 @@ async function runAdmittedBulkRowEffect(options: {
           title: binding.label,
           intent: ledgerPayload.intent,
           now: host.env.now(),
+          reviewedCommitment,
         })
         const invoked = await invokeMutation(e1, binding, attempt, {
           effectMode: host.env.effectMode,
@@ -431,6 +483,7 @@ async function dispatchDurableBulkRow(options: {
   readonly succeeded: number
   readonly failed: number
   readonly ticket: SessionWorkTicket
+  readonly reviewedCommitment?: EffectCommitment | undefined
 }): Promise<BulkRowDispatchOutcome> {
   const {
     host,
@@ -447,6 +500,7 @@ async function dispatchDurableBulkRow(options: {
     succeeded,
     failed,
     ticket,
+    reviewedCommitment,
   } = options
   const e1 = ticket.e1
   if (!ticket.isCurrent() || e1 === undefined) {
@@ -508,6 +562,7 @@ async function dispatchDurableBulkRow(options: {
       e1,
       binding,
       ticket,
+      reviewedCommitment,
     })
     if (run.blocked) {
       return { kind: 'blocked', message: run.message }
@@ -793,8 +848,18 @@ export interface BulkBatchManifestRecord {
 export function bulkBatchManifestScopeKey(
   scope: EffectScopeInput,
   bulkId: string | undefined,
+  destination?: {
+    readonly environment?: string | undefined
+    readonly targetIdentity?: string | undefined
+  },
 ): string {
-  return effectScopeKey('bulk-manifest', scope, (bulkId ?? '').trim() || 'default')
+  const cleanId = (bulkId ?? '').trim() || 'default'
+  if (destination === undefined) {
+    return effectScopeKey('bulk-manifest', scope, cleanId)
+  }
+  const envPart = destination.environment?.trim().toUpperCase() || 'default'
+  const targetPart = destination.targetIdentity?.trim() || 'default'
+  return effectScopeKey('bulk-manifest', scope, cleanId, envPart, targetPart)
 }
 
 /** Reads the persisted per-row bulk progress manifest for `(scope, bulkId)`, if present. */
@@ -802,19 +867,26 @@ export async function readBulkBatchManifestAsync(
   scope: EffectScopeInput,
   bulkId: string,
   env: StackRuntimeEnv,
+  destination?: {
+    readonly environment?: string | undefined
+    readonly targetIdentity?: string | undefined
+  },
 ): Promise<BulkBatchManifestRecord | undefined> {
   const store = createStackMutationJournalStore(env)
   if (store.data === undefined) {
     return undefined
   }
-  const entry = await getJournalIndexRecord<BulkBatchManifestRecord>(
-    store,
-    bulkBatchManifestScopeKey(scope, bulkId),
-  )
-  if (entry === null || entry.status !== 'ok') {
+  const exactKey = bulkBatchManifestScopeKey(scope, bulkId, destination)
+  const entry = await getJournalIndexRecord<BulkBatchManifestRecord>(store, exactKey)
+  if (entry !== null && entry.status === 'ok') {
+    return entry.value
+  }
+  if (destination !== undefined) {
     return undefined
   }
-  return entry.value
+  const scoped = await listJournalIndexRecords<BulkBatchManifestRecord>(store, `${exactKey}|`)
+  const firstOk = scoped.find((candidate) => candidate.status === 'ok')
+  return firstOk !== undefined && firstOk.status === 'ok' ? firstOk.value : undefined
 }
 
 /** Clears a completed or operator-dismissed bulk batch progress manifest. */
@@ -822,15 +894,27 @@ export async function clearBulkBatchManifestAsync(
   scope: EffectScopeInput,
   bulkId: string,
   env: StackRuntimeEnv,
+  destination?: {
+    readonly environment?: string | undefined
+    readonly targetIdentity?: string | undefined
+  },
 ): Promise<void> {
   const store = createStackMutationJournalStore(env)
   if (store.data === undefined) {
     return
   }
+  const exactKey = bulkBatchManifestScopeKey(scope, bulkId, destination)
   await deleteJournalIndexRecord({
     store,
-    scopeKey: bulkBatchManifestScopeKey(scope, bulkId),
+    scopeKey: exactKey,
   })
+  if (destination !== undefined) {
+    return
+  }
+  const scoped = await listJournalIndexRecords<BulkBatchManifestRecord>(store, `${exactKey}|`)
+  for (const item of scoped) {
+    await deleteJournalIndexRecord({ store, scopeKey: item.key })
+  }
 }
 
 async function persistBulkManifestBestEffort(
@@ -964,7 +1048,10 @@ async function prepareBulkMutationRun(options: {
     }
 > {
   const { host, ticket, store, effectScope, scopeKey, bulk, binding, rows } = options
-  const manifestKey = bulkBatchManifestScopeKey(effectScope, bulk.binding || bulk.label)
+  const manifestKey = bulkBatchManifestScopeKey(effectScope, bulk.binding || bulk.label, {
+    environment: ticket.envelope.environment,
+    targetIdentity: ticket.envelope.targetIdentity,
+  })
   if (binding.mode !== 'mutation') {
     const empty = new Set<string>()
     return {
@@ -977,7 +1064,10 @@ async function prepareBulkMutationRun(options: {
   const prepLease = await acquireDurableScopeAdmissionLock(store, host.env, effectScope)
   let crossBlocking: Awaited<ReturnType<typeof findBlockingScopeClaimAsync>>
   try {
-    crossBlocking = await findBlockingScopeClaimAsync(store, effectScope, scopeKey)
+    crossBlocking = await findBlockingScopeClaimAsync(store, effectScope, scopeKey, {
+      environment: ticket.envelope.environment,
+      targetIdentity: ticket.envelope.targetIdentity,
+    })
   } finally {
     prepLease.release()
   }
@@ -1001,6 +1091,77 @@ async function prepareBulkMutationRun(options: {
   return { blocked: false, manifestKey, priorConfirmed, manifest }
 }
 
+async function executeAndRecordBulkRow(options: {
+  readonly host: SessionControllerHost
+  readonly store: JournalStore
+  readonly effectScope: EffectScope
+  readonly scopeKey: string
+  readonly executionEnvelope: SessionExecutionEnvelope
+  readonly bulk: TableBulkActionSpec
+  readonly binding: OrchestrationBinding
+  readonly row: PreparedBulkRow
+  readonly rowIndex: number
+  readonly total: number
+  readonly state: BulkRunLoopState
+  readonly ticket: SessionWorkTicket
+  readonly reviewedCommitment?: EffectCommitment | undefined
+  readonly manifestKey: string
+  readonly manifest: BulkBatchManifestRecord
+}): Promise<{
+  readonly res: BulkRowDispatchOutcome
+  readonly manifest: BulkBatchManifestRecord
+}> {
+  const {
+    host,
+    store,
+    effectScope,
+    scopeKey,
+    executionEnvelope,
+    bulk,
+    binding,
+    row,
+    rowIndex,
+    total,
+    state,
+    ticket,
+    reviewedCommitment,
+    manifestKey,
+  } = options
+  let manifest = options.manifest
+  const res =
+    binding.mode === 'mutation'
+      ? await dispatchDurableBulkRow({
+          host,
+          store,
+          specId: effectScope.stackId,
+          branchPlant: effectScope.branchPlant,
+          scopeKey,
+          executionEnvelope,
+          bulk,
+          binding,
+          row,
+          rowIndex,
+          total,
+          succeeded: state.succeeded,
+          failed: state.failed,
+          ticket,
+          reviewedCommitment,
+        })
+      : await dispatchQueryBulkRow(host, bulk, binding, row, ticket)
+  if (binding.mode === 'mutation') {
+    const rowMsg = 'message' in res ? res.message : undefined
+    manifest = updateManifestRowStatus(
+      manifest,
+      rowIndex,
+      bulkRowStatusFromOutcome(res),
+      rowMsg,
+      host.env.now(),
+    )
+    await persistBulkManifestBestEffort(store, manifestKey, manifest)
+  }
+  return { res, manifest }
+}
+
 async function runLockedBulk(
   host: SessionControllerHost,
   ticket: SessionWorkTicket,
@@ -1009,6 +1170,7 @@ async function runLockedBulk(
   binding: OrchestrationBinding,
   rows: readonly PreparedBulkRow[],
   onSuccessClear?: () => void,
+  reviewedRowCommitments?: readonly EffectCommitment[],
 ): Promise<{ readonly notice: ExecutionNotice; readonly runOnSuccess: boolean } | undefined> {
   const store = createStackMutationJournalStore(host.env)
   const scopeKey = bulkLedgerScopeKey(effectScope)
@@ -1028,11 +1190,7 @@ async function runLockedBulk(
   }
   const { manifestKey, priorConfirmed } = prep
   let manifest = prep.manifest
-  const state: BulkRunLoopState = {
-    succeeded: 0,
-    failed: 0,
-    outcomes: [],
-  }
+  const state: BulkRunLoopState = { succeeded: 0, failed: 0, outcomes: [] }
   ticket.commit(() => {
     host.setNotice(undefined)
     host.setBulkSummary(undefined)
@@ -1065,37 +1223,25 @@ async function runLockedBulk(
       })
       continue
     }
-    const res =
-      binding.mode === 'mutation'
-        ? await dispatchDurableBulkRow({
-            host,
-            store,
-            specId: effectScope.stackId,
-            branchPlant: effectScope.branchPlant,
-            scopeKey,
-            executionEnvelope,
-            bulk,
-            binding,
-            row,
-            rowIndex: i,
-            total: rows.length,
-            succeeded: state.succeeded,
-            failed: state.failed,
-            ticket,
-          })
-        : await dispatchQueryBulkRow(host, bulk, binding, row, ticket)
-
-    if (binding.mode === 'mutation') {
-      const rowMsg = 'message' in res ? res.message : undefined
-      manifest = updateManifestRowStatus(
-        manifest,
-        i,
-        bulkRowStatusFromOutcome(res),
-        rowMsg,
-        host.env.now(),
-      )
-      await persistBulkManifestBestEffort(store, manifestKey, manifest)
-    }
+    const step = await executeAndRecordBulkRow({
+      host,
+      store,
+      effectScope,
+      scopeKey,
+      executionEnvelope,
+      bulk,
+      binding,
+      row,
+      rowIndex: i,
+      total: rows.length,
+      state,
+      ticket,
+      reviewedCommitment: reviewedRowCommitments?.[i],
+      manifestKey,
+      manifest,
+    })
+    manifest = step.manifest
+    const res = step.res
 
     const next = handleBulkRowOutcome({
       host,
@@ -1177,7 +1323,7 @@ function evaluateBulkRowApproval(
   policy: NonNullable<
     NonNullable<ReturnType<SessionControllerHost['getSpec']>>['approvals']
   >[string],
-  amountExpr: TableBulkActionSpec['approvalAmountExpr'],
+  bulk: TableBulkActionSpec,
   row: Readonly<Record<string, unknown>>,
   rowIndex: number,
   nowMs: number,
@@ -1185,7 +1331,7 @@ function evaluateBulkRowApproval(
   const ctx = host.context(row)
   const decision = decideApproval({
     tiers: policy.tiers,
-    amountValue: evaluateExpr(amountExpr ?? policy.amountExpr, ctx),
+    amountValue: evaluateExpr(bulk.approvalAmountExpr ?? policy.amountExpr, ctx),
     operatorRoles: ctx.roles ?? [],
     submittedAtMs: undefined,
     nowMs,
@@ -1216,9 +1362,7 @@ function checkBulkApprovalPolicy(
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]
     const denial =
-      row === undefined
-        ? undefined
-        : evaluateBulkRowApproval(host, policy, bulk.approvalAmountExpr, row, i, nowMs)
+      row === undefined ? undefined : evaluateBulkRowApproval(host, policy, bulk, row, i, nowMs)
     if (denial !== undefined) {
       return denial
     }
@@ -1275,6 +1419,7 @@ export async function executeSessionBulk(
   rows: readonly Readonly<Record<string, unknown>>[],
   onSuccessClear?: () => void,
   preparedArg?: PreparedActionEnvelope<readonly PreparedBulkRow[]>,
+  reviewedRowCommitments?: readonly EffectCommitment[],
 ): Promise<void> {
   const start = resolveBulkStartContext(host, bulk, binding, rows, preparedArg)
   if (start === undefined) {
@@ -1350,6 +1495,7 @@ export async function executeSessionBulk(
             binding,
             prepared.evaluatedPayload,
             onSuccessClear,
+            reviewedRowCommitments,
           ),
         ),
       )
@@ -1372,6 +1518,88 @@ export async function executeSessionBulk(
     })
     host.notify()
   }
+}
+
+function buildBulkRowCommitments(options: {
+  readonly host: SessionControllerHost
+  readonly spec: NonNullable<ReturnType<SessionControllerHost['getSpec']>>
+  readonly binding: OrchestrationBinding
+  readonly evaluatedRows: readonly PreparedBulkRow[]
+}): {
+  readonly rowCommitments: readonly EffectCommitment[] | undefined
+  readonly batchFacts: readonly { readonly key: string; readonly value: string }[]
+} {
+  const { host, spec, binding, evaluatedRows } = options
+  const e1 = host.getEnterpriseOne()
+  const roles = host.context().roles
+  const fallbackRoles = e1?.user.role ? [e1.user.role] : []
+  const effectiveRoles = roles !== undefined && roles.length > 0 ? roles : fallbackRoles
+  const now = host.env.now()
+  const branchPlant = host.getActiveBranchPlant?.()
+  const targetIdentity = e1?.targetIdentity ?? host.env.targetIdentity
+  const rowCommitments =
+    e1 !== undefined && binding.mode === 'mutation'
+      ? evaluatedRows.map((entry) =>
+          buildSessionEffectCommitment({
+            spec,
+            environment: e1.user.environment ?? '',
+            targetIdentity,
+            userId: e1.user.userId,
+            roles: effectiveRoles,
+            branchPlant,
+            destination: binding.name,
+            canonicalPayload: entry.payload,
+            title: binding.label,
+            facts: collectConfirmationFacts(entry.resolvedInputs),
+            now,
+          }),
+        )
+      : undefined
+  const batchFacts = [
+    { key: 'Rows', value: String(evaluatedRows.length) },
+    ...evaluatedRows.slice(0, 6).map((entry, idx) => ({
+      key: `Row ${idx + 1}`,
+      value: entry.inputsSummary,
+    })),
+  ]
+  return { rowCommitments, batchFacts }
+}
+
+function promptBulkConfirmation(options: {
+  readonly host: SessionControllerHost
+  readonly spec: NonNullable<ReturnType<SessionControllerHost['getSpec']>>
+  readonly bulk: TableBulkActionSpec
+  readonly binding: OrchestrationBinding
+  readonly rows: readonly Readonly<Record<string, unknown>>[]
+  readonly prepared: PreparedActionEnvelope<readonly PreparedBulkRow[]>
+  readonly onSuccessClear?: (() => void) | undefined
+}): void {
+  const { host, spec, bulk, binding, rows, prepared, onSuccessClear } = options
+  const prompt = buildBulkConfirmPrompt({
+    spec,
+    bulk,
+    binding,
+    rows,
+    user: host.getEnterpriseOne()?.user,
+  })
+  const { rowCommitments, batchFacts } = buildBulkRowCommitments({
+    host,
+    spec,
+    binding,
+    evaluatedRows: prepared.evaluatedPayload,
+  })
+  host.promptConfirm({
+    title: prompt.title,
+    message: prompt.message,
+    actionLabel: prompt.actionLabel,
+    bindingKey: bulk.binding,
+    touches: binding.touches,
+    facts: batchFacts,
+    ...(rowCommitments?.[0] !== undefined ? { commitment: rowCommitments[0] } : {}),
+    confirmToken: prepared.confirmToken,
+    run: () =>
+      executeSessionBulk(host, bulk, binding, rows, onSuccessClear, prepared, rowCommitments),
+  })
 }
 
 export function runSessionBulkAction(
@@ -1405,22 +1633,7 @@ export function runSessionBulkAction(
     return
   }
   if (confirms) {
-    const prompt = buildBulkConfirmPrompt({
-      spec,
-      bulk,
-      binding,
-      rows,
-      user: host.getEnterpriseOne()?.user,
-    })
-    host.promptConfirm({
-      title: prompt.title,
-      message: prompt.message,
-      actionLabel: prompt.actionLabel,
-      bindingKey: bulk.binding,
-      touches: binding.touches,
-      confirmToken: prepared.confirmToken,
-      run: () => executeSessionBulk(host, bulk, binding, rows, onSuccessClear, prepared),
-    })
+    promptBulkConfirmation({ host, spec, bulk, binding, rows, prepared, onSuccessClear })
     return
   }
   void executeSessionBulk(host, bulk, binding, rows, onSuccessClear, prepared)

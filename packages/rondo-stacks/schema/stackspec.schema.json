@@ -2746,6 +2746,9 @@
                       "approvalAmountExpr": {
                         "$ref": "#/$defs/BindingExpr"
                       },
+                      "approvalRequesterExpr": {
+                        "$ref": "#/$defs/BindingExpr"
+                      },
                       "confirm": {
                         "type": "boolean"
                       },
@@ -4152,6 +4155,9 @@
                   "minLength": 1
                 },
                 "approvalAmountExpr": {
+                  "$ref": "#/$defs/BindingExpr"
+                },
+                "approvalRequesterExpr": {
                   "$ref": "#/$defs/BindingExpr"
                 },
                 "confirm": {

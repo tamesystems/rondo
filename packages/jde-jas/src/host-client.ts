@@ -465,6 +465,21 @@ export function connectHost(
   }
 }
 
+function resolveJasTargetIdentity(
+  pageWindow:
+    | { readonly location?: { readonly origin?: string | undefined } | undefined }
+    | undefined,
+): string | undefined {
+  try {
+    const rawOrigin = pageWindow?.location?.origin?.trim() ?? ''
+    return rawOrigin !== '' && rawOrigin !== 'null'
+      ? `jas:${rawOrigin.replace(/\/+$/, '')}`
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function connect(inputs: ReturnType<typeof resolveConnectionInputs>): EnterpriseOne {
   const { host, options, pageWindow } = inputs
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
@@ -512,9 +527,12 @@ function connect(inputs: ReturnType<typeof resolveConnectionInputs>): Enterprise
     ...(invokeWithFiles === undefined ? {} : { invokeWithFiles }),
   }
 
+  const targetIdentity = resolveJasTargetIdentity(pageWindow)
+
   return {
     user: readEnterpriseUser(host),
     client,
+    ...(targetIdentity !== undefined ? { targetIdentity } : {}),
     ...buildShellCapabilities(host, pageWindow),
   }
 }

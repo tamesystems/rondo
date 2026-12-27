@@ -60,7 +60,7 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import {
-  resolveStudioPinnedPublicKeys,
+  resolveStudioTrustPolicy,
   resolveStudioTrustVerifyOptions,
   saveSigningPublicKey,
 } from './signing-pins.ts'
@@ -330,8 +330,9 @@ async function ensureReviewedLive(options: {
   readonly spec: StackSpec
   readonly profile: EnvironmentProfile
   readonly target: ResolvedCatalogTarget
+  readonly trustManifest?: StackTrustManifest | undefined
 }): Promise<ReviewedLiveResolution> {
-  const { st, spec, profile, target } = options
+  const { st, spec, profile, target, trustManifest } = options
   const cachedLiveText = st.reviewedLiveText
   const cachedEnvelope = st.reviewedEnvelope
   if (
@@ -341,21 +342,25 @@ async function ensureReviewedLive(options: {
   ) {
     return { ok: true, reviewedLiveText: cachedLiveText, reviewedEnvelope: cachedEnvelope }
   }
+  const trustPolicy = resolveStudioTrustPolicy(profile.jdeEnvironment, {
+    trustManifest,
+    signingKeyId: st.signingKeyId,
+    signingPrivateKeyHex: st.signingPrivateKeyHex,
+    generatedPublicKeyHex: st.generatedSigningPublicKeyHex,
+    allowSelfDerivedPin: isNonProductionJdeEnvironment(profile.jdeEnvironment),
+  })
+  if (!trustPolicy.ok) {
+    return { ok: false, message: `${trustPolicy.error} Nothing was sent to JD Edwards.` }
+  }
   try {
-    const pinnedKeys = resolveStudioPinnedPublicKeys({
-      signingKeyId: st.signingKeyId,
-      signingPrivateKeyHex: st.signingPrivateKeyHex,
-      generatedPublicKeyHex: st.generatedSigningPublicKeyHex,
-    })
     const revision = await loadJdeStackRevision(
       target.enterpriseOne.client,
       spec.meta.id,
       undefined,
       {
-        ...resolveHostTrustPolicy(
-          profile.jdeEnvironment,
-          pinnedKeys !== undefined ? { publicKeys: pinnedKeys } : undefined,
-        ),
+        ...resolveHostTrustPolicy(profile.jdeEnvironment),
+        ...trustPolicy.verifyOptions,
+        environment: profile.jdeEnvironment,
         ...(isNonProductionJdeEnvironment(profile.jdeEnvironment)
           ? { requireSignature: false }
           : {}),
@@ -440,12 +445,13 @@ async function runConnectAndFetchDiff(options: {
   readonly st: WizardState
   readonly spec: StackSpec
   readonly fallbackE1: EnterpriseOne
+  readonly trustManifest?: StackTrustManifest | undefined
   readonly factory?:
     | ((request: TargetAisConnectRequest) => Promise<TargetAisConnection>)
     | undefined
   readonly render: () => void
 }): Promise<void> {
-  const { st, spec, fallbackE1, factory, render } = options
+  const { st, spec, fallbackE1, trustManifest, factory, render } = options
   const profile = activeProfileOf(st)
   if (profile.aisBaseUrl.trim() === '') {
     st.status = {
@@ -491,7 +497,15 @@ async function runConnectAndFetchDiff(options: {
     }
     st.targetConnection = conn
     st.targetPassword = ''
-    await finishConnectedTarget({ st, spec, profile, fallbackE1, isCurrent, render })
+    await finishConnectedTarget({
+      st,
+      spec,
+      profile,
+      fallbackE1,
+      trustManifest,
+      isCurrent,
+      render,
+    })
   } catch (caught: unknown) {
     if (!isCurrent()) {
       return
@@ -512,13 +526,20 @@ async function finishConnectedTarget(options: {
   readonly spec: StackSpec
   readonly profile: EnvironmentProfile
   readonly fallbackE1: EnterpriseOne
+  readonly trustManifest?: StackTrustManifest | undefined
   readonly isCurrent: () => boolean
   readonly render: () => void
 }): Promise<void> {
-  const { st, spec, profile, fallbackE1, isCurrent, render } = options
+  const { st, spec, profile, fallbackE1, trustManifest, isCurrent, render } = options
   const destination = resolveTargetDestination(st, profile, fallbackE1)
   if (destination.ok) {
-    const review = await ensureReviewedLive({ st, spec, profile, target: destination.target })
+    const review = await ensureReviewedLive({
+      st,
+      spec,
+      profile,
+      target: destination.target,
+      trustManifest,
+    })
     if (!isCurrent()) {
       return
     }
@@ -531,7 +552,7 @@ async function finishConnectedTarget(options: {
       return
     }
   }
-  await runEvaluatePlan(st, spec, fallbackE1, render)
+  await runEvaluatePlan(st, spec, fallbackE1, render, trustManifest)
   if (isCurrent() && st.status === undefined) {
     st.status = {
       tone: 'info',
@@ -626,6 +647,7 @@ async function runEvaluatePlan(
   spec: StackSpec,
   enterpriseOne: EnterpriseOne,
   render: () => void,
+  trustManifest?: StackTrustManifest,
 ): Promise<void> {
   const profile = activeProfileOf(st)
   const destination = resolveTargetDestination(st, profile, enterpriseOne)
@@ -648,6 +670,7 @@ async function runEvaluatePlan(
       spec,
       profile,
       target: destination.target,
+      trustManifest,
     })
     if (!review.ok) {
       st.plan = undefined
@@ -897,7 +920,7 @@ async function executePromotePublish(
   render: () => void,
   trustManifest?: StackTrustManifest,
 ): Promise<void> {
-  await runEvaluatePlan(st, spec, enterpriseOne, render)
+  await runEvaluatePlan(st, spec, enterpriseOne, render, trustManifest)
   const plan = st.plan
   if (!plan?.ready) {
     return
@@ -987,6 +1010,7 @@ async function runPromoteRollback(
       spec,
       profile,
       target: operation.target,
+      trustManifest,
     })
     if (!review.ok) {
       st.status = {
@@ -1452,12 +1476,13 @@ function renderTargetConnectionBox(options: {
   readonly profile: EnvironmentProfile
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
+  readonly trustManifest?: StackTrustManifest | undefined
   readonly targetClientFactory?:
     | ((request: TargetAisConnectRequest) => Promise<TargetAisConnection>)
     | undefined
   readonly onRender: () => void
 }): RemixNode {
-  const { st, profile, spec, enterpriseOne, targetClientFactory, onRender } = options
+  const { st, profile, spec, enterpriseOne, trustManifest, targetClientFactory, onRender } = options
   if (profile.aisBaseUrl.trim() === '') {
     return null
   }
@@ -1541,6 +1566,7 @@ function renderTargetConnectionBox(options: {
                   st,
                   spec,
                   fallbackE1: enterpriseOne,
+                  trustManifest,
                   factory: targetClientFactory,
                   render: onRender,
                 })
@@ -1909,7 +1935,7 @@ function renderWizardFooter(options: {
           size="sm"
           variant={needsEvaluation ? 'primary' : 'secondary'}
           disabled={st.busy}
-          onPress={() => void runEvaluatePlan(st, spec, enterpriseOne, onRender)}
+          onPress={() => void runEvaluatePlan(st, spec, enterpriseOne, onRender, trustManifest)}
         >
           Evaluate plan
         </Button>
@@ -2074,6 +2100,7 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
             profile,
             spec,
             enterpriseOne,
+            trustManifest,
             targetClientFactory,
             onRender: render,
           })}

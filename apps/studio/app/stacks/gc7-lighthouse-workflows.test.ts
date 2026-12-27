@@ -113,7 +113,9 @@ describe('Wave GC-7.1 Lighthouse BA Workflows 1–8 interactive regression suite
     expect(session.snapshot.notice?.headline).toContain('blocked by approval policy')
 
     session.sync(apSpec, wrappedE1, undefined, ['AP_MANAGER'])
-    session.runBulkAction(bulk, [{ F0411_DOC: '550177', F0411_AG: 8150, VARIANCE_AMOUNT: 815 }])
+    session.runBulkAction(bulk, [
+      { F0411_DOC: '550177', F0411_AG: 8150, VARIANCE_AMOUNT: 815, F0411_TORG: 'AP_CLERK_REQ' },
+    ])
     expect(session.snapshot.pendingConfirm).toBeDefined()
     session.dispose()
   })

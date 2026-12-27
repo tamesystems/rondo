@@ -963,7 +963,12 @@ function mapCatalogEffectResult(
   }
 }
 
-type CatalogReadback = { readonly failure: PublishStackResult } | { readonly expectedText: string }
+type CatalogReadback =
+  | { readonly failure: PublishStackResult }
+  | {
+      readonly expectedText: string
+      readonly extraPayloadInputs?: Readonly<Record<string, string>> | undefined
+    }
 
 interface CatalogOrchestrationOptions {
   readonly client: OrchestrationClient
@@ -993,20 +998,20 @@ type PreparedCatalogRun =
       readonly journal: Extract<CatalogJournalResolution, { readonly ok: true }>
       readonly destination: CatalogDestination
       readonly expectedReadbackText: string
+      readonly extraPayloadInputs?: Readonly<Record<string, string>> | undefined
     }
   | { readonly ok: false; readonly result: PublishStackResult }
 
-async function resolveExpectedReadbackText(
+async function resolveExpectedReadback(
   options: CatalogOrchestrationOptions,
-): Promise<string | PublishStackResult | undefined> {
+): Promise<CatalogReadback | undefined> {
   if (options.expectedReadbackText !== undefined) {
-    return options.expectedReadbackText
+    return { expectedText: options.expectedReadbackText }
   }
   if (options.prepareReadback === undefined) {
     return undefined
   }
-  const prepared = await options.prepareReadback()
-  return 'failure' in prepared ? prepared.failure : prepared.expectedText
+  return options.prepareReadback()
 }
 
 async function prepareCatalogRun(
@@ -1044,21 +1049,27 @@ async function prepareCatalogRun(
   if (reviewFailure !== undefined) {
     return { ok: false, result: reviewFailure }
   }
-  const expectedReadbackText = await resolveExpectedReadbackText(options)
-  if (typeof expectedReadbackText !== 'string') {
+  const expectedReadback = await resolveExpectedReadback(options)
+  if (expectedReadback === undefined) {
     return {
       ok: false,
-      result: expectedReadbackText ?? {
+      result: {
         status: 'failure',
         message: 'Catalog change requires expected read-back bytes before dispatch.',
       },
     }
   }
+  if ('failure' in expectedReadback) {
+    return { ok: false, result: expectedReadback.failure }
+  }
   return {
     ok: true,
     journal,
     destination: destination.destination,
-    expectedReadbackText,
+    expectedReadbackText: expectedReadback.expectedText,
+    ...(expectedReadback.extraPayloadInputs !== undefined
+      ? { extraPayloadInputs: expectedReadback.extraPayloadInputs }
+      : {}),
   }
 }
 
@@ -1081,6 +1092,22 @@ function mapCatalogThrownFailure(
   return undefined
 }
 
+function mergeCatalogPayloadInputs(
+  basePayload: ReturnType<typeof toInputs>,
+  extraInputs: Readonly<Record<string, string>> | undefined,
+): ReturnType<typeof toInputs> {
+  if (extraInputs === undefined) {
+    return basePayload
+  }
+  const entries = Object.entries(extraInputs)
+  if (entries.length === 0) {
+    return basePayload
+  }
+  return {
+    inputs: [...basePayload.inputs, ...entries.map(([name, value]) => ({ name, value }))],
+  }
+}
+
 async function runDurableCatalogOrchestration(
   options: CatalogOrchestrationOptions,
 ): Promise<PublishStackResult> {
@@ -1088,7 +1115,8 @@ async function runDurableCatalogOrchestration(
   if (!prepared.ok) {
     return prepared.result
   }
-  const intent = compileOrchestrationWriteIntent(options.orchestration, options.payload)
+  const finalPayload = mergeCatalogPayloadInputs(options.payload, prepared.extraPayloadInputs)
+  const intent = compileOrchestrationWriteIntent(options.orchestration, finalPayload)
   const stackScope = { stackId: options.stackId }
   const scopeKey = effectScopeKey(
     'mutation-checkpoint',
@@ -1220,8 +1248,13 @@ function isSigningKeyExpired(
 function checkPublishSigningPinMatch(
   signing: StackSigningConfig,
   publicKeys: Readonly<Record<string, string>> | undefined,
+  environment: string,
 ): string | undefined {
-  if (publicKeys === undefined || Object.keys(publicKeys).length === 0) {
+  const hasPins = publicKeys !== undefined && Object.keys(publicKeys).length > 0
+  if (!hasPins) {
+    if (stackSignatureRequired(environment)) {
+      return `Publishing to ${environment} requires a pinned Ed25519 trust manifest (publicKeys) matching what Players enforce. Nothing was sent to JD Edwards.`
+    }
     return undefined
   }
   const keyId = signing.keyId.trim()
@@ -1240,14 +1273,28 @@ function checkPublishSigningPinMatch(
   return undefined
 }
 
-function checkPublishSigningKeyLifecycle(
-  signing: StackSigningConfig,
+function checkPublishAllowedEnvironments(
+  environment: string,
+  allowedEnvironments: readonly string[] | undefined,
+): string | undefined {
+  if (allowedEnvironments === undefined || allowedEnvironments.length === 0) {
+    return undefined
+  }
+  const cleanEnv = environment.trim().toUpperCase()
+  const allowed = allowedEnvironments.some((entry) => entry.trim().toUpperCase() === cleanEnv)
+  if (!allowed) {
+    return `Trust manifest does not allow publishing to environment "${environment}" (allowed: ${allowedEnvironments.join(', ')}). Nothing was sent to JD Edwards.`
+  }
+  return undefined
+}
+
+function checkPublishSigningKeyState(
+  keyId: string,
   verifyOptions: VerifyStackEnvelopeOptions | undefined,
 ): string | undefined {
   if (verifyOptions === undefined) {
     return undefined
   }
-  const keyId = signing.keyId.trim()
   if (verifyOptions.revokedKeyIds?.includes(keyId) === true) {
     return `Signing key "${keyId}" is revoked and cannot sign new catalog publishes. Nothing was sent to JD Edwards.`
   }
@@ -1260,7 +1307,26 @@ function checkPublishSigningKeyLifecycle(
   if (isSigningKeyExpired(notAfter, verifyOptions.trustedTimestampAt)) {
     return `Signing key "${keyId}" expired at ${notAfter} and cannot sign new catalog publishes. Nothing was sent to JD Edwards.`
   }
-  return checkPublishSigningPinMatch(signing, verifyOptions.publicKeys)
+  return undefined
+}
+
+function checkPublishSigningKeyLifecycle(
+  signing: StackSigningConfig,
+  verifyOptions: VerifyStackEnvelopeOptions | undefined,
+  environment: string,
+): string | undefined {
+  const allowedErr = checkPublishAllowedEnvironments(
+    environment,
+    verifyOptions?.allowedEnvironments,
+  )
+  if (allowedErr !== undefined) {
+    return allowedErr
+  }
+  const stateErr = checkPublishSigningKeyState(signing.keyId.trim(), verifyOptions)
+  if (stateErr !== undefined) {
+    return stateErr
+  }
+  return checkPublishSigningPinMatch(signing, verifyOptions?.publicKeys, environment)
 }
 
 function resolvePublishPayload(
@@ -1288,7 +1354,11 @@ function resolvePublishPayload(
         'Ed25519 signing requires both a 64-character hex private key and a key ID. Nothing was sent to JD Edwards.',
     }
   }
-  const keyLifecycleErr = checkPublishSigningKeyLifecycle(signing, options.verifyOptions)
+  const keyLifecycleErr = checkPublishSigningKeyLifecycle(
+    signing,
+    options.verifyOptions,
+    environment,
+  )
   if (keyLifecycleErr !== undefined) {
     return { ok: false, message: keyLifecycleErr }
   }
@@ -1549,7 +1619,10 @@ export async function rollbackJdeStackVersion(
       if (integrityFailure !== undefined) {
         return { failure: integrityFailure }
       }
-      return { expectedText: targetText }
+      return {
+        expectedText: targetText,
+        extraPayloadInputs: { EXPECTED_ARCHIVE_SHA256: sha256TextHex(targetText) },
+      }
     },
     environment: options.environment,
     env: options.env,

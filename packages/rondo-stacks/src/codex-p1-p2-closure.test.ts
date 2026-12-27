@@ -497,4 +497,290 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     })
     expect(blockedCatalog?.scopeKey).toBe(runtimeScope)
   })
+
+  it('Round 2 P0-1: bulk approval blocks self-approval and missing-requester rows even when selectedVoucher has a different requester', async () => {
+    const sent: unknown[] = []
+    const bulkSodSpec: StackSpec = {
+      ...HELD_ORDERS_STACK,
+      meta: { id: 'bulk-sod-test', title: 'Bulk SoD Test' },
+      approvals: {
+        voucherApproval: {
+          label: 'AP Voucher Approval',
+          amountExpr: { $state: 'selectedVoucher.F0411_AG' },
+          requesterExpr: { $state: 'selectedVoucher.F0411_TORG' },
+          requireRequesterForSod: true,
+          approveBinding: 'decideVoucher',
+          rejectBinding: 'decideVoucher',
+          approveInputs: { Decision: 'APPROVE' },
+          rejectInputs: { Decision: 'REJECT' },
+          tiers: [{ id: 't1', label: 'Analyst', role: 'AP_ANALYST', maxAmount: 5000 }],
+        },
+      },
+      orchestrations: {
+        decideVoucher: {
+          name: 'ORCH_DECIDE_VOUCHER',
+          label: 'Decide Voucher',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+      },
+      initialState: {
+        selectedVoucher: { F0411_DOC: '999', F0411_AG: 100, F0411_TORG: 'OTHER_REQUESTER' },
+      },
+      initialCard: 'main',
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const env = createMemoryStackRuntimeEnv('https://ais-py.example.com/jderest', {
+      effectMode: 'live',
+      mutationDurability: 'accept-best-effort',
+    })
+    const session = new StackSession(() => undefined, env)
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP_ANALYST', environment: 'JPY920', role: 'AP_ANALYST' },
+      client: {
+        invoke: async (_n, payload) => {
+          sent.push(payload)
+          return { ok: true }
+        },
+      },
+    }
+    session.sync(bulkSodSpec, e1, undefined, ['AP_ANALYST'])
+    const bulk: TableBulkActionSpec = {
+      label: 'Approve Selected Vouchers',
+      binding: 'decideVoucher',
+      approvalPolicyId: 'voucherApproval',
+      approvalAmountExpr: { $item: 'F0411_AG' },
+      approvalRequesterExpr: { $item: 'F0411_TORG' },
+      inputs: {
+        VoucherNumber: { $item: 'F0411_DOC' },
+        RequesterUserId: { $item: 'F0411_TORG' },
+        Decision: 'APPROVE',
+      },
+    }
+    // Row 1 belongs to OP_ANALYST (self-approval!) while selectedVoucher belongs to OTHER_REQUESTER.
+    session.runBulkAction(bulk, [{ F0411_DOC: '101', F0411_AG: 500, F0411_TORG: 'OP_ANALYST' }])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(sent).toHaveLength(0)
+    expect(session.snapshot.bulkSummary?.outcomes[0]?.message).toMatch(/self-approval/i)
+
+    // Row 2 is missing F0411_TORG — must fail closed instead of borrowing selectedVoucher.F0411_TORG!
+    session.runBulkAction(bulk, [{ F0411_DOC: '102', F0411_AG: 500 }])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(sent).toHaveLength(0)
+    expect(session.snapshot.bulkSummary?.outcomes[0]?.message).toMatch(/requester/i)
+  })
+
+  it('Round 2 P1-1: shared approve/reject binding cross-checks Decision payload and refreshes at dispatch', async () => {
+    let liveAmount = 40_000
+    let mutationCalls = 0
+    const refreshSpec: StackSpec = {
+      ...HELD_ORDERS_STACK,
+      meta: { id: 'po-refresh-test', title: 'PO Refresh Test' },
+      approvals: {
+        poPolicy: {
+          label: 'PO Policy',
+          amountExpr: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'eq',
+                left: { $item: 'OrderNumber' },
+                right: { $state: 'selectedOrder' },
+              },
+              field: 'OrderTotal',
+            },
+          },
+          requesterExpr: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'eq',
+                left: { $item: 'OrderNumber' },
+                right: { $state: 'selectedOrder' },
+              },
+              field: 'RequesterUserId',
+            },
+          },
+          requireRequesterForSod: true,
+          requireReasonOnReject: true,
+          reasonStateKey: 'remark',
+          refreshBeforeDecision: {
+            binding: 'loadPending',
+            targetStateKey: 'pendingApprovals',
+          },
+          approveBinding: 'decidePo',
+          rejectBinding: 'decidePo',
+          approveInputs: { OrderNumber: '{{state.selectedOrder}}', Decision: 'APPROVE' },
+          rejectInputs: { OrderNumber: '{{state.selectedOrder}}', Decision: 'REJECT' },
+          tiers: [
+            { id: 'buyer', label: 'Buyer', maxAmount: 25_000, role: 'BUYER_APPROVER' },
+            { id: 'director', label: 'Director', role: 'FIN_DIRECTOR' },
+          ],
+        },
+      },
+      orchestrations: {
+        loadPending: {
+          name: 'ORCH_LOAD_PENDING',
+          label: 'Load Pending',
+          mode: 'query',
+          inputFormat: 'inputs',
+          resultPath: 'rows',
+        },
+        decidePo: {
+          name: 'ORCH_DECIDE_PO',
+          label: 'Decide PO',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+      },
+      initialState: {
+        selectedOrder: '45099',
+        remark: '',
+        // Tampered/stale client state claims $1,000, while live server holds $40,000!
+        pendingApprovals: [{ OrderNumber: '45099', OrderTotal: 1_000, RequesterUserId: 'REQ_1' }],
+      },
+      initialCard: 'main',
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const env = createMemoryStackRuntimeEnv('https://ais-py.example.com/jderest', {
+      effectMode: 'live',
+      mutationDurability: 'accept-best-effort',
+    })
+    const session = new StackSession(() => undefined, env)
+    const e1: EnterpriseOne = {
+      user: { userId: 'BUYER1', environment: 'JPY920', role: 'BUYER_APPROVER' },
+      client: {
+        invoke: async (name) => {
+          if (name === 'ORCH_LOAD_PENDING') {
+            return {
+              rows: [{ OrderNumber: '45099', OrderTotal: liveAmount, RequesterUserId: 'REQ_1' }],
+            }
+          }
+          mutationCalls += 1
+          return { ok: true }
+        },
+      },
+    }
+    session.sync(refreshSpec, e1, undefined, ['BUYER_APPROVER'])
+
+    // Direct call with stale $1,000 in state: dispatch refreshes live $40,000 and blocks BUYER_APPROVER!
+    await session.runActions([
+      {
+        type: 'callOrchestration',
+        binding: 'decidePo',
+        approvalDecision: 'approve',
+        inputs: { OrderNumber: '45099', Decision: 'APPROVE' },
+      },
+    ])
+    expect(mutationCalls).toBe(0)
+    expect(session.snapshot.notice?.guidance).toMatch(/FIN_DIRECTOR|denied/i)
+
+    // Contradictory decision flag (approve flag with REJECT payload) is refused even for $1,000!
+    liveAmount = 1_000
+    await session.runActions([
+      {
+        type: 'callOrchestration',
+        binding: 'decidePo',
+        approvalDecision: 'approve',
+        inputs: { OrderNumber: '45099', Decision: 'REJECT' },
+      },
+    ])
+    expect(mutationCalls).toBe(0)
+    expect(session.snapshot.notice?.guidance).toMatch(/contradicts/i)
+
+    // Shared binding with missing Decision payload is refused instead of defaulting to approve!
+    await session.runActions([
+      {
+        type: 'callOrchestration',
+        binding: 'decidePo',
+        inputs: { OrderNumber: '45099' },
+      },
+    ])
+    expect(mutationCalls).toBe(0)
+    expect(session.snapshot.notice?.guidance).toMatch(/Decision|authorized approve or reject/i)
+  })
+
+  it('Round 2 P0-4 & P1-3: production publish requires pinned publicKeys + allowedEnvironments, and rollback binds verified archive SHA-256', async () => {
+    const keys = generateEd25519SigningKeyPair()
+    const env = createMemoryStackRuntimeEnv('https://ais-pd.example.com/jderest', {
+      effectMode: 'live',
+      mutationDurability: 'accept-best-effort',
+    })
+    const invoke = vi.fn(async () => ({ status: 'ok' }))
+    // Missing verifyOptions.publicKeys on JPD920 must fail closed!
+    const unpinned = await publishJdeStackSpec({ invoke }, HELD_ORDERS_STACK, {
+      category: 'Operations',
+      role: '*ALL',
+      version: '1.0.0',
+      environment: 'JPD920',
+      signing: { privateKeyHex: keys.privateKeyHex, keyId: 'k-prod' },
+      reviewedLiveText: null,
+      env,
+    })
+    expect(unpinned.status).toBe('failure')
+    expect(unpinned.message).toMatch(/pinned Ed25519 trust manifest/i)
+    expect(invoke).not.toHaveBeenCalled()
+
+    // Disallowed environment in manifest must fail closed before writing!
+    const wrongEnv = await publishJdeStackSpec({ invoke }, HELD_ORDERS_STACK, {
+      category: 'Operations',
+      role: '*ALL',
+      version: '1.0.0',
+      environment: 'JPD920',
+      signing: { privateKeyHex: keys.privateKeyHex, keyId: 'k-prod' },
+      verifyOptions: {
+        publicKeys: { 'k-prod': keys.publicKeyHex },
+        allowedEnvironments: ['JPY920'],
+      },
+      reviewedLiveText: null,
+      env,
+    })
+    expect(wrongEnv.status).toBe('failure')
+    expect(wrongEnv.message).toMatch(/does not allow publishing to environment/i)
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('Round 2 P1-2: JAS default targetIdentity fails closed against explicit AIS destination claims', async () => {
+    const env = createMemoryStackRuntimeEnv('https://ais-pd.example.com/jderest', {
+      effectMode: 'live',
+      mutationDurability: 'accept-best-effort',
+    })
+    const store = createStackMutationJournalStore(env)
+    const jasScope = effectScopeKey(
+      'mutation-checkpoint',
+      { stackId: 'stack-jas' },
+      'JPD920',
+      'u',
+      'default',
+      'b',
+    )
+    const catalogScope = effectScopeKey(
+      'mutation-checkpoint',
+      { stackId: 'stack-jas' },
+      'catalog',
+      'JPD920',
+      'ais:https://ais-pd.example.com',
+    )
+    await runDurableEffect({
+      store,
+      scopeKey: jasScope,
+      attemptId: 'att-jas-1',
+      payload: { executionEnvelope: { environment: 'JPD920', targetIdentity: 'default' } },
+      allowBestEffortMutations: true,
+      terminal: 'retain',
+      clock: env.now,
+      dispatch: async () => ({ outcome: 'uncertain', message: 'JAS write uncertain' }),
+    })
+    const blocked = await findBlockingScopeClaimAsync(
+      store,
+      { stackId: 'stack-jas' },
+      catalogScope,
+      {
+        environment: 'JPD920',
+        targetIdentity: 'ais:https://ais-pd.example.com',
+        includeAnyBranchPlant: true,
+      },
+    )
+    expect(blocked?.scopeKey).toBe(jasScope)
+  })
 })

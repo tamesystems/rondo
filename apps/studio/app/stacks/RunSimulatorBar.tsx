@@ -240,7 +240,11 @@ function simulationHost(host: EnterpriseOne['client'], network: SimulatedNetwork
   }
   const callAISService = async (service: string) =>
     assert(false, `The ${network} simulation answers ${service} without the host`)
-  return { ...wrapOrchestrationClient(host, (_call, next) => next()), callAISService }
+  const wrapped = { ...wrapOrchestrationClient(host, (_call, next) => next()), callAISService }
+  const rootSym = Symbol.for('rondo.rootOrchestrationClient')
+  const rootClient = (host as unknown as Record<symbol, unknown>)[rootSym] ?? host
+  Object.defineProperty(wrapped, rootSym, { value: rootClient, enumerable: false })
+  return wrapped
 }
 
 function shouldBlockSimulatedLiveWrite(

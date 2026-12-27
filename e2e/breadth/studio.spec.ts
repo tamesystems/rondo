@@ -90,7 +90,7 @@ test('Studio screens: Run, Design, Orchestrations, JSON and create tabs are reac
     await app.getByRole('button', { name: '+ New' }).click()
     await expect(app.getByRole('heading', { name: 'Create a new app' })).toBeVisible()
     const sourceTabs = app.getByRole('tablist', { name: 'Create app source' })
-    await expect(sourceTabs.getByRole('tab', { name: /Templates \(23\)/ })).toBeVisible()
+    await expect(sourceTabs.getByRole('tab', { name: /Templates \(29\)/ })).toBeVisible()
     await expect(app.getByRole('button', { name: /Blank app/ })).toBeVisible()
 
     await sourceTabs.getByRole('tab', { name: 'From JDE data' }).click()
@@ -198,7 +198,7 @@ test('Studio previews: Classic Page, Android Handheld, Ignition HMI and CafeOne 
     await ensureOutlineOpen(app)
     await app.getByRole('button', { name: 'App settings & targets' }).click()
     await app.getByRole('button', { name: 'Test CaféOne preview' }).click()
-    await expect(app.getByText('CaféOne embedded preview (560px)')).toBeVisible()
+    await expect(app.getByText('CaféOne embedded preview (640px)')).toBeVisible()
     await expect(app.getByRole('tab', { name: 'Run' })).toHaveAttribute('aria-selected', 'true')
     await app.getByRole('button', { name: 'Exit CaféOne preview' }).click()
     session.world.assertNoViolations()

@@ -418,7 +418,9 @@ test('J5: Design sends 0 writes, Run lands >= 1 write, and downloaded Classic Pa
     expect(files.some((file) => /^assets\/.+\.js$/.test(file))).toBe(true)
     const bakedHtml = readFileSync(join(unpackDir, 'home.html'), 'utf8')
     expect(bakedHtml).toContain('<meta name="rondo-baked" content="1" />')
-    expect(bakedHtml).toContain('<script src="./stack.js"></script>')
+    expect(bakedHtml).toMatch(
+      /<script src="\.\/stack\.js"(?: integrity="sha384-[A-Za-z0-9+/=]+")?><\/script>/,
+    )
     studioWorld.assertNoViolations()
     await studioContext.close()
 
@@ -456,7 +458,9 @@ test('J5: Design sends 0 writes, Run lands >= 1 write, and downloaded Classic Pa
         }),
       )
       const brokenApp = brokenPage.frameLocator('#e1-classic-page')
-      await expect(brokenApp.getByText('Classic Page stack configuration is invalid')).toBeVisible()
+      await expect(
+        brokenApp.getByText(/Classic Page stack (?:package is missing|configuration is invalid)/),
+      ).toBeVisible()
       await expect(brokenApp.getByRole('button', { name: 'Add order line' })).toHaveCount(0)
       expect(
         bakedWorld.wireLog.some(

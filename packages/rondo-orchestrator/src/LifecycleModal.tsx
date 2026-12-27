@@ -69,6 +69,7 @@ import { formatLifecycleLabel, type UdoCatalogItem, type UdoDependencyRef } from
 import {
   activeWorkbenchPatches,
   assertEditableDocPatches,
+  isVerifiedToolsVersion,
   currentWireSnapshot,
   toBaselineLifecycleEnvelope,
   toLifecycleEnvelope,
@@ -331,7 +332,7 @@ function durableWrite<A extends gateway.StudioLifecycleAction>(
       if (
         props.readClient.mode === 'live' &&
         doc.family === 'orchestration' &&
-        doc.toolsVersion === undefined
+        !isVerifiedToolsVersion(doc.toolsVersion)
       ) {
         throw new Error(
           'Cannot save orchestration to live JD Edwards until Studio Tools Release version is verified.',

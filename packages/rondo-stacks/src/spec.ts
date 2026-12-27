@@ -761,6 +761,8 @@ export interface TableBulkActionSpec {
   readonly approvalPolicyId?: string | undefined
   /** Optional per-row `$item` amount expression evaluated against `approvalPolicyId` (falls back to policy `amountExpr`). */
   readonly approvalAmountExpr?: BindingExpr | undefined
+  /** Optional per-row `$item` requester expression evaluated for SOX separation of duties on bulk rows. */
+  readonly approvalRequesterExpr?: BindingExpr | undefined
   readonly confirm?: boolean | undefined
   readonly onSuccess?: readonly StackAction[] | undefined
 }

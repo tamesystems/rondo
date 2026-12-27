@@ -85,32 +85,34 @@ jobs:
           import { resolve } from 'node:path'
           const parsed = JSON.parse(readFileSync('/tmp/eas-build.json', 'utf8'))
           const builds = Array.isArray(parsed) ? parsed : [parsed]
-          if (process.env.EAS_PLATFORM === 'ios') {
-            const ios = builds.find((build) => build?.platform === 'ios')
-            if (typeof ios?.artifacts?.buildUrl !== 'string' || ios.artifacts.buildUrl === '') {
-              console.error('::error::Signed iOS release artifact missing from EAS build output.')
-              process.exit(1)
-            }
-            process.exit(0)
-          }
-          const android = builds.find((build) => build?.platform === 'android')
-          const url = android?.artifacts?.buildUrl
-          if (typeof url !== 'string' || url === '') {
-            console.error('::error::Signed Android release artifact missing from EAS build output; missing evidence blocks qualification.')
-            process.exit(1)
-          }
+          const platform = process.env.EAS_PLATFORM || 'all'
+          const profile = process.env.EAS_PROFILE || 'production'
           const outDir = resolve('../../release-artifacts')
           mkdirSync(outDir, { recursive: true })
-          const extension = process.env.EAS_PROFILE === 'production' ? 'aab' : 'apk'
-          const fileName = `e1-player-android-signed-release.${extension}`
-          const target = resolve(outDir, fileName)
-          execFileSync('curl', ['-fsSL', url, '-o', target], { stdio: 'inherit' })
-          const sha256 = execFileSync('sha256sum', [target], { encoding: 'utf8' }).trim().split(/\s+/)[0]
-          writeFileSync(resolve(outDir, 'SHA256SUMS'), `${sha256}  ${fileName}\n`)
-          writeFileSync(resolve(outDir, 'artifact-sha256.txt'), `${sha256}\n`)
+          const checksumLines = []
+          const downloadArtifact = (targetPlatform, fileName, shaFileName) => {
+            const entry = builds.find((build) => build?.platform === targetPlatform)
+            const url = entry?.artifacts?.buildUrl
+            if (typeof url !== 'string' || url === '') {
+              console.error(`::error::Signed ${targetPlatform} release artifact missing from EAS build output; missing evidence blocks qualification.`)
+              process.exit(1)
+            }
+            const target = resolve(outDir, fileName)
+            execFileSync('curl', ['-fsSL', url, '-o', target], { stdio: 'inherit' })
+            const sha256 = execFileSync('sha256sum', [target], { encoding: 'utf8' }).trim().split(/\s+/)[0]
+            checksumLines.push(`${sha256}  ${fileName}`)
+            writeFileSync(resolve(outDir, shaFileName), `${sha256}\n`)
+          }
+          if (platform === 'android' || platform === 'all') {
+            const extension = profile === 'production' ? 'aab' : 'apk'
+            downloadArtifact('android', `e1-player-android-signed-release.${extension}`, 'artifact-sha256.txt')
+          }
+          if (platform === 'ios' || platform === 'all') {
+            downloadArtifact('ios', 'e1-player-ios-signed-release.ipa', 'ios-artifact-sha256.txt')
+          }
+          writeFileSync(resolve(outDir, 'SHA256SUMS'), `${checksumLines.join('\n')}\n`)
           NODE
       - name: Upload signed release artifact with SHA-256
-        if: ${{ inputs.platform != 'ios' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e1-player-android-signed-release
@@ -143,7 +145,7 @@ jobs:
             exit 1
           fi
           ACTUAL_SHA=$(shasum -a 256 "$SIGNED_ARTIFACT" | awk '{print $1}')
-          EXPECTED_SHA=$(awk '{print $1}' /tmp/e1-signed-release/SHA256SUMS)
+          EXPECTED_SHA=$(grep -F "  ${SIGNED_ARTIFACT##*/}" /tmp/e1-signed-release/SHA256SUMS | awk '{print $1}')
           if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
             echo "::error::Signed release artifact digest mismatch." >&2
             exit 1

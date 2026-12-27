@@ -199,6 +199,9 @@ final class GatewaySafetyIntegrationTest {
             lockName);
     assertEquals(200, res.statusCode(), "Expected lock acquisition to succeed: " + res.bodyJson());
     JsonObject parsed = JsonParser.parseString(res.bodyJson()).getAsJsonObject();
+    if (checkpointStore.getStationFence("line-1").isEmpty()) {
+      checkpointStore.tryAcquireStationFence("line-1", sessionId);
+    }
     return new TestLease(
         lockName, parsed.get("ownerId").getAsString(), parsed.get("fenceToken").getAsString());
   }
@@ -256,6 +259,9 @@ final class GatewaySafetyIntegrationTest {
     body.addProperty("lockName", lease.lockName());
     body.addProperty("lockOwnerId", lease.ownerId());
     body.addProperty("lockFenceToken", lease.fenceToken());
+    checkpointStore
+        .getStationFence("line-1")
+        .ifPresent(f -> body.addProperty("stationFenceGeneration", f.generation()));
     body.addProperty("scopeKey", scopeKey);
     body.addProperty("attemptId", attemptId);
     body.addProperty("revision", revision);
@@ -737,6 +743,7 @@ final class GatewaySafetyIntegrationTest {
 
   @Test
   void leaseRenewalAndGatewayDispatchLeaseGuardFailClosed() {
+    checkpointStore.tryAcquireStationFence("line-1", "sess-1");
     String scopeKey = "v2|bulk-ledger|bulk-wo|M30";
     E1StacksRouteCore.HttpRes acquired =
         routeCore.handleAcquireLock(
@@ -1448,6 +1455,9 @@ final class GatewaySafetyIntegrationTest {
     meta.addProperty("lockName", lease.lockName());
     meta.addProperty("lockOwnerId", lease.ownerId());
     meta.addProperty("lockFenceToken", lease.fenceToken());
+    checkpointStore
+        .getStationFence("line-1")
+        .ifPresent(f -> meta.addProperty("stationFenceGeneration", f.generation()));
     meta.addProperty("scopeKey", "scope-f");
     meta.addProperty("attemptId", "att-f");
     meta.addProperty("revision", "rev-f");
@@ -1509,7 +1519,21 @@ final class GatewaySafetyIntegrationTest {
                     new TagAllowlistPolicy.TagReading(
                         192, System.currentTimeMillis(), heartbeatCounter.get())));
 
-    // 1. Session A acquires station fence (gen 1), then Session B takes over (gen 2).
+    // 0. Missing station fence on a fresh station fails closed with 409 STALE_FENCE_TOKEN.
+    JsonObject unfencedHbInvoke = new JsonObject();
+    unfencedHbInvoke.addProperty("connectionProfile", "default");
+    unfencedHbInvoke.addProperty("stationKey", "line-hb");
+    unfencedHbInvoke.addProperty("name", "ORCH_COMPLETE_WO");
+    unfencedHbInvoke.addProperty("mode", "mutation");
+    E1StacksRouteCore.HttpRes missingFenceRes =
+        fencedCore.handleInvoke(
+            authedReqForSession(
+                "sess-A", "POST", "csrf-token-123", GSON.toJson(unfencedHbInvoke), "", "", ""));
+    assertEquals(409, missingFenceRes.statusCode(), missingFenceRes.bodyJson());
+    assertTrue(missingFenceRes.bodyJson().contains("STALE_FENCE_TOKEN"));
+
+    // 1. Session A acquires station fence (gen 1); Session B cannot silently take over without
+    // supervisor force-unlock (409 STATION_FENCE_HELD).
     E1StacksRouteCore.HttpRes acqA =
         fencedCore.handleAcquireStationFence(
             authedReqForSession("sess-A", "POST", "csrf-token-123", "", "", "", ""), "line-hb");
@@ -1517,12 +1541,50 @@ final class GatewaySafetyIntegrationTest {
     long genA = JsonParser.parseString(acqA.bodyJson()).getAsJsonObject().get("generation").getAsLong();
     assertEquals(1L, genA);
 
+    E1StacksRouteCore.HttpRes blockedTakeover =
+        fencedCore.handleAcquireStationFence(
+            authedReqForSession("sess-B", "POST", "csrf-token-123", "", "", "", ""), "line-hb");
+    assertEquals(409, blockedTakeover.statusCode(), blockedTakeover.bodyJson());
+    assertTrue(blockedTakeover.bodyJson().contains("STATION_FENCE_HELD"));
+
+    // Substring-spoofed roles (NOT_ADMIN, NON_SUPERVISOR) cannot force-unlock (403 FORBIDDEN).
+    E1StacksRouteCore.HttpRes spoofedRoleUnlock =
+        fencedCore.handleForceUnlockStation(
+            new E1StacksRouteCore.HttpReq(
+                "POST",
+                "default",
+                "line-hb",
+                "csrf-token-123",
+                "csrf-token-123",
+                true,
+                new AisProxyClient.CallerAuth(
+                    "sess-spoof", "OP_USER", "", "JDV920", "NON_SUPERVISOR"),
+                "{\"reason\":\"spoof\"}"),
+            "line-hb");
+    assertEquals(403, spoofedRoleUnlock.statusCode(), spoofedRoleUnlock.bodyJson());
+
+    // Supervisor force-unlocks (advances to gen 2, clears holder), then Session B acquires (gen 3).
+    E1StacksRouteCore.HttpRes handoverUnlock =
+        fencedCore.handleForceUnlockStation(
+            new E1StacksRouteCore.HttpReq(
+                "POST",
+                "default",
+                "line-hb",
+                "csrf-token-123",
+                "csrf-token-123",
+                true,
+                new AisProxyClient.CallerAuth(
+                    "sess-sup", "PLANT_SUP1", "", "JDV920", "PLANT_SUPERVISOR"),
+                "{\"reason\":\"Shift handover\"}"),
+            "line-hb");
+    assertEquals(200, handoverUnlock.statusCode(), handoverUnlock.bodyJson());
+
     E1StacksRouteCore.HttpRes acqB =
         fencedCore.handleAcquireStationFence(
             authedReqForSession("sess-B", "POST", "csrf-token-123", "", "", "", ""), "line-hb");
     assertEquals(200, acqB.statusCode(), acqB.bodyJson());
     long genB = JsonParser.parseString(acqB.bodyJson()).getAsJsonObject().get("generation").getAsLong();
-    assertEquals(2L, genB);
+    assertEquals(3L, genB);
 
     // Stale Session A with gen 1 is rejected fail-closed with 409 STALE_FENCE_TOKEN.
     JsonObject staleInvoke = new JsonObject();
@@ -1539,7 +1601,8 @@ final class GatewaySafetyIntegrationTest {
     assertTrue(staleRes.bodyJson().contains("STALE_FENCE_TOKEN"));
     assertEquals(0, aisCalls.get());
 
-    // 2. Session B with gen 2 passes station fence + first heartbeat (1).
+    // 2. First positive heartbeat sample (1) establishes baseline and fails closed (409 STATIC_HEARTBEAT)
+    // until an actual increment (1 -> 2) is observed!
     var hbLease1 =
         checkpointStore
             .acquireLockLease("line-hb", "hb-lock", "sess-B::c1", 60_000L, "scope-hb-1", "att-hb-1", "rev-1")
@@ -1568,6 +1631,16 @@ final class GatewaySafetyIntegrationTest {
     okInvoke.addProperty("scopeKey", "scope-hb-1");
     okInvoke.addProperty("attemptId", "att-hb-1");
     okInvoke.addProperty("revision", "rev-1");
+    E1StacksRouteCore.HttpRes baselineRes =
+        fencedCore.handleInvoke(
+            authedReqForSession(
+                "sess-B", "POST", "csrf-token-123", GSON.toJson(okInvoke), "", "", ""));
+    assertEquals(409, baselineRes.statusCode(), baselineRes.bodyJson());
+    assertTrue(baselineRes.bodyJson().contains("STATIC_HEARTBEAT"));
+    assertEquals(0, aisCalls.get());
+
+    // Once PLC heartbeat increments (1 -> 2), Session B with gen 3 succeeds.
+    heartbeatCounter.set(2L);
     E1StacksRouteCore.HttpRes firstRes =
         fencedCore.handleInvoke(
             authedReqForSession(
@@ -1575,7 +1648,7 @@ final class GatewaySafetyIntegrationTest {
     assertEquals(200, firstRes.statusCode(), firstRes.bodyJson());
     assertEquals(1, aisCalls.get());
 
-    // 3. Static/frozen heartbeat (still 1 -> 1) is rejected with 409 STATIC_HEARTBEAT.
+    // 3. Static/frozen heartbeat (still 2 -> 2) is rejected with 409 STATIC_HEARTBEAT.
     E1StacksRouteCore.HttpRes staticHbRes =
         fencedCore.handleInvoke(
             authedReqForSession(
@@ -1585,7 +1658,7 @@ final class GatewaySafetyIntegrationTest {
     assertEquals(1, aisCalls.get());
 
     // 4. Non-supervisor force-unlock is rejected with 403 FORBIDDEN; supervisor succeeds and revokes Session B.
-    heartbeatCounter.set(2L);
+    heartbeatCounter.set(3L);
     E1StacksRouteCore.HttpRes forbiddenUnlock =
         fencedCore.handleForceUnlockStation(
             authedReqForSession(

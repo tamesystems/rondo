@@ -18,7 +18,9 @@ import {
   type CompareRowDiff,
   type ReconcileEvidenceVerdict,
 } from './compare.ts'
-import { readPath } from './eval.ts'
+import { computeApprovalPayloadHash, findGoverningApprovalPolicy } from './approval-pep.ts'
+import { evaluateExpr, readPath, type EvalContext } from './eval.ts'
+import { resolveInputs } from './session-helpers.ts'
 import {
   buildEffectCommitment,
   computeRoleSetHash,
@@ -29,7 +31,11 @@ import {
 import type { SessionExecutionEnvelope } from './execution-envelope.ts'
 import type { HostOperatingContext } from './host-controller.ts'
 import type { TagQualityFault, TagSnapshot } from './ignition-tags.ts'
-import { resolveBindingCommitmentPayload, type InvokeBindingReplied } from './invoke-binding.ts'
+import {
+  invokeQuery,
+  resolveBindingCommitmentPayload,
+  type InvokeBindingReplied,
+} from './invoke-binding.ts'
 import type {
   PublishStackOptions,
   RollbackStackOptions,
@@ -283,14 +289,27 @@ export function sameNormalizedRoleList(
 }
 
 function hostAuthorityFingerprint(e1: EnterpriseOne): string {
+  const userRoles = [...(e1.user.roles ?? [])]
+    .map((r) => r.trim().toUpperCase())
+    .filter((r) => r !== '')
+    .sort()
+    .join(',')
   return [
     e1.user.userId,
     e1.user.environment ?? '',
     e1.user.role ?? '',
+    userRoles,
     e1.targetIdentity ?? '',
     isReadOnlyHost(e1) ? 'ro' : 'rw',
     isOfflineMockEnterpriseOne(e1) ? 'mock' : 'live',
   ].join('\0')
+}
+
+const ROOT_ORCHESTRATION_CLIENT_SYMBOL = Symbol.for('rondo.rootOrchestrationClient')
+
+function unwrapRootOrchestrationClient(client: EnterpriseOne['client']): unknown {
+  const rec = client as unknown as Record<symbol, unknown>
+  return rec[ROOT_ORCHESTRATION_CLIENT_SYMBOL] ?? client
 }
 
 export function hasHostAuthorityChanged(
@@ -304,6 +323,11 @@ export function hasHostAuthorityChanged(
   }
   if (prevE1 === undefined) {
     return false
+  }
+  if (
+    unwrapRootOrchestrationClient(prevE1.client) !== unwrapRootOrchestrationClient(nextE1.client)
+  ) {
+    return true
   }
   return hostAuthorityFingerprint(prevE1) !== hostAuthorityFingerprint(nextE1)
 }
@@ -322,6 +346,11 @@ export function extractIntentCommitmentPayload(intent: unknown): unknown {
   return intent
 }
 
+export type ReviewedSessionAuthority = Omit<
+  EffectCommitmentAuthority,
+  'destination' | 'canonicalPayload'
+>
+
 export function buildDispatchedEffectCommitmentPair(options: {
   readonly spec: StackSpec
   readonly e1: EnterpriseOne
@@ -332,6 +361,8 @@ export function buildDispatchedEffectCommitmentPair(options: {
   readonly title: string
   readonly intent: unknown
   readonly now: number
+  readonly reviewedCommitment?: EffectCommitment | undefined
+  readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
 }): {
   readonly commitment: EffectCommitment
   readonly currentAuthority: EffectCommitmentAuthority
@@ -350,8 +381,24 @@ export function buildDispatchedEffectCommitmentPair(options: {
     destination: options.destination,
     canonicalPayload,
   }
+  const currentAuthority = buildSessionCurrentAuthority(base)
+  if (options.reviewedCommitment !== undefined) {
+    return { currentAuthority, commitment: options.reviewedCommitment }
+  }
+  if (options.reviewedAuthority !== undefined) {
+    return {
+      currentAuthority,
+      commitment: buildEffectCommitment({
+        ...options.reviewedAuthority,
+        destination: options.destination,
+        canonicalPayload,
+        title: options.title,
+        now: options.now,
+      }),
+    }
+  }
   return {
-    currentAuthority: buildSessionCurrentAuthority(base),
+    currentAuthority,
     commitment: buildSessionEffectCommitment({ ...base, title: options.title, now: options.now }),
   }
 }
@@ -738,4 +785,103 @@ export function isFlowControlAction(
     action.type === 'focusField' ||
     action.type === 'if'
   )
+}
+
+function checkRefreshedApprovalDrift(options: {
+  readonly policy: NonNullable<StackSpec['approvals']>[string]
+  readonly actionInputs: Readonly<Record<string, BindingExpr>> | undefined
+  readonly currentResolvedInputs: Readonly<Record<string, unknown>>
+  readonly hasCommitment: boolean
+  readonly baseCtx: EvalContext
+  readonly freshCtx: EvalContext
+}): string | undefined {
+  const { policy, actionInputs, currentResolvedInputs, hasCommitment, baseCtx, freshCtx } = options
+  if (actionInputs !== undefined) {
+    const freshInputs = resolveInputs(actionInputs, freshCtx)
+    if (
+      computeApprovalPayloadHash(freshInputs) !== computeApprovalPayloadHash(currentResolvedInputs)
+    ) {
+      return `Authoritative approval record changed in JD Edwards since review; re-review before submitting "${policy.label}".`
+    }
+  }
+  if (!hasCommitment) {
+    return undefined
+  }
+  const prevReq =
+    policy.requesterExpr !== undefined ? evaluateExpr(policy.requesterExpr, baseCtx) : undefined
+  const freshReq =
+    policy.requesterExpr !== undefined ? evaluateExpr(policy.requesterExpr, freshCtx) : undefined
+  const prevFacts = { amount: evaluateExpr(policy.amountExpr, baseCtx), requester: prevReq }
+  const freshFacts = { amount: evaluateExpr(policy.amountExpr, freshCtx), requester: freshReq }
+  return computeApprovalPayloadHash(prevFacts) !== computeApprovalPayloadHash(freshFacts)
+    ? `Approval amount or requester changed in JD Edwards after confirmation; re-confirm before submitting "${policy.label}".`
+    : undefined
+}
+
+/**
+ * Authoritative dispatch-time refresh for approval policies declaring `refreshBeforeDecision`.
+ * Executes the live query right before PEP evaluation so mutable session state cannot spoof
+ * amounts/requesters or bypass freshness when calling a governed mutation from any caller.
+ */
+export async function refreshApprovalPolicyContext(options: {
+  readonly e1: EnterpriseOne
+  readonly spec: StackSpec
+  readonly bindingKey: string
+  readonly actionInputs: Readonly<Record<string, BindingExpr>> | undefined
+  readonly currentResolvedInputs: Readonly<Record<string, unknown>>
+  readonly hasCommitment: boolean
+  readonly baseCtx: EvalContext
+  readonly isCurrent: () => boolean
+  readonly onRefreshedState: (targetStateKey: string, value: unknown) => void
+}): Promise<
+  | { readonly ok: true; readonly ctx: EvalContext }
+  | { readonly ok: false; readonly reason: string; readonly stale: boolean }
+> {
+  const governed = findGoverningApprovalPolicy(options.spec, options.bindingKey)
+  const refresh = governed?.policy.refreshBeforeDecision
+  if (governed === undefined || refresh === undefined) {
+    return { ok: true, ctx: options.baseCtx }
+  }
+  const refreshBinding = options.spec.orchestrations[refresh.binding]
+  if (refreshBinding?.mode !== 'query') {
+    return {
+      ok: false,
+      reason: `Approval policy "${governed.policy.label}" requires authoritative refresh query "${refresh.binding}", which is unavailable.`,
+      stale: false,
+    }
+  }
+  const read = await invokeQuery(
+    options.e1,
+    refreshBinding,
+    resolveInputs(refresh.inputs ?? {}, options.baseCtx),
+  )
+  if (!options.isCurrent()) {
+    return { ok: false, reason: 'Session changed while refreshing approval facts.', stale: true }
+  }
+  if (read.kind === 'thrown' || read.outcome.status !== 'success') {
+    return {
+      ok: false,
+      reason: `Could not verify fresh approval facts from JD Edwards before dispatching "${governed.policy.label}"; nothing was sent.`,
+      stale: false,
+    }
+  }
+  const freshValue = refreshBinding.resultPath
+    ? readPath(read.reply, refreshBinding.resultPath)
+    : read.reply
+  options.onRefreshedState(refresh.targetStateKey, freshValue)
+  const freshCtx: EvalContext = {
+    ...options.baseCtx,
+    state: { ...options.baseCtx.state, [refresh.targetStateKey]: freshValue },
+  }
+  const driftErr = checkRefreshedApprovalDrift({
+    policy: governed.policy,
+    actionInputs: options.actionInputs,
+    currentResolvedInputs: options.currentResolvedInputs,
+    hasCommitment: options.hasCommitment,
+    baseCtx: options.baseCtx,
+    freshCtx,
+  })
+  return driftErr !== undefined
+    ? { ok: false, reason: driftErr, stale: false }
+    : { ok: true, ctx: freshCtx }
 }
