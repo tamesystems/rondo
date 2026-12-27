@@ -1563,26 +1563,69 @@ public final class CheckpointStore implements Closeable {
       return;
     }
     String cleanSession = sessionId.trim();
+    List<String> ownedStations = new ArrayList<>();
     synchronized (dbMonitor) {
-      runImmediateTransaction(
-          "release station fences for session " + cleanSession,
-          () -> {
-            long now = clock.millis();
-            try (PreparedStatement ps =
-                connection.prepareStatement(
-                    """
-                    UPDATE e1_station_fences
-                    SET active_session_id = '',
-                        generation = generation + 1,
-                        updated_at_ms = ?
-                    WHERE active_session_id = ?
-                    """)) {
-              ps.setLong(1, now);
-              ps.setString(2, cleanSession);
-              ps.executeUpdate();
-              return true;
+      try (PreparedStatement ps =
+          connection.prepareStatement(
+              """
+              SELECT station_key
+              FROM e1_station_fences
+              WHERE active_session_id = ?
+              ORDER BY station_key ASC
+              """)) {
+        ps.setString(1, cleanSession);
+        try (ResultSet rs = ps.executeQuery()) {
+          while (rs.next()) {
+            String stationKey = rs.getString(1);
+            if (stationKey != null && !stationKey.isBlank()) {
+              ownedStations.add(stationKey.trim());
             }
-          });
+          }
+        }
+      } catch (SQLException ex) {
+        throw new IllegalStateException(
+            "Failed listing station fences for session " + cleanSession, ex);
+      }
+    }
+    for (String cleanStation : ownedStations) {
+      ReentrantReadWriteLock.WriteLock dispatchWriteLock =
+          stationDispatchLocks
+              .computeIfAbsent(cleanStation, k -> new ReentrantReadWriteLock())
+              .writeLock();
+      dispatchWriteLock.lock();
+      try {
+        ReentrantLock mutex =
+            stationMutexes.computeIfAbsent(cleanStation + "::fence", k -> new ReentrantLock());
+        mutex.lock();
+        try {
+          synchronized (dbMonitor) {
+            runImmediateTransaction(
+                "release station fence " + cleanStation + " for session " + cleanSession,
+                () -> {
+                  long now = clock.millis();
+                  try (PreparedStatement ps =
+                      connection.prepareStatement(
+                          """
+                          UPDATE e1_station_fences
+                          SET active_session_id = '',
+                              generation = generation + 1,
+                              updated_at_ms = ?
+                          WHERE station_key = ? AND active_session_id = ?
+                          """)) {
+                    ps.setLong(1, now);
+                    ps.setString(2, cleanStation);
+                    ps.setString(3, cleanSession);
+                    ps.executeUpdate();
+                    return true;
+                  }
+                });
+          }
+        } finally {
+          mutex.unlock();
+        }
+      } finally {
+        dispatchWriteLock.unlock();
+      }
     }
   }
 
