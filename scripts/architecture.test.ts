@@ -5856,3 +5856,15 @@ describe('GC-14 Target Surfaces: Exact FieldCodec, Deep-Cloned JAS, Ignition CPS
     expect(hhSrc).toContain("'sent-unconfirmed'")
   })
 })
+
+describe('GC-15 Single-Source JDE Contracts, Schema-Driven Inspector & Core JDE Workflows', () => {
+  it('GC-15.1 & GC-15.2: audits behavioral inspector descriptor coverage and contract registry registration', async () => {
+    const { auditInspectorDescriptorCoverage, BEHAVIORAL_INSPECTOR_DESCRIPTORS } =
+      await import('../packages/rondo-stacks/src/inspector-descriptors.ts')
+    expect(auditInspectorDescriptorCoverage(BEHAVIORAL_INSPECTOR_DESCRIPTORS)).toEqual([])
+
+    const { CORE_JDE_ORCHESTRATION_CONTRACTS } =
+      await import('../packages/rondo-contracts/src/jde-contract-registry.ts')
+    expect(CORE_JDE_ORCHESTRATION_CONTRACTS.length).toBeGreaterThanOrEqual(12)
+  })
+})

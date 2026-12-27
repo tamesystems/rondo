@@ -653,6 +653,16 @@ export {
   type VerifyStackEnvelopeResult,
 } from './spec-signing.ts'
 export {
+  BEHAVIORAL_INSPECTOR_DESCRIPTORS,
+  applyLosslessSetPath,
+  auditInspectorDescriptorCoverage,
+  validateHermeticEjectPackageJson,
+  type HermeticEjectAuditResult,
+  type InspectorEditorWidget,
+  type InspectorFieldDescriptor,
+  type InspectorTier,
+} from './inspector-descriptors.ts'
+export {
   addExactDecimals,
   assembleVerifiedBase64PdfChunks,
   compareExactDecimals,
