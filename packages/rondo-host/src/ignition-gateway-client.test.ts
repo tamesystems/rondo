@@ -1,5 +1,5 @@
 import { isJdeError } from '@tamesystems/jde-wire'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   AisSessionExpiredError,
@@ -220,5 +220,41 @@ describe('createIgnitionGatewayClient', () => {
     expect(e1.user.userId).toBe('OP2')
     expect(e1.user.role).toBeUndefined()
     expect(e1.user.roles).toBeUndefined()
+  })
+
+  it('Round 5 P1-2: acquireStationFence defers on blank Perspective token and discards stale responses after rotation', async () => {
+    let token: string | undefined = ''
+    let resolveFence!: (res: Response) => void
+    const fetchSpy: typeof fetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFence = resolve
+        }),
+    )
+    const e1 = createIgnitionGatewayClient({
+      stationKey: 'line-01',
+      user: { userId: 'OP1' },
+      perspectiveSessionToken: () => token,
+      fetch: fetchSpy,
+    })
+
+    // Blank Perspective token getter fails closed without calling Gateway (no servlet fallback).
+    await expect(e1.acquireStationFence?.()).rejects.toThrow(/not ready/i)
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    // Rotation while acquireStationFence is in flight discards the stale response.
+    token = 'tok-1'
+    const inflight = e1.acquireStationFence?.()
+    token = 'tok-2'
+    resolveFence(
+      Response.json({
+        stationKey: 'line-01',
+        sessionId: 'sess-1',
+        generation: 7,
+        updatedAtMs: Date.now(),
+      }),
+    )
+    await expect(inflight).rejects.toThrow(/rotated/i)
+    expect(e1.getStationFenceGeneration?.()).toBeUndefined()
   })
 })

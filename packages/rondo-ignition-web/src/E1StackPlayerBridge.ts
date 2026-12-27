@@ -506,11 +506,57 @@ export class E1StackPlayerBridge extends React.Component<
     pending.resolve(result)
   }
 
-  writeTag(tagKey: string, value: unknown): Promise<TagWriteResult> {
-    return this.#requestGatewayTagWrite(tagKey, value)
+  writeTag(
+    tagKey: string,
+    value: unknown,
+    context?: { readonly scopeKey: string; readonly attemptId: string },
+  ): Promise<TagWriteResult> {
+    return this.#requestGatewayTagWrite(tagKey, value, context)
   }
 
-  async #requestGatewayTagWrite(tagKey: string, value: unknown): Promise<TagWriteResult> {
+  async #ensureTagWriteStationFence(
+    tagKey: string,
+  ): Promise<
+    | { readonly ok: true; readonly generation: number | undefined }
+    | { readonly ok: false; readonly result: TagWriteResult }
+  > {
+    if (this.#acquireStationFence === undefined) {
+      return { ok: true, generation: this.#stationFenceGeneration }
+    }
+    const tokenBeforeAcquire = this.#perspectiveSessionToken
+    try {
+      const generation = await this.#acquireStationFence()
+      if (this.#perspectiveSessionToken !== tokenBeforeAcquire) {
+        this.#stationFenceGeneration = undefined
+        return {
+          ok: false,
+          result: {
+            status: 'rejected',
+            message: `Perspective session rotated while acquiring station fence for "${tagKey}"; retry required.`,
+          },
+        }
+      }
+      if (generation !== undefined && generation > 0) {
+        this.#stationFenceGeneration = generation
+      }
+      return { ok: true, generation }
+    } catch (caught: unknown) {
+      this.#stationFenceGeneration = undefined
+      return {
+        ok: false,
+        result: {
+          status: 'rejected',
+          message: `Could not acquire Gateway station fence before writing tag "${tagKey}": ${caught instanceof Error ? caught.message : String(caught)}`,
+        },
+      }
+    }
+  }
+
+  async #requestGatewayTagWrite(
+    tagKey: string,
+    value: unknown,
+    context?: { readonly scopeKey: string; readonly attemptId: string },
+  ): Promise<TagWriteResult> {
     const delegate = this.props.store?.delegate
     if (delegate === undefined) {
       return {
@@ -518,26 +564,16 @@ export class E1StackPlayerBridge extends React.Component<
         message: COMPONENT_STORE_DELEGATE_UNAVAILABLE_MESSAGE,
       }
     }
-    let stationFenceGeneration = this.#stationFenceGeneration
-    if (this.#acquireStationFence !== undefined) {
-      try {
-        stationFenceGeneration = await this.#acquireStationFence()
-        if (stationFenceGeneration !== undefined && stationFenceGeneration > 0) {
-          this.#stationFenceGeneration = stationFenceGeneration
-        }
-      } catch (caught: unknown) {
-        this.#stationFenceGeneration = undefined
-        return {
-          status: 'rejected',
-          message: `Could not acquire Gateway station fence before writing tag "${tagKey}": ${caught instanceof Error ? caught.message : String(caught)}`,
-        }
-      }
+    const fenced = await this.#ensureTagWriteStationFence(tagKey)
+    if (!fenced.ok) {
+      return fenced.result
     }
+    const stationFenceGeneration = fenced.generation
     this.#tagWriteSeq += 1
     const requestId = `tagw-${this.#tagWriteSeq}-${Date.now().toString(36)}`
     const stackScope = this.props.props.stackId?.trim() || 'hmi'
-    const scopeKey = `plc-tag:${stackScope}:${tagKey}`
-    const attemptId = requestId
+    const scopeKey = context?.scopeKey?.trim() || `plc-tag:${stackScope}:${tagKey}`
+    const attemptId = context?.attemptId?.trim() || requestId
     const ackSeqId = `ack-${this.#tagWriteSeq}-${Date.now().toString(36)}`
     return new Promise<TagWriteResult>((resolve) => {
       const timer = setTimeout(() => {
@@ -604,8 +640,11 @@ export class E1StackPlayerBridge extends React.Component<
         : {}),
       ...(this.props.props.onWriteTag === undefined
         ? {
-            onWriteTag: (tagKey: string, value: unknown) =>
-              this.#requestGatewayTagWrite(tagKey, value),
+            onWriteTag: (
+              tagKey: string,
+              value: unknown,
+              context?: { readonly scopeKey: string; readonly attemptId: string },
+            ) => this.#requestGatewayTagWrite(tagKey, value, context),
           }
         : {}),
     }

@@ -1,6 +1,7 @@
 package com.e1pages.ignition.stacks.gateway;
 
 import com.e1pages.ignition.stacks.common.TagAllowlistPolicy;
+import com.inductiveautomation.ignition.common.gson.Gson;
 import com.inductiveautomation.ignition.common.gson.JsonElement;
 import com.inductiveautomation.ignition.common.gson.JsonObject;
 import com.inductiveautomation.ignition.common.gson.JsonParser;
@@ -31,6 +32,7 @@ import java.util.Optional;
 public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
 
   private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+  private static final Gson GSON = new Gson();
 
   private final GatewayContext gatewayContext;
   private final AisSessionVault sessionVault;
@@ -72,18 +74,36 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
 
   @Override
   protected void onShutdown() {
-    if (checkpointStore != null && !boundSessionId.isEmpty()) {
-      checkpointStore.releaseStationFenceForSession(boundSessionId);
-    }
-    if (sessionVault != null) {
-      sessionVault.revokePerspectiveSessionToken(boundPerspectiveToken);
-      sessionVault.invalidateOidcBearer(boundSessionId);
-      if (!boundUserId.isEmpty()) {
-        sessionVault.invalidateOidcBearer("user:" + boundUserId);
-      }
-    }
+    String tokenToRevoke = boundPerspectiveToken;
+    String sessionId = boundSessionId;
+    String userId = boundUserId;
     boundPerspectiveToken = "";
-    log.debugf("Shutting down E1StackPlayerModelDelegate for %s", component.getComponentAddressPath());
+    try {
+      boolean sessionStillActive = false;
+      if (sessionVault != null) {
+        sessionVault.revokePerspectiveSessionToken(tokenToRevoke);
+        sessionStillActive =
+            !sessionId.isEmpty() && sessionVault.hasActivePerspectiveTokensForSession(sessionId);
+        if (!sessionStillActive) {
+          sessionVault.invalidateOidcBearer(sessionId);
+          if (!userId.isEmpty()) {
+            sessionVault.invalidateOidcBearer("user:" + userId);
+          }
+        }
+      }
+      if (!sessionStillActive && checkpointStore != null && !sessionId.isEmpty()) {
+        try {
+          checkpointStore.releaseStationFenceForSession(sessionId);
+        } catch (RuntimeException ex) {
+          log.warnf(
+              "Failed releasing station fence during shutdown for session %s: %s",
+              sessionId, ex.getMessage());
+        }
+      }
+    } finally {
+      log.debugf(
+          "Shutting down E1StackPlayerModelDelegate for %s", component.getComponentAddressPath());
+    }
   }
 
   private void bindPerspectiveSessionIdentity() {
@@ -286,7 +306,8 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
                     attemptId,
                     tagKey,
                     decision.resolvedTagPath(),
-                    ackSeqId);
+                    ackSeqId,
+                    GSON.toJson(value));
               }
               try {
                 gatewayContext

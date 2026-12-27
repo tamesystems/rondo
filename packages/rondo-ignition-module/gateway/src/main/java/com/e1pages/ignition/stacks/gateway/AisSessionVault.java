@@ -99,6 +99,23 @@ public final class AisSessionVault {
     }
   }
 
+  /**
+   * Returns true when at least one active Perspective component delegate in {@code
+   * perspectiveSessionId} still holds a live Gateway-minted capability token.
+   */
+  public boolean hasActivePerspectiveTokensForSession(String perspectiveSessionId) {
+    if (perspectiveSessionId == null || perspectiveSessionId.isBlank()) {
+      return false;
+    }
+    String cleanSession = perspectiveSessionId.trim();
+    for (PerspectiveSessionBinding binding : perspectiveTokens.values()) {
+      if (binding != null && cleanSession.equals(binding.perspectiveSessionId())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public void clear() {
     entries.clear();
     oidcBearers.clear();

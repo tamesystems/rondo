@@ -1322,7 +1322,10 @@ async function dispatchPreparedIntent(
     }
     case 'tag': {
       consumeAttemptForDirectTransport(attempt, 'tag', onHandoffCommitted)
-      const raw = await prepared.tagBridge.writeTag(prepared.intent.tagKey, prepared.intent.value)
+      const raw = await prepared.tagBridge.writeTag(prepared.intent.tagKey, prepared.intent.value, {
+        scopeKey: attempt.scopeKey,
+        attemptId: attempt.attemptId,
+      })
       const result: TagWriteResult = isTagWriteResult(raw)
         ? raw
         : {

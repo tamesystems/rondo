@@ -122,6 +122,10 @@ function mountBridge(): {
   }
   vnode.props.ref.current = host
   bridge.componentDidMount()
+  delegate.handleEvent('onSessionIdentity', {
+    perspectiveSessionToken: 'persp-session-tok-1',
+    userId: 'HMI_OP',
+  })
   return {
     bridge,
     delegate,

@@ -1,11 +1,13 @@
 import * as DE from '@tamesystems/durable-effects'
 import type * as BR from './binding-refs.ts'
 import { WriterMayBeLiveError, type StackRuntimeEnv as Env } from './bulk-recovery.ts'
+import type { EffectCommitment } from './effect-commitment.ts'
 import type { EvalContext } from './eval.ts'
 import * as EE from './execution-envelope.ts'
 import * as MCJ from './mutation-checkpoint-journal.ts'
 import * as PR from './project-run.ts'
 import * as SK from './scope-key.ts'
+import type { ReviewedSessionAuthority } from './session-types.ts'
 import type * as Spec from './spec.ts'
 // Write-once immutable run plan, binding-refs extraction, sub-records & `projectRun` loaders (R6.4e).
 type S = SK.EffectScopeInput
@@ -65,6 +67,8 @@ export type PersistedRunPlan = PR.ImmutableRunPlan & {
   readonly frozenInputs: FrozenRunInputs
   readonly frozenDerivedDefs?: Defs | undefined
   readonly frozenTagSpecs?: RO<Spec.TagBindingSpec> | undefined
+  readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
+  readonly reviewedStepCommitments?: RO<EffectCommitment> | undefined
 }
 export type FrozenEvalSpecMeta = Partial<Pick<Spec.StackSpec, 'tags' | 'derived'>> &
   Pick<EvalContext, 'tagSpecs' | 'derivedDefs' | 'item' | 'now'>
@@ -77,6 +81,8 @@ export type BuildPersistedRunPlanOptions = Pick<
   readonly transaction: Spec.TransactionSpec
   readonly evalContext: EvalContext
   readonly blobRefs?: readonly PlanBlobRef[] | undefined
+  readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
+  readonly reviewedStepCommitments?: RO<EffectCommitment> | undefined
   readonly now: number
 }
 export type LoadScopeRunsResult = Awaited<ReturnType<typeof loadScopeProjectedRunsAsync>>
@@ -160,7 +166,15 @@ export function buildPersistedRunPlan(o: BuildPersistedRunPlanOptions): Plan & {
   const { derivedDefs: frozenDerivedDefs, tagSpecs: frozenTagSpecs } =
     EE.collectTransactionFrozenSpecRefs(tx.steps, defs, tagSpecMap)
   const frozenInputs = freezeInputs(tx.steps, o.evalContext, defs)
-  const frozen = { frozenInputs, frozenDerivedDefs, frozenTagSpecs }
+  const frozen = {
+    frozenInputs,
+    frozenDerivedDefs,
+    frozenTagSpecs,
+    ...(o.reviewedAuthority !== undefined ? { reviewedAuthority: o.reviewedAuthority } : {}),
+    ...(o.reviewedStepCommitments !== undefined
+      ? { reviewedStepCommitments: o.reviewedStepCommitments }
+      : {}),
+  }
   return freeze({ ...a, ...b, steps, blobRefs, ...frozen, createdAt: o.now })
 }
 export function buildFrozenEvalContext(p: Plan, steps: RO<unknown>, m?: FrozenEvalSpecMeta) {
@@ -278,7 +292,10 @@ const okEnv = (r: Rec) => {
 const okOptRec = (v: unknown, vals?: (x: unknown) => boolean) =>
   v === undefined || (isRec(v) && (!vals || Object.values(v).every(vals)))
 const okSpecFreeze = (r: Rec) =>
-  okOptRec(r['frozenDerivedDefs']) && okOptRec(r['frozenTagSpecs'], isRec)
+  okOptRec(r['frozenDerivedDefs']) &&
+  okOptRec(r['frozenTagSpecs'], isRec) &&
+  okOptRec(r['reviewedAuthority']) &&
+  okOptRec(r['reviewedStepCommitments'], isRec)
 function parsePlan(raw: unknown, id: string): Plan | undefined {
   const okA = isRec(raw) && isArr(raw['steps'], okStep) && isArr(raw['blobRefs'], okBlob)
   const okP =

@@ -650,6 +650,7 @@ public final class E1StacksRouteCore {
       obj.addProperty("tagKey", row.tagKey());
       obj.addProperty("tagPath", row.tagPath());
       obj.addProperty("ackSeqId", row.ackSeqId());
+      obj.addProperty("valueJson", row.valueJson());
       obj.addProperty("status", row.status());
       obj.addProperty("createdAtMs", row.createdAtMs());
       obj.addProperty("updatedAtMs", row.updatedAtMs());

@@ -410,6 +410,8 @@ function buildTransactionHooks(
   reviewedAuthority?: ReviewedSessionAuthority,
   reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>>,
 ) {
+  const effectiveReviewedAuthority = reviewedAuthority ?? plan.reviewedAuthority
+  const effectiveReviewedStepCommitments = reviewedStepCommitments ?? plan.reviewedStepCommitments
   const blobStore = resolveBlobStore(host.env)
   return {
     spec,
@@ -480,7 +482,7 @@ function buildTransactionHooks(
         | undefined
       const stepId = typeof attemptRec?.stepId === 'string' ? attemptRec.stepId : undefined
       const reviewedCommitment =
-        stepId !== undefined ? reviewedStepCommitments?.[stepId] : undefined
+        stepId !== undefined ? effectiveReviewedStepCommitments?.[stepId] : undefined
       const { commitment, currentAuthority } = buildDispatchedEffectCommitmentPair({
         spec,
         e1,
@@ -492,7 +494,7 @@ function buildTransactionHooks(
         intent: attemptRec?.intent,
         now: host.env.now(),
         reviewedCommitment,
-        reviewedAuthority,
+        reviewedAuthority: effectiveReviewedAuthority,
       })
       return host.withCloseGuard(true, () =>
         invokeMutation(e1, binding, attempt, {
@@ -645,6 +647,8 @@ async function queueTransactionOffline(
   runId: string,
   blobRefs: readonly JournalBlobRef[],
   adoption: { state: PlanAdoptionState },
+  reviewedAuthority?: ReviewedSessionAuthority,
+  reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>>,
 ): Promise<JournalRunRecord | undefined> {
   return host.runWork('reconcile', async (ticket) => {
     const { spec, envelope } = ticket
@@ -667,6 +671,8 @@ async function queueTransactionOffline(
       transactionId,
       transaction: tx,
       blobRefs,
+      reviewedAuthority,
+      reviewedStepCommitments,
       initialStatus: 'queued',
       now: host.env.now(),
     })
@@ -714,6 +720,8 @@ async function executeTransactionNow(
       transactionId,
       transaction: tx,
       blobRefs,
+      reviewedAuthority,
+      reviewedStepCommitments,
       initialStatus: 'running',
       now: host.env.now(),
     })
@@ -828,7 +836,15 @@ export async function runSessionTransaction(
   }
   if (isOfflineForTransaction(options?.forceOfflineQueue) && tx.offlineQueueable === true) {
     return runWithStagedBlobs(blobStore, runId, blobRefs, (adoption) =>
-      queueTransactionOffline(host, transactionId, runId, blobRefs, adoption),
+      queueTransactionOffline(
+        host,
+        transactionId,
+        runId,
+        blobRefs,
+        adoption,
+        options?.reviewedAuthority,
+        options?.reviewedStepCommitments,
+      ),
     )
   }
   const startsWithFreshness = tx.steps[0]?.kind === 'freshness'

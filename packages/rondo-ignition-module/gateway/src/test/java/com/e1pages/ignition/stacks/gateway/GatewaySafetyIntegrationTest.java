@@ -1741,6 +1741,34 @@ final class GatewaySafetyIntegrationTest {
     assertEquals(1L, executed.get());
     vault.revokePerspectiveSessionToken(perspToken);
     assertTrue(vault.resolvePerspectiveSessionToken(perspToken).isEmpty());
+    assertFalse(vault.hasActivePerspectiveTokensForSession(perspectiveUuid));
+
+    // Sibling Perspective delegate token keeps the session active until the last token is revoked.
+    vault.registerPerspectiveSessionToken("tok-sib-1", perspectiveUuid, "HMI_OP1");
+    vault.registerPerspectiveSessionToken("tok-sib-2", perspectiveUuid, "HMI_OP1");
+    vault.revokePerspectiveSessionToken("tok-sib-1");
+    assertTrue(vault.hasActivePerspectiveTokensForSession(perspectiveUuid));
+    vault.revokePerspectiveSessionToken("tok-sib-2");
+    assertFalse(vault.hasActivePerspectiveTokensForSession(perspectiveUuid));
+
+    // Pending PLC ACK outbox persists valueJson alongside scopeKey/attemptId for restart reconciliation.
+    var ackRow =
+        checkpointStore.recordPendingPlcAck(
+            "line-hb",
+            "v2|tag-write|stack-1|M30|JDV920|default|Tag1",
+            "att-plc-1",
+            "ackTag",
+            "[default]Ack",
+            "ack-seq-1",
+            "{\"ok\":true}");
+    assertEquals("{\"ok\":true}", ackRow.valueJson());
+    var pendingAcks = checkpointStore.listPendingPlcAcks("line-hb");
+    assertTrue(
+        pendingAcks.stream()
+            .anyMatch(
+                row ->
+                    "att-plc-1".equals(row.attemptId())
+                        && "{\"ok\":true}".equals(row.valueJson())));
 
     // 7. Orderly session shutdown releases station fence so a reconnected session can acquire
     //    without supervisor force-unlock, while advancing generation to fence off old tokens.

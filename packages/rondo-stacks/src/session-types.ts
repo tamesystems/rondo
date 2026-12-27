@@ -855,6 +855,9 @@ function checkPolicyBindingMatchesResolvedInputs(
       expected === undefined ||
       computeApprovalPayloadHash(expected) !== computeApprovalPayloadHash(submitted)
     ) {
+      if (key.toLowerCase() === 'decision') {
+        return `Submitted ${key} input contradicts the authoritative "${policy.label}" approval decision; review and retry.`
+      }
       return `Submitted inputs for "${policy.label}" do not match the authoritative refreshed approval record (${key}); select and review the exact target record before submitting.`
     }
   }
@@ -886,16 +889,15 @@ function checkRefreshedApprovalDrift(options: {
     ) {
       return `Authoritative approval record changed in JD Edwards since review; re-review before submitting "${policy.label}".`
     }
-  } else {
-    const bindingErr = checkPolicyBindingMatchesResolvedInputs(
-      policy,
-      decision,
-      currentResolvedInputs,
-      freshCtx,
-    )
-    if (bindingErr !== undefined) {
-      return bindingErr
-    }
+  }
+  const bindingErr = checkPolicyBindingMatchesResolvedInputs(
+    policy,
+    decision,
+    currentResolvedInputs,
+    freshCtx,
+  )
+  if (bindingErr !== undefined) {
+    return bindingErr
   }
   if (!hasCommitment) {
     return undefined

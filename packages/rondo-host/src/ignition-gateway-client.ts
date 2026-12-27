@@ -606,6 +606,29 @@ function parseStationFenceResponse(
   }
 }
 
+const CLIENT_STATION_FENCE_MAX_AGE_MS = 90_000
+
+function currentFreshStationFenceGeneration(
+  generation: number | undefined,
+  touchedAtMs: number,
+): number | undefined {
+  if (generation === undefined || generation <= 0) {
+    return undefined
+  }
+  if (touchedAtMs > 0 && Date.now() - touchedAtMs >= CLIENT_STATION_FENCE_MAX_AGE_MS) {
+    return undefined
+  }
+  return generation
+}
+
+function readOptionalPerspectiveToken(
+  tokenProvider: string | (() => string | undefined) | undefined,
+): string | undefined {
+  const raw = typeof tokenProvider === 'function' ? tokenProvider() : tokenProvider
+  const clean = raw?.trim()
+  return clean !== undefined && clean !== '' ? clean : undefined
+}
+
 async function acquireGatewayStationFence(
   cfg: GatewayPostConfig,
 ): Promise<IgnitionStationFenceRecord> {
@@ -633,6 +656,58 @@ async function acquireGatewayStationFence(
   return parseStationFenceResponse(response.status, response.ok, parsed, cfg.stationKey)
 }
 
+function createGatewayFenceTracker(getCfg: () => GatewayPostConfig) {
+  let generation: number | undefined
+  let epoch = 0
+  let touchedAtMs = 0
+  return {
+    get(): number | undefined {
+      return currentFreshStationFenceGeneration(generation, touchedAtMs)
+    },
+    set(next: number | undefined): void {
+      epoch += 1
+      generation = next
+      touchedAtMs = next !== undefined && next > 0 ? Date.now() : 0
+    },
+    touch(): void {
+      if (generation !== undefined && generation > 0) {
+        touchedAtMs = Date.now()
+      }
+    },
+    clear(): void {
+      epoch += 1
+      generation = undefined
+      touchedAtMs = 0
+    },
+    async acquire(): Promise<IgnitionStationFenceRecord> {
+      const cfg = getCfg()
+      const startToken = readOptionalPerspectiveToken(cfg.perspectiveSessionToken)
+      if (typeof cfg.perspectiveSessionToken === 'function' && startToken === undefined) {
+        throw new JdeError('rejected', {
+          message: 'Perspective session token is not ready; deferring station fence acquisition.',
+          domainCode: 'STALE_FENCE_TOKEN',
+          dispatch: 'not-sent',
+        })
+      }
+      const startEpoch = epoch
+      const record = await acquireGatewayStationFence(cfg)
+      if (
+        epoch !== startEpoch ||
+        readOptionalPerspectiveToken(cfg.perspectiveSessionToken) !== startToken
+      ) {
+        throw new JdeError('rejected', {
+          message: 'Perspective session rotated while acquiring station fence; retry required.',
+          domainCode: 'STALE_FENCE_TOKEN',
+          dispatch: 'not-sent',
+        })
+      }
+      generation = record.generation
+      touchedAtMs = Date.now()
+      return record
+    },
+  }
+}
+
 export function createIgnitionGatewayClient(
   options: IgnitionGatewayClientOptions,
 ): IgnitionGatewayEnterpriseOne {
@@ -640,7 +715,7 @@ export function createIgnitionGatewayClient(
   const connectionProfile = options.connectionProfile?.trim() || 'default'
   const stationKey = options.stationKey?.trim() || 'hmi-station'
   const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis)
-  let stationFenceGeneration: number | undefined
+  const fence = createGatewayFenceTracker(() => cfg)
   const cfg: GatewayPostConfig = {
     basePath,
     connectionProfile,
@@ -651,34 +726,34 @@ export function createIgnitionGatewayClient(
     maxResponseChars: options.maxResponseChars ?? RESPONSE_CHARS_MAX,
     fetchFn,
     onSessionExpired: options.onSessionExpired,
-    getStationFenceGeneration: () => stationFenceGeneration,
-    clearStationFenceGeneration: () => {
-      stationFenceGeneration = undefined
-    },
+    getStationFenceGeneration: () => fence.get(),
+    clearStationFenceGeneration: () => fence.clear(),
   }
   let currentUser: EnterpriseUser = { ...options.user }
 
   const client: OrchestrationClient = {
     supportsDispatchBarrier: true,
-    invoke(
+    async invoke(
       name: string,
       payload: OrchestrationPayload,
       dispatchOptions?: OrchestrationDispatchOptions,
     ): Promise<unknown> {
-      return postGatewayJson(
+      const reply = await postGatewayJson(
         cfg,
         '/ais/invoke',
         { kind: 'orchestration', connectionProfile, stationKey, name, payload },
         name,
         dispatchOptions,
       )
+      fence.touch()
+      return reply
     },
-    callAISService(
+    async callAISService(
       service: string,
       payload?: unknown,
       serviceOptions?: AISServiceOptions,
     ): Promise<unknown> {
-      return postGatewayJson(
+      const reply = await postGatewayJson(
         cfg,
         '/ais/invoke',
         {
@@ -692,14 +767,18 @@ export function createIgnitionGatewayClient(
         service,
         serviceOptions,
       )
+      fence.touch()
+      return reply
     },
-    invokeWithFiles(
+    async invokeWithFiles(
       name: string,
       payload: OrchestrationPayload,
       files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
       fileOptions?: OrchestrationFileOptions,
     ): Promise<unknown> {
-      return postGatewayFiles(cfg, name, payload, files, fileOptions)
+      const reply = await postGatewayFiles(cfg, name, payload, files, fileOptions)
+      fence.touch()
+      return reply
     },
   }
 
@@ -736,15 +815,13 @@ export function createIgnitionGatewayClient(
       return fetchGatewayHealth(cfg)
     },
     getStationFenceGeneration(): number | undefined {
-      return stationFenceGeneration
+      return fence.get()
     },
     setStationFenceGeneration(generation: number | undefined): void {
-      stationFenceGeneration = generation
+      fence.set(generation)
     },
-    async acquireStationFence(): Promise<IgnitionStationFenceRecord> {
-      const record = await acquireGatewayStationFence(cfg)
-      stationFenceGeneration = record.generation
-      return record
+    acquireStationFence(): Promise<IgnitionStationFenceRecord> {
+      return fence.acquire()
     },
   }
 }

@@ -890,12 +890,33 @@ function writeAndAdmitQualificationStatement(options: {
   }
 }
 
+function writeReleaseManifestAndAdmit(options: {
+  readonly tools: Tools
+  readonly version: string
+  readonly commit: string
+  readonly zip: string
+  readonly gateReceipts: readonly QualificationGateReceipt[]
+}): void {
+  const manifest = buildReleaseEvidenceManifest({
+    root: options.tools.root,
+    version: options.version,
+    commit: options.commit,
+    artifactPaths: [options.zip],
+  })
+  writeReleaseEvidenceManifest(
+    manifest,
+    join(options.tools.root, 'release', 'release-evidence-manifest.json'),
+  )
+  writeAndAdmitQualificationStatement(options)
+}
+
 function copyAndAdvise(
   tools: Tools,
   version: string,
   zip: string,
   directory: string | undefined,
   gateReceipts: readonly QualificationGateReceipt[],
+  alreadyQualified = false,
 ): number {
   const name = relative(tools.root, zip)
   const commit = headCommit(tools) ?? 'unknown'
@@ -908,24 +929,16 @@ function copyAndAdvise(
     )
     return 1
   }
-  try {
-    const manifest = buildReleaseEvidenceManifest({
-      root: tools.root,
-      version,
-      commit,
-      artifactPaths: [zip],
-    })
-    writeReleaseEvidenceManifest(
-      manifest,
-      join(tools.root, 'release', 'release-evidence-manifest.json'),
-    )
-    writeAndAdmitQualificationStatement({ tools, version, commit, zip, gateReceipts })
-  } catch (error: unknown) {
-    const reason = error instanceof Error ? error.message : String(error)
-    tools.write(
-      `  ${name}\n  Release qualification admission failed: ${reason}\n  Fix the qualification issue, then run: pnpm release finish\n`,
-    )
-    return 1
+  if (!alreadyQualified) {
+    try {
+      writeReleaseManifestAndAdmit({ tools, version, commit, zip, gateReceipts })
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error)
+      tools.write(
+        `  ${name}\n  Release qualification admission failed: ${reason}\n  Fix the qualification issue, then run: pnpm release finish\n`,
+      )
+      return 1
+    }
   }
   tools.write(`  ${name}\n  sha256 ${sha256(zip)}  (also in ${basename(zip)}.sha256)\n`)
   let exitCode = 0
@@ -1133,6 +1146,13 @@ function publishTaggedRelease(options: {
       gateReceipts,
       ignitionRequired,
     })
+    writeReleaseManifestAndAdmit({
+      tools,
+      version,
+      commit,
+      zip: published.zip,
+      gateReceipts: finalReceipts,
+    })
     return { zip: published.zip, finalReceipts }
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error)
@@ -1216,7 +1236,54 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
     gateReceipts,
   })
   tools.write(`\nReleased ${version}\n`)
-  return copyAndAdvise(tools, version, zip, directory, finalReceipts)
+  return copyAndAdvise(tools, version, zip, directory, finalReceipts, true)
+}
+
+function verifyIgnitionFinishQualification(options: {
+  readonly tools: Tools
+  readonly version: string
+  readonly commit: string
+  readonly zip: string
+  readonly preExistingZip: boolean
+  readonly savedReceipts: readonly QualificationGateReceipt[] | undefined
+  readonly gateReceipts: readonly QualificationGateReceipt[]
+}): {
+  readonly zip: string
+  readonly gateReceipts: readonly QualificationGateReceipt[]
+  readonly alreadyQualified: boolean
+} {
+  const { tools, version, commit, preExistingZip, savedReceipts } = options
+  const ignitionRequired = tools.env['E1_RELEASE_WITH_IGNITION'] === '1'
+  let zip = options.zip
+  let gateReceipts = options.gateReceipts
+  if (preExistingZip) {
+    const checksumPath = `${zip}.sha256`
+    const hasMismatchedChecksum =
+      existsSync(checksumPath) &&
+      readFileSync(checksumPath, 'utf8') !== `${sha256(zip)}  ${basename(zip)}\n`
+    if (!hasMismatchedChecksum) {
+      verifyPreExistingReleaseZip(tools.root, commit, version, zip)
+      if (ignitionRequired && readQualifiedModlPath(tools.root, commit, version) === undefined) {
+        throw new Error(
+          `Release finish refused: E1_RELEASE_WITH_IGNITION=1 requires a qualified Ignition .modl artifact receipt for ${version} at commit ${commit.slice(0, 12)}.`,
+        )
+      }
+    }
+  } else {
+    unchanged(tools, commit, 'before the build')
+    const built = publish(tools, version, commit)
+    zip = built.zip
+    gateReceipts = appendModlBuildReceipt(gateReceipts, built.modlPath, commit)
+    saveQualifiedArtifactReceipt(tools.root, commit, version, zip, built.modlPath, ignitionRequired)
+  }
+  if (savedReceipts === undefined || gateReceipts !== savedReceipts) {
+    saveGateReceipts(tools.root, commit, gateReceipts)
+  }
+  if (ignitionRequired) {
+    writeReleaseManifestAndAdmit({ tools, version, commit, zip, gateReceipts })
+    return { zip, gateReceipts, alreadyQualified: true }
+  }
+  return { zip, gateReceipts, alreadyQualified: false }
 }
 
 /**
@@ -1234,50 +1301,42 @@ function finishRelease(tools: Tools, request: Request): number {
     )
   }
   tools.write(`Finishing ${version}\n`)
-  let zip = join(tools.root, 'release', packageName(version))
+  const zip = join(tools.root, 'release', packageName(version))
   const preExistingZip = existsSync(zip)
   const savedReceipts = loadSavedGateReceipts(tools.root, commit)
-  let gateReceipts =
+  const initialReceipts =
     savedReceipts ?? executeReleaseCheckReceipts(tools, steps(tools.root).checks, commit)
-  if (preExistingZip) {
-    const checksumPath = `${zip}.sha256`
-    const hasMismatchedChecksum =
-      existsSync(checksumPath) &&
-      readFileSync(checksumPath, 'utf8') !== `${sha256(zip)}  ${basename(zip)}\n`
-    if (!hasMismatchedChecksum) {
-      verifyPreExistingReleaseZip(tools.root, commit, version, zip)
-      if (tools.env['E1_RELEASE_WITH_IGNITION'] === '1') {
-        const qualifiedModl = readQualifiedModlPath(tools.root, commit, version)
-        if (qualifiedModl === undefined) {
-          throw new Error(
-            `Release finish refused: E1_RELEASE_WITH_IGNITION=1 requires a qualified Ignition .modl artifact receipt for ${version} at commit ${commit.slice(0, 12)}.`,
-          )
-        }
-      }
-    }
-  } else {
-    unchanged(tools, commit, 'before the build')
-    const built = publish(tools, version, commit)
-    zip = built.zip
-    if (built.modlPath !== undefined) {
-      gateReceipts = [
-        ...gateReceipts,
-        { id: 'ignition-modl-build', status: 'passed', exitCode: 0, inputDigest: commit },
-      ]
-    }
-    saveQualifiedArtifactReceipt(
-      tools.root,
-      commit,
+  const ignitionRequired = tools.env['E1_RELEASE_WITH_IGNITION'] === '1'
+  let finished: {
+    readonly zip: string
+    readonly gateReceipts: readonly QualificationGateReceipt[]
+    readonly alreadyQualified: boolean
+  }
+  try {
+    finished = verifyIgnitionFinishQualification({
+      tools,
       version,
+      commit,
       zip,
-      built.modlPath,
-      tools.env['E1_RELEASE_WITH_IGNITION'] === '1',
-    )
+      preExistingZip,
+      savedReceipts,
+      gateReceipts: initialReceipts,
+    })
+  } catch (error: unknown) {
+    if (ignitionRequired) {
+      const reason = error instanceof Error ? error.message : String(error)
+      untag(tools, `v${version}`, reason)
+    }
+    throw error
   }
-  if (savedReceipts === undefined || gateReceipts !== savedReceipts) {
-    saveGateReceipts(tools.root, commit, gateReceipts)
-  }
-  return copyAndAdvise(tools, version, zip, directory, gateReceipts)
+  return copyAndAdvise(
+    tools,
+    version,
+    finished.zip,
+    directory,
+    finished.gateReceipts,
+    finished.alreadyQualified,
+  )
 }
 
 function showStatus(tools: Tools): number {

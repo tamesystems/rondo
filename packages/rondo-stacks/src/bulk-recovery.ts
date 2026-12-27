@@ -379,12 +379,26 @@ export async function readWhileBulkIdle<T>(
   if (locks === undefined) {
     return read()
   }
+  let readThrew = false
+  let readError: unknown
   try {
-    const result = await requestLock(bulkLockName(scope), locks, env, async () => ({
-      value: await read(),
-    }))
+    const result = await requestLock(bulkLockName(scope), locks, env, async () => {
+      try {
+        return { value: await read() }
+      } catch (err: unknown) {
+        readThrew = true
+        readError = err
+        return { value: undefined as T }
+      }
+    })
+    if (readThrew) {
+      throw readError
+    }
     return result === 'busy' ? undefined : result.value
   } catch (error: unknown) {
+    if (readThrew) {
+      throw error
+    }
     console.error('E1 Stacks: bulk lock check failed.', describeError(error))
     return undefined
   }

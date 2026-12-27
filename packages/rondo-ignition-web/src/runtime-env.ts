@@ -232,6 +232,7 @@ function snapshotsEqual(a: TagSnapshot, b: TagSnapshot): boolean {
 export type PerspectiveTagWriteHandler = (
   tagKey: string,
   value: unknown,
+  context?: { readonly scopeKey: string; readonly attemptId: string },
 ) => Promise<TagWriteResult> | TagWriteResult
 
 export interface PerspectiveTagBridgeOptions {
@@ -321,7 +322,11 @@ export function createPerspectiveTagBridge(
         browserTagInputs,
       })
     },
-    async writeTag(tagKey: string, value: unknown): Promise<TagWriteResult> {
+    async writeTag(
+      tagKey: string,
+      value: unknown,
+      context?: { readonly scopeKey: string; readonly attemptId: string },
+    ): Promise<TagWriteResult> {
       if (onWriteTag === undefined) {
         return {
           status: 'rejected',
@@ -329,7 +334,7 @@ export function createPerspectiveTagBridge(
         }
       }
       const pending = Promise.resolve()
-        .then(() => onWriteTag(tagKey, value))
+        .then(() => onWriteTag(tagKey, value, context))
         .then((raw): TagWriteResult =>
           isTagWriteResult(raw)
             ? raw

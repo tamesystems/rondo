@@ -50,7 +50,11 @@ export interface StackTagBridge {
    * `rejected` when it positively refuses it, and `uncertain` when no answer arrives.
    * Returning nothing (legacy void bridges) is treated as `uncertain`, never `confirmed`.
    */
-  writeTag(tagKey: string, value: unknown): Promise<TagWriteResult> | TagWriteResult
+  writeTag(
+    tagKey: string,
+    value: unknown,
+    context?: { readonly scopeKey: string; readonly attemptId: string },
+  ): Promise<TagWriteResult> | TagWriteResult
 }
 
 export interface TagWriteLogEntry {

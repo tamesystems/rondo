@@ -24,6 +24,7 @@ import {
   type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
 import {
+  bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
   createUniqueToken,
   findBlockingScopeClaimAsync,
@@ -189,7 +190,7 @@ export interface DispatchPreparedMutationOptions<T> {
   /** True only when dispatching against a verified in-memory Offline Sandbox mock (`isOfflineMockEnterpriseOne`). */
   readonly offlineMock?: boolean | undefined
   /** Terminal journal retention policy after confirmation/rejection (defaults to `'release'`). */
-  readonly terminal?: 'release' | 'retain' | undefined
+  readonly terminal?: 'release' | 'retain' | 'retain-confirmed' | undefined
   readonly send: (
     attempt: ClaimedAttempt<MutationCheckpointPayload>,
     signal?: EffectAbortSignal,
@@ -338,6 +339,30 @@ function projectDurableEffectResult<T>(options: {
  * - `OutcomeUnknownError`, `'unknown'` replies, or post-ack settlement failures keep the blocking
  *   checkpoint intact (including frozen `resolvedInputs`, `mappedPayload`, and `baselineRows`).
  */
+async function maybeClearRetainedRejection<T>(
+  store: ReturnType<typeof createStackMutationJournalStore>,
+  env: StackRuntimeEnv,
+  terminalMode: 'release' | 'retain' | 'retain-confirmed',
+  scopeKey: string,
+  effectResult: Awaited<ReturnType<typeof runDurableEffect<MutationCheckpointPayload, T>>>,
+): Promise<void> {
+  if (
+    terminalMode === 'retain-confirmed' &&
+    effectResult.outcome === 'rejected' &&
+    effectResult.record !== null
+  ) {
+    await bestEffortReleaseTerminalRecord({
+      store,
+      env,
+      token: {
+        scopeKey,
+        attemptId: effectResult.record.attemptId,
+        revision: effectResult.record.revision,
+      },
+    })
+  }
+}
+
 export async function dispatchPreparedMutation<T>(
   options: DispatchPreparedMutationOptions<T>,
 ): Promise<DispatchPreparedMutationResult<T>> {
@@ -400,6 +425,7 @@ export async function dispatchPreparedMutation<T>(
       )
       return { outcome: 'blocked', error: conflict, message: conflict.message }
     }
+    const terminalMode = options.terminal ?? 'release'
     const effectResult = await runDurableEffect<MutationCheckpointPayload, T>({
       store,
       scopeKey: unit.scopeKey,
@@ -410,7 +436,7 @@ export async function dispatchPreparedMutation<T>(
         return options.beforeSend !== undefined ? options.beforeSend() : true
       },
       allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
-      terminal: options.terminal ?? 'release',
+      terminal: terminalMode === 'release' ? 'release' : 'retain',
       clock: env.now,
       createId: () => createUniqueToken('rev'),
       isRejectedError: isThrownNotSentRejection,
@@ -420,6 +446,7 @@ export async function dispatchPreparedMutation<T>(
         return classifyDispatchReply(value, options.classify)
       },
     })
+    await maybeClearRetainedRejection(store, env, terminalMode, unit.scopeKey, effectResult)
     return projectDurableEffectResult({
       unit,
       env,

@@ -325,6 +325,7 @@ interface HostConnections {
   hostController: StackHostController | undefined
   snapshotGuardInput: E1StackPlayerProps['snapshotGuardInput']
   onStationFenceAcquired: ((generation: number) => void) | undefined
+  lastSyncedPropUserKey: string | undefined
   trust: GatewayTrustState
 }
 
@@ -349,6 +350,7 @@ function createInitialHostConnections(tagBridge: PerspectiveTagBridge): HostConn
     hostController: undefined,
     snapshotGuardInput: undefined,
     onStationFenceAcquired: undefined,
+    lastSyncedPropUserKey: undefined,
     trust: {
       loaded: false,
       loading: false,
@@ -549,10 +551,31 @@ function connectionKeyFor(props: E1StackPlayerProps): string {
   return `${base}|${profile}|${station}`
 }
 
+function isPerspectiveTokenPending(props: E1StackPlayerProps): boolean {
+  return (
+    typeof props.perspectiveSessionToken === 'function' &&
+    (props.perspectiveSessionToken() ?? '').trim() === ''
+  )
+}
+
+function propUserFingerprint(user: EnterpriseUser | undefined): string | undefined {
+  if (user === undefined) {
+    return undefined
+  }
+  return [user.userId, user.environment ?? '', user.role ?? '', (user.roles ?? []).join(',')].join(
+    '\0',
+  )
+}
+
 function syncHostUserIfChanged(conn: HostConnections, nextUser: EnterpriseUser | undefined): void {
   if (conn.e1 === undefined || nextUser === undefined) {
     return
   }
+  const nextPropKey = propUserFingerprint(nextUser)
+  if (nextPropKey === conn.lastSyncedPropUserKey) {
+    return
+  }
+  conn.lastSyncedPropUserKey = nextPropKey
   const prev = conn.e1.user
   const prevRoles = (prev.roles ?? []).join(',')
   const nextRoles = (nextUser.roles ?? []).join(',')
@@ -571,10 +594,7 @@ function maybeEagerAcquireStationFence(
   activeBase: IgnitionGatewayEnterpriseOne,
   props: E1StackPlayerProps,
 ): void {
-  const perspectiveTokenPending =
-    typeof props.perspectiveSessionToken === 'function' &&
-    (props.perspectiveSessionToken() ?? '').trim() === ''
-  if (activeBase.acquireStationFence !== undefined && !perspectiveTokenPending) {
+  if (activeBase.acquireStationFence !== undefined && !isPerspectiveTokenPending(props)) {
     void ensureGatewayStationFence(activeBase, props.onStationFenceAcquired).catch(() => undefined)
   }
 }
@@ -590,6 +610,7 @@ function ensureHostConnections(
   if (props.enterpriseOne !== undefined) {
     if (conn.e1 !== props.enterpriseOne) {
       conn.e1 = props.enterpriseOne
+      conn.lastSyncedPropUserKey = propUserFingerprint(props.user)
       conn.fencedE1 = undefined
     }
   } else if (conn.e1 === undefined || keyChanged) {
@@ -603,6 +624,7 @@ function ensureHostConnections(
       fetch: props.fetch,
       onSessionExpired,
     })
+    conn.lastSyncedPropUserKey = propUserFingerprint(props.user)
     conn.fencedE1 = undefined
   } else {
     syncHostUserIfChanged(conn, props.user)
@@ -878,7 +900,7 @@ function requestGatewayTrust(
   props: E1StackPlayerProps,
   handle: Handle<IgnitionStackHostProps>,
 ): void {
-  if (conn.trust.loading || conn.trust.loaded) {
+  if (conn.trust.loading || conn.trust.loaded || isPerspectiveTokenPending(props)) {
     return
   }
   conn.trust.loading = true
@@ -1049,14 +1071,14 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
   let selectedCatalogId = ''
   let lastCardId = ''
   let writeTagHandler = handle.props.playerProps.onWriteTag
-  const tagBridge = createPerspectiveTagBridge((tagKey, value) => {
+  const tagBridge = createPerspectiveTagBridge((tagKey, value, context) => {
     if (writeTagHandler === undefined) {
       return {
         status: 'rejected',
         message: `Ignition ComponentModelDelegate writeTag handler is not connected for tag "${tagKey}".`,
       }
     }
-    return writeTagHandler(tagKey, value)
+    return writeTagHandler(tagKey, value, context)
   })
   const conn: HostConnections = createInitialHostConnections(tagBridge)
   handle.signal.addEventListener(

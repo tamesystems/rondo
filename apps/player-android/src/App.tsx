@@ -1830,7 +1830,7 @@ function useOfflinePhotoOutboxDrain(options: {
           const dispatched = await dispatchPreparedMutation({
             unit,
             env,
-            terminal: 'retain',
+            terminal: 'retain-confirmed',
             beforeSend: () => active,
             send: async (attempt) => {
               const executed = await executeIntent(attempt, {

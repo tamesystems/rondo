@@ -66,7 +66,31 @@ public final class CheckpointStore implements Closeable {
       String ackSeqId,
       String status,
       long createdAtMs,
-      long updatedAtMs) {}
+      long updatedAtMs,
+      String valueJson) {
+    public PlcAckOutboxRecord(
+        String stationKey,
+        String scopeKey,
+        String attemptId,
+        String tagKey,
+        String tagPath,
+        String ackSeqId,
+        String status,
+        long createdAtMs,
+        long updatedAtMs) {
+      this(
+          stationKey,
+          scopeKey,
+          attemptId,
+          tagKey,
+          tagPath,
+          ackSeqId,
+          status,
+          createdAtMs,
+          updatedAtMs,
+          "null");
+    }
+  }
 
   public record StationFenceRecord(
       String stationKey, String activeSessionId, long generation, long updatedAtMs) {}
@@ -236,12 +260,19 @@ public final class CheckpointStore implements Closeable {
                 tag_key TEXT NOT NULL,
                 tag_path TEXT NOT NULL,
                 ack_seq_id TEXT NOT NULL,
+                value_json TEXT NOT NULL DEFAULT 'null',
                 status TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 PRIMARY KEY (station_key, scope_key, attempt_id, tag_key)
               )
               """);
+          try {
+            stmt.execute(
+                "ALTER TABLE e1_plc_acks ADD COLUMN value_json TEXT NOT NULL DEFAULT 'null'");
+          } catch (SQLException ignored) {
+            // Column already exists on upgraded stores.
+          }
           stmt.execute(
               """
               CREATE TABLE IF NOT EXISTS e1_station_fences (
@@ -975,12 +1006,24 @@ public final class CheckpointStore implements Closeable {
       String tagKey,
       String tagPath,
       String ackSeqId) {
+    return recordPendingPlcAck(stationKey, scopeKey, attemptId, tagKey, tagPath, ackSeqId, "null");
+  }
+
+  public PlcAckOutboxRecord recordPendingPlcAck(
+      String stationKey,
+      String scopeKey,
+      String attemptId,
+      String tagKey,
+      String tagPath,
+      String ackSeqId,
+      String valueJson) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
     String cleanScope = sanitizeKey(scopeKey, "scopeKey");
     String cleanAttempt = sanitizeKey(attemptId, "attemptId");
     String cleanTagKey = sanitizeKey(tagKey, "tagKey");
     String cleanTagPath = sanitizeKey(tagPath, "tagPath");
     String cleanSeq = sanitizeKey(ackSeqId, "ackSeqId");
+    String cleanValueJson = valueJson != null && !valueJson.isBlank() ? valueJson : "null";
     synchronized (dbMonitor) {
       return runImmediateTransaction(
           "record pending PLC ack " + cleanTagKey,
@@ -990,13 +1033,14 @@ public final class CheckpointStore implements Closeable {
                 connection.prepareStatement(
                     """
                     INSERT INTO e1_plc_acks (
-                      station_key, scope_key, attempt_id, tag_key, tag_path, ack_seq_id, status, created_at_ms, updated_at_ms
+                      station_key, scope_key, attempt_id, tag_key, tag_path, ack_seq_id, value_json, status, created_at_ms, updated_at_ms
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, 'PENDING_PLC_ACK', ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_PLC_ACK', ?, ?)
                     ON CONFLICT(station_key, scope_key, attempt_id, tag_key)
                     DO UPDATE SET
                       tag_path = excluded.tag_path,
                       ack_seq_id = excluded.ack_seq_id,
+                      value_json = excluded.value_json,
                       updated_at_ms = excluded.updated_at_ms
                     """)) {
               ps.setString(1, cleanStation);
@@ -1005,8 +1049,9 @@ public final class CheckpointStore implements Closeable {
               ps.setString(4, cleanTagKey);
               ps.setString(5, cleanTagPath);
               ps.setString(6, cleanSeq);
-              ps.setLong(7, now);
+              ps.setString(7, cleanValueJson);
               ps.setLong(8, now);
+              ps.setLong(9, now);
               ps.executeUpdate();
             }
             return new PlcAckOutboxRecord(
@@ -1018,7 +1063,8 @@ public final class CheckpointStore implements Closeable {
                 cleanSeq,
                 "PENDING_PLC_ACK",
                 now,
-                now);
+                now,
+                cleanValueJson);
           });
     }
   }
@@ -1062,7 +1108,7 @@ public final class CheckpointStore implements Closeable {
       try (PreparedStatement ps =
           connection.prepareStatement(
               """
-              SELECT station_key, scope_key, attempt_id, tag_key, tag_path, ack_seq_id, status, created_at_ms, updated_at_ms
+              SELECT station_key, scope_key, attempt_id, tag_key, tag_path, ack_seq_id, status, created_at_ms, updated_at_ms, value_json
               FROM e1_plc_acks
               WHERE station_key = ? AND status = 'PENDING_PLC_ACK'
               ORDER BY created_at_ms ASC
@@ -1081,7 +1127,8 @@ public final class CheckpointStore implements Closeable {
                     rs.getString(6),
                     rs.getString(7),
                     rs.getLong(8),
-                    rs.getLong(9)));
+                    rs.getLong(9),
+                    rs.getString(10)));
           }
         }
         return out;

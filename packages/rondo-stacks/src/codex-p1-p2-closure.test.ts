@@ -12,8 +12,10 @@ import {
   computeRoleSetHash,
   computeSpecDigest,
   createEntitlementSnapshot,
+  createPreparedDispatchUnit,
   createStackHostController,
   createStackMutationJournalStore,
+  dispatchPreparedMutation,
   effectScopeKey,
   evaluateExpr,
   evaluatePredicate,
@@ -621,8 +623,8 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
           },
           approveBinding: 'decidePo',
           rejectBinding: 'decidePo',
-          approveInputs: { OrderNumber: '{{state.selectedOrder}}', Decision: 'APPROVE' },
-          rejectInputs: { OrderNumber: '{{state.selectedOrder}}', Decision: 'REJECT' },
+          approveInputs: { OrderNumber: { $state: 'selectedOrder' }, Decision: 'APPROVE' },
+          rejectInputs: { OrderNumber: { $state: 'selectedOrder' }, Decision: 'REJECT' },
           tiers: [
             { id: 'buyer', label: 'Buyer', maxAmount: 25_000, role: 'BUYER_APPROVER' },
             { id: 'director', label: 'Director', role: 'FIN_DIRECTOR' },
@@ -1085,6 +1087,204 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     await new Promise((resolve) => setTimeout(resolve, 40))
 
     expect(invoke).not.toHaveBeenCalled()
+
+    // Round 5 P0-2: Persisted run plan retains reviewedStepCommitments so Resume from Step
+    // still refuses a mismatched commitment instead of minting a fresh one.
+    const { persistNewRunPlanAsync } = await import('./run-store.ts')
+    const { buildPersistedRunPlan } = await import('./run-plan.ts')
+    const { buildTransactionExecutionEnvelope } = await import('./execution-envelope.ts')
+    const { buildSessionEffectCommitment } = await import('./session-types.ts')
+    const tx = txSpec.transactions?.['postTx']
+    expect(tx).toBeDefined()
+    if (tx !== undefined) {
+      const e1 = {
+        user: { userId: 'OP1', environment: 'JDV920', role: 'BUYER' },
+        targetIdentity: 'ais:https://dv.example.com',
+        client: { invoke },
+      }
+      const envl = buildSessionExecutionEnvelope({
+        spec: txSpec,
+        enterpriseOne: e1,
+        targetIdentity: 'ais:https://dv.example.com',
+      })
+      const txEnv = buildTransactionExecutionEnvelope({
+        envelope: envl,
+        spec: txSpec,
+        transactionId: 'postTx',
+        transaction: tx,
+      })
+      const mismatchedCommitment = buildSessionEffectCommitment({
+        spec: txSpec,
+        environment: 'JDV920',
+        targetIdentity: 'ais:https://dv.example.com',
+        userId: 'OP1',
+        roles: ['BUYER'],
+        destination: 'ORCH_POST_ORDER',
+        canonicalPayload: { OrderNo: '1001' },
+        title: 'Post Order',
+        now: env.now(),
+      })
+      const plan = buildPersistedRunPlan({
+        runId: 'tx-resume-commit-check',
+        transactionId: 'postTx',
+        initialStatus: 'running',
+        executionEnvelope: txEnv,
+        spec: txSpec,
+        transaction: tx,
+        evalContext: { state: { orderNo: '9999' }, user: e1.user, roles: ['BUYER'] },
+        reviewedStepCommitments: { step1: mismatchedCommitment },
+        now: env.now(),
+      })
+      await persistNewRunPlanAsync(plan, env)
+      const session2 = new StackSession(() => undefined, env)
+      session2.sync(txSpec, e1)
+      session2.startCurrentCard()
+      await vi.waitFor(() => {
+        expect(
+          session2.snapshot.journalRuns.find((r) => r.runId === 'tx-resume-commit-check'),
+        ).toBeDefined()
+      })
+      const paused = session2.snapshot.journalRuns.find((r) => r.runId === 'tx-resume-commit-check')
+      expect(paused?.status).toBe('paused_failed')
+      if (paused !== undefined) {
+        const resumed = await session2.resumeJournalRun(paused.runId)
+        expect(resumed?.status).toBe('paused_failed')
+        expect(invoke).not.toHaveBeenCalled()
+      }
+      session2.dispose()
+    }
     session.dispose()
+  })
+
+  it('Round 5 P0-1 & P1-5: direct actionInputs still enforces policy binding and retain-confirmed retries rejections while retaining confirmations', async () => {
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'po-direct-bind', title: 'PO Direct Bind' },
+      initialCard: 'main',
+      initialState: { selectedOrderNumber: '1001', pendingApprovals: [] },
+      approvals: {
+        poPolicy: {
+          label: 'PO Policy',
+          amountExpr: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'eq',
+                left: { $item: 'OrderNumber' },
+                right: { $state: 'selectedOrderNumber' },
+              },
+              field: 'OrderTotal',
+            },
+          },
+          requesterExpr: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'eq',
+                left: { $item: 'OrderNumber' },
+                right: { $state: 'selectedOrderNumber' },
+              },
+              field: 'RequesterUserId',
+            },
+          },
+          requireRequesterForSod: true,
+          refreshBeforeDecision: { binding: 'loadOrders', targetStateKey: 'pendingApprovals' },
+          tiers: [{ id: 'buyer', label: 'Buyer', maxAmount: 1000, role: 'BUYER' }],
+          approveBinding: 'decidePo',
+          approveInputs: { OrderNumber: { $state: 'selectedOrderNumber' }, Decision: 'APPROVE' },
+        },
+      },
+      orchestrations: {
+        loadOrders: {
+          name: 'ORCH_LOAD_PO',
+          label: 'Load POs',
+          mode: 'query',
+          inputFormat: 'inputs',
+          resultPath: 'rows',
+        },
+        decidePo: {
+          name: 'ORCH_DECIDE_PO',
+          label: 'Decide PO',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+      },
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const e1: EnterpriseOne = {
+      user: { userId: 'BUYER1', environment: 'JDV920', role: 'BUYER' },
+      client: {
+        invoke: vi.fn(async () => ({
+          rows: [
+            { OrderNumber: '1001', OrderTotal: 40, RequesterUserId: 'OTHER' },
+            { OrderNumber: '9999', OrderTotal: 60000, RequesterUserId: 'BUYER1' },
+          ],
+        })),
+      },
+    }
+    // Even with explicit hardcoded actionInputs, mismatched OrderNumber must fail closed!
+    const directMismatch = await refreshApprovalPolicyContext({
+      e1,
+      spec,
+      bindingKey: 'decidePo',
+      actionInputs: { OrderNumber: '9999', Decision: 'APPROVE' },
+      currentResolvedInputs: { OrderNumber: '9999', Decision: 'APPROVE' },
+      hasCommitment: false,
+      baseCtx: {
+        state: { selectedOrderNumber: '1001', pendingApprovals: [] },
+        user: e1.user,
+      },
+      isCurrent: () => true,
+      onRefreshedState: () => undefined,
+    })
+    expect(directMismatch.ok).toBe(false)
+
+    // P1-5: terminal: 'retain-confirmed' releases definitive rejection for retry, retains confirmation!
+    const store = createMemoryJournalStore({ durability: 'strict' })
+    const env = {
+      ...createMemoryStackRuntimeEnv('ais:https://dv.example.com', { effectMode: 'live' }),
+      journalStore: store,
+    }
+    const scopeKey = effectScopeKey('mutation-checkpoint', { stackId: 'photo-test' }, 'entry-1')
+    const makeUnit = () =>
+      createPreparedDispatchUnit({
+        specId: 'photo-test',
+        scopeKey,
+        bindingKey: 'upload',
+        orchestration: 'F00165:GT4801',
+        label: 'Upload Photo',
+        inputsSummary: 'photo',
+        resolvedInputs: { id: 'entry-1' },
+        mappedPayload: { id: 'entry-1' },
+        now: env.now(),
+      })
+    const rejected = await dispatchPreparedMutation({
+      unit: makeUnit(),
+      env,
+      terminal: 'retain-confirmed',
+      send: async () => ({ status: 'failure' as const }),
+      classify: () => ({ status: 'failure', message: 'Fixable validation error' }),
+    })
+    expect(rejected.outcome).toBe('rejected')
+
+    // Retrying same scopeKey after rejection MUST succeed cleanly!
+    const confirmed = await dispatchPreparedMutation({
+      unit: makeUnit(),
+      env,
+      terminal: 'retain-confirmed',
+      send: async () => ({ status: 'success' as const }),
+      classify: () => ({ status: 'success', message: 'Uploaded' }),
+    })
+    expect(confirmed.outcome).toBe('confirmed')
+
+    // Attempting a 3rd send on the already-confirmed scopeKey MUST be blocked with existingStatus='confirmed'!
+    const duplicate = await dispatchPreparedMutation({
+      unit: makeUnit(),
+      env,
+      terminal: 'retain-confirmed',
+      send: async () => ({ status: 'success' as const }),
+      classify: () => ({ status: 'success', message: 'Duplicate' }),
+    })
+    expect(duplicate.outcome).toBe('blocked')
   })
 })

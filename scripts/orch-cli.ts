@@ -247,14 +247,18 @@ function rollbackCommittedFiles(
       if (done.hadOriginal && done.originalContent !== undefined) {
         writeFileSync(done.targetPath, done.originalContent)
       } else {
-        unlinkSync(done.targetPath)
+        try {
+          unlinkSync(done.targetPath)
+        } catch (unlinkErr: unknown) {
+          if (!isEnoentError(unlinkErr)) {
+            throw unlinkErr
+          }
+        }
       }
     } catch (restoreErr: unknown) {
-      if (!isEnoentError(restoreErr)) {
-        rollbackErrors.push(
-          `${done.targetPath}: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
-        )
-      }
+      rollbackErrors.push(
+        `${done.targetPath}: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
+      )
     }
   }
   for (const item of staged) {
@@ -302,14 +306,18 @@ function finalizeStagedAbsorb(options: {
   readonly stagedAbsorbWrites: readonly { readonly path: string; readonly content: string }[]
   readonly stagedAbsorbLines: readonly string[]
   readonly lines: string[]
+  readonly errors: string[]
   readonly redactor: Redactor
 }): number {
-  const { absorb, failedReads, stagedAbsorbWrites, stagedAbsorbLines, lines, redactor } = options
+  const { absorb, failedReads, stagedAbsorbWrites, stagedAbsorbLines, lines, errors, redactor } =
+    options
   if (!absorb) {
     return failedReads
   }
   if (failedReads > 0) {
-    lines.push('Aborted --absorb with zero files written because one or more UDO reads failed.')
+    const msg = 'Aborted --absorb with zero files written because one or more UDO reads failed.'
+    lines.push(msg)
+    errors.push(msg)
     return failedReads
   }
   if (stagedAbsorbWrites.length === 0) {
@@ -324,7 +332,9 @@ function finalizeStagedAbsorb(options: {
       caught instanceof AbsorbRollbackError
         ? '? absorb commit failed with incomplete rollback:'
         : '? absorb commit failed (rolled back):'
-    lines.push(`${prefix} ${redactor.message(caught)}`)
+    const msg = `${prefix} ${redactor.message(caught)}`
+    lines.push(msg)
+    errors.push(msg)
     return failedReads + 1
   }
 }
@@ -338,6 +348,7 @@ async function runThreeWayDiffForRecords(
 ): Promise<CommandOutcome> {
   const plans: unknown[] = []
   const lines: string[] = []
+  const errors: string[] = []
   const stagedAbsorbWrites: { readonly path: string; readonly content: string }[] = []
   const stagedAbsorbLines: string[] = []
   let conflictsTotal = 0
@@ -383,7 +394,9 @@ async function runThreeWayDiffForRecords(
       }
     } catch (caught: unknown) {
       failedReads += 1
-      lines.push(`? ${rec.componentId}/${rec.udo.omwObjectName}: ${redactor.message(caught)}`)
+      const msg = `? ${rec.componentId}/${rec.udo.omwObjectName}: ${redactor.message(caught)}`
+      lines.push(msg)
+      errors.push(msg)
     }
   }
   const finalFailures = finalizeStagedAbsorb({
@@ -392,10 +405,16 @@ async function runThreeWayDiffForRecords(
     stagedAbsorbWrites,
     stagedAbsorbLines,
     lines,
+    errors,
     redactor,
   })
   const code = finalFailures > 0 || (!absorb && conflictsTotal > 0) ? 1 : 0
-  return { code, lines, data: { threeWay: true, absorb, conflictsTotal, plans } }
+  return {
+    code,
+    lines,
+    data: { threeWay: true, absorb, conflictsTotal, plans },
+    ...(errors.length > 0 ? { errors } : {}),
+  }
 }
 
 async function diffWorkspace(
