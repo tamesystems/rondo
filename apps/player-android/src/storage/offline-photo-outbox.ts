@@ -9,6 +9,12 @@ const OUTBOX_INDEX_KEY = 'e1_player_photo_outbox_v1'
 
 export type OfflinePhotoStatus = 'queued' | 'uploading' | 'uploaded' | 'failed'
 
+export interface OfflinePhotoSessionIdentity {
+  readonly userId: string
+  readonly environment: string
+  readonly targetIdentity: string
+}
+
 export interface OfflinePhotoEntry {
   readonly id: string
   readonly sha256: string
@@ -18,6 +24,7 @@ export interface OfflinePhotoEntry {
   readonly byteLength: number
   readonly moStructure: string
   readonly moKey: readonly string[]
+  readonly sessionIdentity?: OfflinePhotoSessionIdentity | undefined
   readonly status: OfflinePhotoStatus
   readonly createdAtMs: number
   readonly updatedAtMs: number
@@ -36,12 +43,14 @@ export interface EnqueueOfflinePhotoInput {
   readonly bytes: Uint8Array
   readonly moStructure: string
   readonly moKey: readonly string[]
+  readonly sessionIdentity?: OfflinePhotoSessionIdentity | undefined
 }
 
 export interface DrainOfflinePhotoResult {
   readonly uploaded: number
   readonly failed: number
   readonly remaining: number
+  readonly skippedWrongSession?: number | undefined
 }
 
 export interface OfflinePhotoOutbox {
@@ -50,6 +59,8 @@ export interface OfflinePhotoOutbox {
   readBytes(entry: OfflinePhotoEntry): Promise<Uint8Array | undefined>
   drain(options: {
     readonly isOnline: boolean
+    readonly currentSessionIdentity?: OfflinePhotoSessionIdentity | undefined
+    readonly isSessionLive?: (() => boolean) | undefined
     readonly upload: (
       entry: OfflinePhotoEntry,
       bytes: Uint8Array,
@@ -188,6 +199,119 @@ function parseEntries(raw: string | null): OfflinePhotoEntry[] {
   }
 }
 
+function matchesPhotoSession(
+  entrySession: OfflinePhotoSessionIdentity | undefined,
+  currentSession: OfflinePhotoSessionIdentity | undefined,
+): boolean {
+  if (currentSession === undefined) {
+    return true
+  }
+  if (entrySession === undefined) {
+    return false
+  }
+  return (
+    entrySession.userId.trim().toUpperCase() === currentSession.userId.trim().toUpperCase() &&
+    entrySession.environment.trim().toUpperCase() ===
+      currentSession.environment.trim().toUpperCase() &&
+    entrySession.targetIdentity.trim() === currentSession.targetIdentity.trim()
+  )
+}
+
+function hasOtherPendingFileRef(
+  entries: readonly OfflinePhotoEntry[],
+  processedIds: ReadonlySet<string>,
+  currentEntry: OfflinePhotoEntry,
+): boolean {
+  return entries.some(
+    (other) =>
+      other.id !== currentEntry.id &&
+      !processedIds.has(other.id) &&
+      other.status !== 'uploaded' &&
+      other.fileUri === currentEntry.fileUri,
+  )
+}
+
+async function verifyPhotoBytes(
+  fs: PhotoFileSystemAdapter,
+  entry: OfflinePhotoEntry,
+): Promise<Uint8Array | undefined> {
+  const bytes = await fs.readBytes(entry.fileUri)
+  if (bytes === undefined) {
+    return undefined
+  }
+  return (await computeSha256Hex(bytes)) === entry.sha256 ? bytes : undefined
+}
+
+async function drainSinglePhotoEntry(options: {
+  readonly entry: OfflinePhotoEntry
+  readonly entries: readonly OfflinePhotoEntry[]
+  readonly uploadedIds: Set<string>
+  readonly fs: PhotoFileSystemAdapter
+  readonly now: () => number
+  readonly currentSessionIdentity?: OfflinePhotoSessionIdentity | undefined
+  readonly isSessionLive?: (() => boolean) | undefined
+  readonly upload: (
+    entry: OfflinePhotoEntry,
+    bytes: Uint8Array,
+  ) => Promise<{ readonly ok: boolean; readonly error?: string | undefined }>
+}): Promise<{
+  readonly nextEntry: OfflinePhotoEntry
+  readonly status: 'noop' | 'skipped' | 'uploaded' | 'failed'
+}> {
+  const { entry, entries, uploadedIds, fs, now, currentSessionIdentity, isSessionLive, upload } =
+    options
+  if (entry.status === 'uploaded' || (isSessionLive !== undefined && !isSessionLive())) {
+    return { nextEntry: entry, status: 'noop' }
+  }
+  if (!matchesPhotoSession(entry.sessionIdentity, currentSessionIdentity)) {
+    return { nextEntry: entry, status: 'skipped' }
+  }
+  const bytes = await verifyPhotoBytes(fs, entry)
+  if (bytes === undefined) {
+    return {
+      status: 'failed',
+      nextEntry: {
+        ...entry,
+        status: 'failed',
+        updatedAtMs: now(),
+        error: 'Local photo file is missing or failed SHA-256 integrity verification.',
+      },
+    }
+  }
+  try {
+    const outcome = await upload(entry, bytes)
+    if (outcome.ok) {
+      uploadedIds.add(entry.id)
+      if (!hasOtherPendingFileRef(entries, uploadedIds, entry)) {
+        await fs.deleteFile(entry.fileUri).catch(() => undefined)
+      }
+      return {
+        status: 'uploaded',
+        nextEntry: { ...entry, status: 'uploaded', updatedAtMs: now(), error: undefined },
+      }
+    }
+    return {
+      status: 'failed',
+      nextEntry: {
+        ...entry,
+        status: 'failed',
+        updatedAtMs: now(),
+        error: outcome.error ?? 'Photo upload did not confirm.',
+      },
+    }
+  } catch (caught: unknown) {
+    return {
+      status: 'failed',
+      nextEntry: {
+        ...entry,
+        status: 'failed',
+        updatedAtMs: now(),
+        error: caught instanceof Error ? caught.message : String(caught),
+      },
+    }
+  }
+}
+
 export function createOfflinePhotoOutbox(options: {
   readonly storage: () => StackStorage | undefined
   readonly fs?: PhotoFileSystemAdapter | undefined
@@ -228,6 +352,7 @@ export function createOfflinePhotoOutbox(options: {
         byteLength: input.bytes.byteLength,
         moStructure: input.moStructure,
         moKey: [...input.moKey],
+        ...(input.sessionIdentity !== undefined ? { sessionIdentity: input.sessionIdentity } : {}),
         status: 'queued',
         createdAtMs: ts,
         updatedAtMs: ts,
@@ -251,60 +376,50 @@ export function createOfflinePhotoOutbox(options: {
       return digest === entry.sha256 ? bytes : undefined
     },
 
-    async drain({ isOnline, upload }): Promise<DrainOfflinePhotoResult> {
+    async drain({
+      isOnline,
+      currentSessionIdentity,
+      isSessionLive,
+      upload,
+    }): Promise<DrainOfflinePhotoResult> {
       const entries = await loadEntries()
       if (!isOnline) {
         const remaining = entries.filter((e) => e.status !== 'uploaded').length
         return { uploaded: 0, failed: 0, remaining }
       }
+      const uploadedIds = new Set<string>()
       let uploaded = 0
       let failed = 0
+      let skippedWrongSession = 0
       const next: OfflinePhotoEntry[] = []
       for (const entry of entries) {
-        if (entry.status === 'uploaded') {
-          next.push(entry)
-          continue
-        }
-        const bytes = await fs.readBytes(entry.fileUri)
-        const digest = bytes !== undefined ? await computeSha256Hex(bytes) : ''
-        if (bytes === undefined || digest !== entry.sha256) {
+        const res = await drainSinglePhotoEntry({
+          entry,
+          entries,
+          uploadedIds,
+          fs,
+          now,
+          currentSessionIdentity,
+          isSessionLive,
+          upload,
+        })
+        next.push(res.nextEntry)
+        if (res.status === 'uploaded') {
+          uploaded += 1
+        } else if (res.status === 'failed') {
           failed += 1
-          next.push({
-            ...entry,
-            status: 'failed',
-            updatedAtMs: now(),
-            error: 'Local photo file is missing or failed SHA-256 integrity verification.',
-          })
-          continue
-        }
-        try {
-          const outcome = await upload(entry, bytes)
-          if (outcome.ok) {
-            uploaded += 1
-            await fs.deleteFile(entry.fileUri).catch(() => undefined)
-            next.push({ ...entry, status: 'uploaded', updatedAtMs: now(), error: undefined })
-          } else {
-            failed += 1
-            next.push({
-              ...entry,
-              status: 'failed',
-              updatedAtMs: now(),
-              error: outcome.error ?? 'Photo upload did not confirm.',
-            })
-          }
-        } catch (caught: unknown) {
-          failed += 1
-          next.push({
-            ...entry,
-            status: 'failed',
-            updatedAtMs: now(),
-            error: caught instanceof Error ? caught.message : String(caught),
-          })
+        } else if (res.status === 'skipped') {
+          skippedWrongSession += 1
         }
       }
       await saveEntries(next)
       const remaining = next.filter((e) => e.status !== 'uploaded').length
-      return { uploaded, failed, remaining }
+      return {
+        uploaded,
+        failed,
+        remaining,
+        ...(skippedWrongSession > 0 ? { skippedWrongSession } : {}),
+      }
     },
 
     async purgeUploaded(): Promise<number> {

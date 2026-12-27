@@ -422,7 +422,22 @@ describe('Docked preview (M5: previewing causes no effects)', () => {
     const preview = createReadOnlyPreviewHost(
       { client, user: { userId: 'BAUSER', environment: 'JDV920' } },
       readSpec,
+      new Set(['ORCH_SEARCH_ORDERS']),
     )
+    // P0 #1: without host-verified read-only allowlist, an editable spec marking an unverified
+    // orchestration as mode: 'query' MUST be blocked on a live host with zero underlying calls.
+    const unverifiedPreview = createReadOnlyPreviewHost(
+      { client, user: { userId: 'BAUSER', environment: 'JDV920' } },
+      readSpec,
+    )
+    expect(
+      await unverifiedPreview.client.invoke('ORCH_SEARCH_ORDERS', { inputs: [] }),
+    ).toMatchObject({
+      jde__status: 'ERROR',
+      simulated: true,
+      message: expect.stringMatching(/blocked \(simulated\)/i),
+    })
+    expect(calls).toHaveLength(0)
 
     const intentKinds: readonly DurableWriteIntent['kind'][] = [
       'orchestration',
@@ -597,13 +612,31 @@ describe('Docked preview (M5: previewing causes no effects)', () => {
   })
 })
 
+const SANDBOX_TEST_VERIFIED_READS: ReadonlySet<string> = new Set([
+  'ORCH_LOAD_ORDERS',
+  'ORCH_GENERIC_QUERY',
+  'ORCH_REPEATING_QUERY',
+  'ORCH_CARD_A',
+  'ORCH_CARD_B',
+  'ORCH_LOAD_A',
+  'ORCH_LOAD_B',
+  'ORCH_SEARCH_ORDERS',
+])
+
 function mountStudioCanvas(spec: StackSpec, enterpriseOne: EnterpriseOne) {
   expect(lintStackSpec(spec).filter((finding) => finding.severity === 'error')).toEqual([])
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
   const onChange = vi.fn()
-  root.render(<VisualStudio spec={spec} enterpriseOne={enterpriseOne} onChange={onChange} />)
+  root.render(
+    <VisualStudio
+      spec={spec}
+      enterpriseOne={enterpriseOne}
+      verifiedReadOnlyOrchestrations={SANDBOX_TEST_VERIFIED_READS}
+      onChange={onChange}
+    />,
+  )
   root.flush()
   return { container, root, onChange }
 }

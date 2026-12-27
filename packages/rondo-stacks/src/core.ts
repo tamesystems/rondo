@@ -670,6 +670,7 @@ export {
   generateSetupKitContractManifest,
   getJdeOrchestrationContract,
   validateOrchestrationContractPayload,
+  VERIFIED_READ_ONLY_ORCHESTRATIONS,
   type ContractPayloadValidationResult,
   type JdeContractConfirmationRule,
   type JdeContractFieldSpec,

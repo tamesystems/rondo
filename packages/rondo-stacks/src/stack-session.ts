@@ -3268,6 +3268,8 @@ export class StackSession {
     }
     const prevBranch = this.#branchPlant
     this.#operatingContext = normalized
+    this.#advanceEpoch()
+    this.#pendingConfirm = undefined
     if (prevBranch !== nextBranch) {
       this.#applyBranchPlantChange(nextBranch, false)
       return true
@@ -3301,6 +3303,8 @@ export class StackSession {
     }
     const prevBranch = this.#branchPlant
     this.#operatingContext = normalized
+    this.#advanceEpoch()
+    this.#pendingConfirm = undefined
     if (prevBranch !== nextBranch) {
       this.#applyBranchPlantChange(nextBranch, true)
       return
@@ -4441,7 +4445,7 @@ export class StackSession {
     const result = await dispatchPreparedMutation<InvokeBindingReplied>({
       unit,
       env: this.#env,
-      beforeSend: () => ticket.isCurrent(),
+      beforeSend: () => ticket.isCurrent() && this.#entitlementDeniedReason() === undefined,
       offlineMock: isOfflineMockEnterpriseOne(e1),
       send: (attempt) =>
         this.#withCloseGuard(true, async () => {

@@ -372,7 +372,19 @@ export async function dispatchPreparedMutation<T>(
     }
   }
   try {
-    const crossScopeBlocking = await findBlockingScopeClaimAsync(store, scope, excludedKeys)
+    const destination =
+      unit.executionEnvelope !== undefined
+        ? {
+            environment: unit.executionEnvelope.environment,
+            targetIdentity: unit.executionEnvelope.targetIdentity,
+          }
+        : undefined
+    const crossScopeBlocking = await findBlockingScopeClaimAsync(
+      store,
+      scope,
+      excludedKeys,
+      destination,
+    )
     if (crossScopeBlocking !== undefined) {
       releaseAdmission()
       const conflict = new AttemptConflictError(

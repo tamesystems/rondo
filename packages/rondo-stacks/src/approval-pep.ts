@@ -141,8 +141,11 @@ function resolveRequesterUserId(
   return firstNonEmptyString([
     explicit,
     resolvedInputs['requesterUserId'],
+    resolvedInputs['RequesterUserId'],
     ctx.state['requesterUserId'],
+    ctx.state['RequesterUserId'],
     ctx.item?.['requesterUserId'],
+    ctx.item?.['RequesterUserId'],
     ctx.item?.['SUBMITTED_BY'],
   ])
 }

@@ -223,6 +223,56 @@ describe('Wave GC-6 handheld pilot readiness (GC-6.1 & GC-6.2)', () => {
     expect(uploadSpy).toHaveBeenCalledOnce()
     expect(files.has(entry.fileUri)).toBe(false)
     expect(await outbox.purgeUploaded()).toBe(1)
+
+    // P0 #6a: Two attachments with identical bytes share a SHA-256 URI; first upload MUST NOT
+    // delete the file before the second attachment finishes uploading.
+    const sessionA = {
+      userId: 'OP1',
+      environment: 'JDV920',
+      targetIdentity: 'https://ais-a/jderest',
+    }
+    const dupA = await outbox.enqueue({
+      fileName: 'dup-1.jpg',
+      mimeType: 'image/jpeg',
+      bytes,
+      moStructure: 'GT4311',
+      moKey: ['4001', 'OP', '00001'],
+      sessionIdentity: sessionA,
+    })
+    const dupB = await outbox.enqueue({
+      fileName: 'dup-2.jpg',
+      mimeType: 'image/jpeg',
+      bytes,
+      moStructure: 'GT4311',
+      moKey: ['4002', 'OP', '00001'],
+      sessionIdentity: sessionA,
+    })
+    expect(dupA.fileUri).toBe(dupB.fileUri)
+
+    // P0 #6b: Draining under a different JDE user/environment MUST NOT replay sessionA's photos.
+    const wrongSessionSpy = vi.fn(async () => ({ ok: true }))
+    const wrongDrain = await outbox.drain({
+      isOnline: true,
+      currentSessionIdentity: {
+        userId: 'OP2',
+        environment: 'JPD920',
+        targetIdentity: 'https://ais-b/jderest',
+      },
+      upload: wrongSessionSpy,
+    })
+    expect(wrongDrain).toEqual({ uploaded: 0, failed: 0, remaining: 2, skippedWrongSession: 2 })
+    expect(wrongSessionSpy).not.toHaveBeenCalled()
+
+    // Draining under matching sessionA uploads BOTH identical-byte entries, deleting file only after last ref.
+    const dupUploadSpy = vi.fn(async () => ({ ok: true }))
+    const dupDrain = await outbox.drain({
+      isOnline: true,
+      currentSessionIdentity: sessionA,
+      upload: dupUploadSpy,
+    })
+    expect(dupDrain).toEqual({ uploaded: 2, failed: 0, remaining: 0 })
+    expect(dupUploadSpy).toHaveBeenCalledTimes(2)
+    expect(files.has(dupA.fileUri)).toBe(false)
   })
 
   it('reports RFID and optional voice readback availability honestly and links iOS Xcode sources', async () => {

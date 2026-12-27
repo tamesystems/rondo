@@ -5747,6 +5747,14 @@ describe('GC-11 Single-Writer Durable Domain, Uptane/TUF Key States & IFC Secret
     const rendererSrc = readFileSync('packages/rondo-stacks/src/StackRenderer.tsx', 'utf8')
     expect(rendererSrc).toContain('renderOfflineQueueBanner')
     expect(rendererSrc).toContain('snap.offlineQueue')
+
+    // P0 #4 poka-yoke: Studio catalog and runtime Stack execution MUST share one IndexedDB namespace.
+    const studioCatJournalSrc = readFileSync(
+      'apps/studio/app/stacks/studio-catalog-journal.ts',
+      'utf8',
+    )
+    expect(studioCatJournalSrc).toContain('createBrowserJournalStore()')
+    expect(studioCatJournalSrc).not.toContain("createBrowserJournalStore('studio-catalog')")
   })
 
   it('GC-11.2: enforces TUF key states, F55STACKS CAS conflicts, remix verifyOptions, and Mode B SRI', () => {

@@ -1759,14 +1759,28 @@ function useOfflinePhotoOutboxDrain(options: {
     [options.providedOutbox, options.runtimeEnv.storage],
   )
   useEffect(() => {
-    const client = options.enterpriseOne?.client
-    if (!options.isOnline || options.demoMode || client?.callAISService === undefined) {
+    const e1 = options.enterpriseOne
+    const client = e1?.client
+    if (
+      !options.isOnline ||
+      options.demoMode ||
+      e1 === undefined ||
+      client?.callAISService === undefined
+    ) {
       return
     }
+    let active = true
     const env = options.runtimeEnv
+    const currentSessionIdentity = {
+      userId: e1.user.userId,
+      environment: e1.user.environment ?? '',
+      targetIdentity: env.targetIdentity ?? '',
+    }
     void photoOutbox
       .drain({
         isOnline: options.isOnline,
+        currentSessionIdentity,
+        isSessionLive: () => active,
         upload: async (entry, bytes) => {
           const intent = compileMediaObjectUploadIntent({
             moStructure: entry.moStructure,
@@ -1789,6 +1803,7 @@ function useOfflinePhotoOutboxDrain(options: {
           const dispatched = await dispatchPreparedMutation({
             unit,
             env,
+            beforeSend: () => active,
             send: async (attempt) => {
               const executed = await executeIntent(attempt, {
                 client,
@@ -1813,6 +1828,9 @@ function useOfflinePhotoOutboxDrain(options: {
         },
       })
       .catch(() => undefined)
+    return () => {
+      active = false
+    }
   }, [options.demoMode, options.enterpriseOne, options.isOnline, options.runtimeEnv, photoOutbox])
 }
 

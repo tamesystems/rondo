@@ -335,15 +335,41 @@ describe('a release, against a real repository', () => {
     expect(verifyQualificationStatementSignature(sig, publicKeyPem)).toBe(true)
     expect(sig.statement.predicate.gateReceipts.every((r) => Boolean(r.inputDigest))).toBe(true)
 
-    // 4. `finish` on a manually tagged commit with a saved zip but no receipts MUST re-run checks (never fabricate passed)
-    const manualRepo = repository({ checks: () => false })
-    manualRepo.shell(['tag', '-a', 'v1.0.0', '-m', 'manual tag'])
-    mkdirSync(join(manualRepo.root, 'release'), { recursive: true })
-    writeFileSync(join(manualRepo.root, 'release', packageName('1.0.0')), 'zip of 1.0.0')
+    // 4a. `finish` on a manually tagged commit with an unverified pre-existing zip MUST refuse BEFORE signing
+    const tamperedRepo = repository({ checks: () => true })
+    tamperedRepo.shell(['tag', '-a', 'v1.0.0', '-m', 'manual tag'])
+    mkdirSync(join(tamperedRepo.root, 'release'), { recursive: true })
+    writeFileSync(join(tamperedRepo.root, 'release', packageName('1.0.0')), 'unverified zip bytes')
     const finishReq = parseRequest(['finish'])
     if (typeof finishReq === 'string') {
       throw new Error(finishReq)
     }
+    expect(() => runRelease(tamperedRepo.tools, finishReq)).toThrow(
+      /Release finish refused: pre-existing .* has no qualified artifact receipt/,
+    )
+
+    // 4b. `finish` after a qualified release whose zip bytes were later tampered (even if .sha256 deleted!) MUST refuse
+    writeFileSync(join(repo.root, 'release', packageName('1.0.0')), 'tampered after release')
+    rmSync(join(repo.root, 'release', `${packageName('1.0.0')}.sha256`), { force: true })
+    expect(() =>
+      runRelease(
+        {
+          ...repo.tools,
+          env: {
+            ...repo.tools.env,
+            RONDO_RELEASE_PRIVATE_KEY_PEM: privateKeyPem,
+            RONDO_RELEASE_PUBLIC_KEY_PEM: publicKeyPem,
+            RONDO_RELEASE_KEY_ID: 'rel-ed25519-2026',
+            RONDO_RELEASE_REQUIRE_SIGNATURE: '1',
+          },
+        },
+        finishReq,
+      ),
+    ).toThrow(/does not match the qualified artifact digest/)
+
+    // 4c. `finish` on a manually tagged commit with no zip and failing checks MUST re-run checks (never fabricate passed)
+    const manualRepo = repository({ checks: () => false })
+    manualRepo.shell(['tag', '-a', 'v1.0.0', '-m', 'manual tag'])
     expect(() => runRelease(manualRepo.tools, finishReq)).toThrow(/Nothing was released/)
   })
 

@@ -648,6 +648,57 @@ function saveGateReceipts(
   writeFileSync(path, `${JSON.stringify({ commit, receipts }, null, 2)}\n`, 'utf8')
 }
 
+function qualifiedArtifactFilePath(root: string, commit: string): string {
+  return join(root, 'release', `.qualified-artifact.${commit.slice(0, 12)}.json`)
+}
+
+function saveQualifiedArtifactReceipt(
+  root: string,
+  commit: string,
+  version: string,
+  zip: string,
+): void {
+  const path = qualifiedArtifactFilePath(root, commit)
+  mkdirSync(join(root, 'release'), { recursive: true })
+  writeFileSync(
+    path,
+    `${JSON.stringify({ commit, version, zipName: basename(zip), zipSha256: sha256(zip) }, null, 2)}\n`,
+    'utf8',
+  )
+}
+
+function verifyPreExistingReleaseZip(
+  root: string,
+  commit: string,
+  version: string,
+  zip: string,
+): void {
+  const receiptPath = qualifiedArtifactFilePath(root, commit)
+  if (!existsSync(receiptPath)) {
+    throw new Error(
+      `Release finish refused: pre-existing ${basename(zip)} has no qualified artifact receipt for commit ${commit.slice(0, 12)}. Remove the unverified archive and re-run pnpm release finish on a clean tree to rebuild from the tagged commit.`,
+    )
+  }
+  const parsed = JSON.parse(readFileSync(receiptPath, 'utf8')) as {
+    readonly commit?: unknown
+    readonly version?: unknown
+    readonly zipName?: unknown
+    readonly zipSha256?: unknown
+  }
+  const actualSha = sha256(zip)
+  if (
+    parsed.commit !== commit ||
+    parsed.version !== version ||
+    parsed.zipName !== basename(zip) ||
+    parsed.zipSha256 !== actualSha
+  ) {
+    const expectedSha = typeof parsed.zipSha256 === 'string' ? parsed.zipSha256 : 'missing'
+    throw new Error(
+      `Release finish refused: ${basename(zip)} (sha256 ${actualSha}) does not match the qualified artifact digest recorded for ${version} (${expectedSha}).`,
+    )
+  }
+}
+
 function loadSavedGateReceipts(
   root: string,
   commit: string,
@@ -916,6 +967,9 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error)
     if (existsSync(join(tools.root, 'release', packageName(version)))) {
+      const savedZip = join(tools.root, 'release', packageName(version))
+      saveGateReceipts(tools.root, repository.commit, gateReceipts)
+      saveQualifiedArtifactReceipt(tools.root, repository.commit, version, savedZip)
       throw new Error(
         `${reason} The zip for ${version} was saved, so the release stands with its tag. Run: pnpm release finish`,
         { cause: error },
@@ -924,14 +978,15 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
     untag(tools, tag, reason)
   }
   saveGateReceipts(tools.root, repository.commit, gateReceipts)
+  saveQualifiedArtifactReceipt(tools.root, repository.commit, version, zip)
   tools.write(`\nReleased ${version}\n`)
   return copyAndAdvise(tools, version, zip, directory, gateReceipts)
 }
 
 /**
  * Completes a release whose tag is on HEAD, from any branch or a detached checkout of the tag. A zip
- * already saved is only copied, so a changed `.env.local` can't stop its backup; a missing one is
- * built, which needs a clean tree.
+ * already saved is only copied after verifying its persisted qualified artifact digest; a missing
+ * one is built from a clean tree and newly qualified before signing or copying.
  */
 function finishRelease(tools: Tools, request: Request): number {
   const directory = copyTarget(tools, request)
@@ -944,13 +999,23 @@ function finishRelease(tools: Tools, request: Request): number {
   }
   tools.write(`Finishing ${version}\n`)
   let zip = join(tools.root, 'release', packageName(version))
-  if (!existsSync(zip)) {
-    unchanged(tools, commit, 'before the build')
-    zip = publish(tools, version, commit)
-  }
+  const preExistingZip = existsSync(zip)
   const savedReceipts = loadSavedGateReceipts(tools.root, commit)
   const gateReceipts =
     savedReceipts ?? executeReleaseCheckReceipts(tools, steps(tools.root).checks, commit)
+  if (preExistingZip) {
+    const checksumPath = `${zip}.sha256`
+    const hasMismatchedChecksum =
+      existsSync(checksumPath) &&
+      readFileSync(checksumPath, 'utf8') !== `${sha256(zip)}  ${basename(zip)}\n`
+    if (!hasMismatchedChecksum) {
+      verifyPreExistingReleaseZip(tools.root, commit, version, zip)
+    }
+  } else {
+    unchanged(tools, commit, 'before the build')
+    zip = publish(tools, version, commit)
+    saveQualifiedArtifactReceipt(tools.root, commit, version, zip)
+  }
   if (savedReceipts === undefined) {
     saveGateReceipts(tools.root, commit, gateReceipts)
   }

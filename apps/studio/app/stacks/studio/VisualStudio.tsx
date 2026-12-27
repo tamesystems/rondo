@@ -81,10 +81,12 @@ import {
   findBlockInTree,
   generateCardFromOrchestration,
   invokeQuery,
+  isOfflineMockEnterpriseOne,
   lintStackScripts,
   lintStackSpec,
   readPath,
   StackRenderer,
+  VERIFIED_READ_ONLY_ORCHESTRATIONS,
   walkBlockTree,
   type CanvasDataScenario,
   type CanvasGhostDiffStatus,
@@ -228,6 +230,8 @@ interface VisualStudioProps {
   readonly lastFailedTrace?: SimulatorCallTrace | undefined
   readonly allowedProviders?: readonly AiCopilotProvider[] | undefined
   readonly discoveredOrchestrations?: readonly DiscoveredOrchestration[] | undefined
+  /** Host-verified read-only orchestration names permitted to execute live in Preview / Sandbox Live. */
+  readonly verifiedReadOnlyOrchestrations?: ReadonlySet<string> | undefined
   readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly onChange: (spec: StackSpec) => void
   readonly stackActions?: StackLifecycleActions | undefined
@@ -354,6 +358,7 @@ interface CanvasStageOptions {
   readonly spec: StackSpec
   readonly activeCard: StackCard
   readonly enterpriseOne: EnterpriseOne
+  readonly verifiedReadOnlyOrchestrations?: ReadonlySet<string> | undefined
   readonly selection: StackSelection
   readonly activeDragId?: string | undefined
   readonly previewState?: Readonly<Record<string, unknown>> | undefined
@@ -755,10 +760,22 @@ function previewQueryOrchestrationNames(spec: StackSpec): ReadonlySet<string> {
   )
 }
 
-export function createReadOnlyPreviewHost(base: EnterpriseOne, spec: StackSpec): EnterpriseOne {
+export function createReadOnlyPreviewHost(
+  base: EnterpriseOne,
+  spec: StackSpec,
+  verifiedReadOnlyOrchestrations?: ReadonlySet<string>,
+): EnterpriseOne {
+  const specQueryNames = previewQueryOrchestrationNames(spec)
+  // On live EnterpriseOne hosts, NEVER trust an editable StackSpec's `mode: 'query'` flag to
+  // POST arbitrary orchestration names; intersect with host/contract-verified read-only names.
+  // Offline in-memory sandbox mocks have zero network side effects and may preview spec queries.
+  const trustedReadOnly = verifiedReadOnlyOrchestrations ?? VERIFIED_READ_ONLY_ORCHESTRATIONS
+  const allowedReadOrchestrations = isOfflineMockEnterpriseOne(base)
+    ? specQueryNames
+    : new Set([...specQueryNames].filter((name) => trustedReadOnly.has(name)))
   return createReadOnlyHostMembrane(base, {
-    reason: 'Docked preview blocks live EnterpriseOne mutations.',
-    allowedReadOrchestrations: previewQueryOrchestrationNames(spec),
+    reason: 'Docked preview blocks unverified or mutating live EnterpriseOne orchestrations.',
+    allowedReadOrchestrations,
     blockedBehavior: 'simulated-error',
   }).enterpriseOne
 }
@@ -864,8 +881,13 @@ async function runCardReadOnlySandboxPreview(
   spec: StackSpec,
   card: StackCard,
   enterpriseOne: EnterpriseOne,
+  verifiedReadOnlyOrchestrations?: ReadonlySet<string>,
 ): Promise<SandboxPreviewResult> {
-  const readOnlyHost = createReadOnlyPreviewHost(enterpriseOne, spec)
+  const readOnlyHost = createReadOnlyPreviewHost(
+    enterpriseOne,
+    spec,
+    verifiedReadOnlyOrchestrations,
+  )
   const entries: Record<string, unknown> = {}
   const errors: string[] = []
   const queryCalls = (card.onEnter ?? []).filter(
@@ -1197,6 +1219,7 @@ function renderDockedPreviewPane(
   spec: StackSpec,
   enterpriseOne: EnterpriseOne,
   viewport: CanvasViewportMode,
+  verifiedReadOnlyOrchestrations?: ReadonlySet<string>,
 ): RemixNode {
   if (!open) {
     return null
@@ -1227,7 +1250,11 @@ function renderDockedPreviewPane(
       ) : null}
       <StackRenderer
         spec={previewSpec}
-        enterpriseOne={createReadOnlyPreviewHost(enterpriseOne, previewSpec)}
+        enterpriseOne={createReadOnlyPreviewHost(
+          enterpriseOne,
+          previewSpec,
+          verifiedReadOnlyOrchestrations,
+        )}
         effectMode="preview"
         viewport={resolveDesignRendererViewport(viewport)}
       />
@@ -1424,7 +1451,13 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
             </Button>
           </div>
         </div>
-        {renderDockedPreviewPane(opts.dockedPreviewOpen, spec, opts.enterpriseOne, viewport)}
+        {renderDockedPreviewPane(
+          opts.dockedPreviewOpen,
+          spec,
+          opts.enterpriseOne,
+          viewport,
+          opts.verifiedReadOnlyOrchestrations,
+        )}
       </div>
     </div>
   )
@@ -1591,6 +1624,7 @@ interface StudioWorkspaceProps {
   readonly spec: StackSpec
   readonly activeCard: StackCard | undefined
   readonly enterpriseOne: EnterpriseOne
+  readonly verifiedReadOnlyOrchestrations?: ReadonlySet<string> | undefined
   readonly metadataFacade: StudioJdeMetadataFacade
   readonly selection: StackSelection
   readonly previewState?: Readonly<Record<string, unknown>> | undefined
@@ -3611,6 +3645,7 @@ interface StudioWorkspaceBuilderArgs {
   readonly viewSpec: StackSpec
   readonly activeCard: StackCard | undefined
   readonly enterpriseOne: EnterpriseOne
+  readonly verifiedReadOnlyOrchestrations?: ReadonlySet<string> | undefined
   readonly metadataFacade: StudioJdeMetadataFacade
   readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly stackActions: VisualStudioProps['stackActions']
@@ -3727,6 +3762,7 @@ function transitionStudioScenario(
   enterpriseOne: EnterpriseOne,
   next: CanvasDataScenario,
   onRender: () => void,
+  verifiedReadOnlyOrchestrations?: ReadonlySet<string>,
 ): void {
   st.previewScenario = next
   const reqSeq = ++st.previewScenarioSeq
@@ -3739,7 +3775,12 @@ function transitionStudioScenario(
     const targetCardId = activeCard.id
     st.pendingSandboxRequest = { token: revToken, cardId: targetCardId, seq: reqSeq }
     onRender()
-    void runCardReadOnlySandboxPreview(viewSpec, activeCard, enterpriseOne).then((result) => {
+    void runCardReadOnlySandboxPreview(
+      viewSpec,
+      activeCard,
+      enterpriseOne,
+      verifiedReadOnlyOrchestrations,
+    ).then((result) => {
       if (!isPendingSandboxRequestCurrent(st, st.activeCardId, reqSeq)) {
         return
       }
@@ -3775,10 +3816,18 @@ function connectFlowCardsPatch(
 }
 
 function buildScenarioAndFlowHandlers(args: StudioWorkspaceBuilderArgs) {
-  const { st, viewSpec, activeCard, enterpriseOne, onRender } = args
+  const { st, viewSpec, activeCard, enterpriseOne, verifiedReadOnlyOrchestrations, onRender } = args
   return {
     onChangeScenario: (next: CanvasDataScenario) =>
-      transitionStudioScenario(st, viewSpec, activeCard, enterpriseOne, next, onRender),
+      transitionStudioScenario(
+        st,
+        viewSpec,
+        activeCard,
+        enterpriseOne,
+        next,
+        onRender,
+        verifiedReadOnlyOrchestrations,
+      ),
     onToggleDockedPreview: () => {
       st.dockedPreviewOpen = !st.dockedPreviewOpen
       if (st.dockedPreviewOpen && st.inspectorOpen) {
@@ -3836,6 +3885,7 @@ function buildCanvasStageOptions(
     spec: viewSpec,
     activeCard,
     enterpriseOne,
+    verifiedReadOnlyOrchestrations: args.verifiedReadOnlyOrchestrations,
     selection: st.selection,
     activeDragId: st.activeDragId,
     previewState: st.previewState,
@@ -4120,15 +4170,8 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
   })
 
   return () => {
-    const {
-      spec,
-      enterpriseOne,
-      offline,
-      initialSelection,
-      initialCardId,
-      initialPanel,
-      stackActions,
-    } = handle.props
+    const props = handle.props
+    const { spec, enterpriseOne, offline, initialSelection, initialCardId, initialPanel } = props
     const activeMetadataFacade = getMetadataFacade(enterpriseOne, offline)
     syncStudioState(st, spec)
     if (!appliedInitialCard && initialCardId && spec.cards.some((c) => c.id === initialCardId)) {
@@ -4207,9 +4250,10 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           viewSpec,
           activeCard,
           enterpriseOne,
+          verifiedReadOnlyOrchestrations: props.verifiedReadOnlyOrchestrations,
           metadataFacade: activeMetadataFacade,
-          onOpenInOrchestrator: handle.props.onOpenInOrchestrator,
-          stackActions,
+          onOpenInOrchestrator: props.onOpenInOrchestrator,
+          stackActions: props.stackActions,
           setSelection,
           commitSpec,
           applyPatch,

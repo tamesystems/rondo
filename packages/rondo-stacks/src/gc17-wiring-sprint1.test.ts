@@ -40,6 +40,7 @@ import {
   isReadOnlyHost,
   isStackEntitled,
   isThrownNotSentRejection,
+  lintStackSpec,
   publishJdeStackSpec,
   signStackSpecEd25519,
   StackSession,
@@ -1288,5 +1289,117 @@ describe('Wiring Sprint 1 + 1.5 + 2: real production entrypoint verification', (
     expect(floats[0]).toBe(1.5)
     expect(link.pathname).toBe('/path')
     expect(custom.label).toBe('original')
+  })
+
+  it('Sprint 7A P0 #2, #3, #4: lints constant approval amounts, invalidates in-flight tickets on entitlement revocation, and blocks branch-scoped runtime writes on unresolved catalog claims', async () => {
+    // P0 #2 poka-yoke: constant initialState approval amount on a Stack with user-editable PO input fails publish lint
+    const badConstantApprovalSpec: StackSpec = {
+      ...makeConfirmedApprovalSpec(),
+      initialState: { orderNumber: '45001', fixedAmount: 5_000 },
+      cards: [
+        {
+          id: 'main',
+          title: 'Main',
+          blocks: [
+            {
+              kind: 'form',
+              id: 'select-po',
+              fields: [{ id: 'po', label: 'PO', stateKey: 'orderNumber', kind: 'text' }],
+              actions: [],
+            },
+          ],
+        },
+      ],
+      approvals: {
+        poApproval: {
+          label: 'Bad PO Approval',
+          approveBinding: 'approvePo',
+          approveInputs: { orderNumber: '{{state.orderNumber}}' },
+          amountExpr: '{{state.fixedAmount}}',
+          tiers: [{ id: 't1', label: 'Buyer', maxAmount: 25_000, role: 'BUYER' }],
+        },
+      },
+    }
+    const lintFindings = lintStackSpec(badConstantApprovalSpec)
+    expect(lintFindings.some((f) => f.code === 'APPROVAL_CONSTANT_AMOUNT')).toBe(true)
+
+    // P0 #3: revoking entitlements mid-flight invalidates admitted work ticket BEFORE dispatch
+    const env = {
+      ...createMemoryStackRuntimeEnv('https://ais.local/jderest', {
+        effectMode: 'live',
+        mutationDurability: 'accept-best-effort',
+      }),
+      targetIdentity: 'https://ais.local/jderest',
+    }
+    const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS', approvalId: 'APP-1' }))
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920', role: 'DIR_APPROVER' },
+      client: { invoke },
+    }
+    const entitledSpec: StackSpec = {
+      ...makeConfirmedApprovalSpec(),
+      meta: {
+        id: 'p0-3-revoke-inflight',
+        title: 'Revoke Inflight Test',
+        requiredEntitlements: ['PO_APPROVAL'],
+      },
+      orchestrations: {
+        approvePo: {
+          ...makeConfirmedApprovalSpec().orchestrations.approvePo!,
+          confirmMessage: undefined,
+        },
+      },
+    }
+    const session = new StackSession(() => {}, env)
+    session.sync(entitledSpec, e1, undefined, ['DIR_APPROVER'])
+    session.setOperatingContext({ entitlements: ['PO_APPROVAL'] })
+    // Hold the admission lock briefly so dispatch waits while entitlements are revoked
+    const store = createStackMutationJournalStore(env)
+    const { acquireDurableScopeAdmissionLock } = await import('./durable-domain.ts')
+    const lease = await acquireDurableScopeAdmissionLock(store, env, {
+      stackId: entitledSpec.meta.id,
+    })
+    const pendingRun = session.runActions([
+      {
+        type: 'callOrchestration',
+        binding: 'approvePo',
+        inputs: { orderNumber: '45001', amount: 15000 },
+      },
+    ])
+    // Revoke entitlement while work is waiting on the admission lock
+    session.setOperatingContext({ entitlements: [] })
+    lease.release()
+    await pendingRun
+    expect(invoke).not.toHaveBeenCalled()
+
+    // P0 #4 reverse direction: an unresolved branchless (*NONE) catalog claim blocks a branch-scoped ('00030') runtime write
+    const catStore = createStackMutationJournalStore(env)
+    const catScope = effectScopeKey(
+      'mutation-checkpoint',
+      { stackId: entitledSpec.meta.id },
+      'catalog',
+      'JDV920',
+      'https://ais.local/jderest',
+    )
+    await runDurableEffect({
+      store: catStore,
+      scopeKey: catScope,
+      attemptId: 'cat-unresolved-1',
+      payload: { intent: compileOrchestrationWriteIntent('E1STACKS_ORCH_PUBLISH', {}) },
+      allowBestEffortMutations: true,
+      terminal: 'retain',
+      clock: env.now,
+      dispatch: async () => ({ outcome: 'uncertain', message: 'Catalog publish uncertain' }),
+    })
+    session.setOperatingContext({ branchPlant: '00030', entitlements: ['PO_APPROVAL'] })
+    await session.runActions([
+      {
+        type: 'callOrchestration',
+        binding: 'approvePo',
+        inputs: { orderNumber: '45001', amount: 15000 },
+      },
+    ])
+    expect(invoke).not.toHaveBeenCalled()
+    expect(session.snapshot.notice?.guidance).toMatch(/unresolved uncertain claim/i)
   })
 })

@@ -6,9 +6,13 @@ export type StudioCatalogJournal =
   | { readonly ok: true; readonly store: BrowserJournalStore }
   | { readonly ok: false; readonly message: string }
 
-/** Resolves the durable IndexedDB journal used by Studio catalog publish/rollback claims. */
+/**
+ * Resolves the durable IndexedDB journal used by Studio catalog publish/rollback claims.
+ * Uses the unified default browser journal namespace so catalog and runtime Stack execution
+ * share one cross-category admission domain.
+ */
 export function resolveStudioCatalogJournal(): StudioCatalogJournal {
-  const store = createBrowserJournalStore('studio-catalog')
+  const store = createBrowserJournalStore()
   if (store === undefined) {
     return {
       ok: false,

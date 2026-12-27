@@ -81,6 +81,7 @@ export interface LintFinding {
     | 'APPROVAL_TIERS_OVERLAP'
     | 'APPROVAL_TIER_MISSING_ROLE'
     | 'APPROVAL_MUTATION_NOT_GATED'
+    | 'APPROVAL_CONSTANT_AMOUNT'
     | 'MUTATION_IN_FRESHNESS_CHECK'
     | 'INVALID_FRESHNESS_KEYS'
     | 'CACHE_OFFLINE_ON_MUTATION'
@@ -1495,9 +1496,97 @@ function lintApprovalGating(spec: StackSpec, findings: LintFinding[]): void {
   }
 }
 
+function collectWrittenStateKeys(spec: StackSpec): ReadonlySet<string> {
+  const written = new Set<string>()
+  for (const resource of Object.values(spec.resources ?? {})) {
+    if (resource.targetStateKey !== undefined) {
+      written.add(resource.targetStateKey)
+    }
+  }
+  walkStackSpec(spec, {
+    onAction: (action) => {
+      if (action.type === 'setState') {
+        written.add(action.key)
+      } else if (action.type === 'callOrchestration' && action.targetStateKey !== undefined) {
+        written.add(action.targetStateKey)
+      }
+    },
+    onBlock: (block) => {
+      if (block.kind === 'form') {
+        for (const field of block.fields) {
+          written.add(field.stateKey)
+        }
+      }
+    },
+  })
+  return written
+}
+
+function extractTopLevelStateAmountKey(amountExpr: unknown): string | undefined {
+  if (typeof amountExpr === 'string') {
+    const match = /^\{\{\s*state\.([A-Za-z0-9_]+)\s*\}\}$/.exec(amountExpr.trim())
+    return match?.[1]
+  }
+  if (typeof amountExpr === 'object' && amountExpr !== null && '$state' in amountExpr) {
+    const path = (amountExpr as { readonly $state?: unknown }).$state
+    if (typeof path === 'string' && !path.includes('.')) {
+      return path
+    }
+  }
+  return undefined
+}
+
+function collectEditableFormStateKeys(spec: StackSpec): ReadonlySet<string> {
+  const keys = new Set<string>()
+  walkStackSpec(spec, {
+    onBlock: (block) => {
+      if (block.kind === 'form') {
+        for (const field of block.fields) {
+          keys.add(field.stateKey)
+        }
+      }
+    },
+  })
+  return keys
+}
+
+function approvalPolicyHasDynamicTarget(
+  policy: NonNullable<StackSpec['approvals']>[string],
+  writtenKeys: ReadonlySet<string>,
+  editableKeys: ReadonlySet<string>,
+): boolean {
+  const inputExprs = [
+    ...Object.values(policy.approveInputs ?? {}),
+    ...Object.values(policy.rejectInputs ?? {}),
+  ]
+  for (const expr of inputExprs) {
+    const refKey = extractTopLevelStateAmountKey(expr)
+    if (refKey !== undefined && (editableKeys.has(refKey) || writtenKeys.has(refKey))) {
+      return true
+    }
+  }
+  return false
+}
+
 function lintApprovals(spec: StackSpec, findings: LintFinding[]): void {
+  const writtenStateKeys = collectWrittenStateKeys(spec)
+  const editableFormKeys = collectEditableFormStateKeys(spec)
   for (const [policyId, policy] of Object.entries(spec.approvals ?? {})) {
     lintApprovalTiers(policyId, policy, findings)
+    const amountKey = extractTopLevelStateAmountKey(policy.amountExpr)
+    if (
+      amountKey !== undefined &&
+      typeof spec.initialState[amountKey] === 'number' &&
+      !writtenStateKeys.has(amountKey) &&
+      approvalPolicyHasDynamicTarget(policy, writtenStateKeys, editableFormKeys)
+    ) {
+      findings.push({
+        severity: 'error',
+        code: 'APPROVAL_CONSTANT_AMOUNT',
+        message: `Approval policy "${policyId}" evaluates fixed initialState.${amountKey} without an authoritative query or row-selection write. Bind amountExpr to the selected JDE record instead.`,
+        location: `approvals.${policyId}.amountExpr`,
+      })
+    }
     if (spec.orchestrations[policy.approveBinding] === undefined) {
       findings.push({
         severity: 'error',

@@ -243,7 +243,7 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
     approvals: {
       poApprovalPolicy: {
         label: 'PO Approval Policy',
-        amountExpr: '{{state.orderAmount}}',
+        amountExpr: '{{state.selectedOrderTotal}}',
         requireReasonOnReject: true,
         tiers: [
           { id: 'buyer', label: 'Buyer (<= $25,000)', maxAmount: 25_000, role: 'BUYER_APPROVER' },
@@ -252,14 +252,16 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
         approveBinding: 'decidePoApproval',
         rejectBinding: 'decidePoApproval',
         approveInputs: {
-          OrderNumber: '{{state.orderNumber}}',
-          OrderType: '{{state.orderType}}',
+          OrderNumber: '{{state.selectedOrderNumber}}',
+          OrderType: '{{state.selectedOrderType}}',
+          RequesterUserId: '{{state.selectedRequesterUserId}}',
           Decision: 'APPROVE',
           ApproverRemark: '{{state.approverRemark}}',
         },
         rejectInputs: {
-          OrderNumber: '{{state.orderNumber}}',
-          OrderType: '{{state.orderType}}',
+          OrderNumber: '{{state.selectedOrderNumber}}',
+          OrderType: '{{state.selectedOrderType}}',
+          RequesterUserId: '{{state.selectedRequesterUserId}}',
           Decision: 'REJECT',
           ApproverRemark: '{{state.approverRemark}}',
         },
@@ -286,17 +288,14 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
           match: { keys: ['OrderNumber'] },
         },
         confirmTitle: 'Submit PO Approval Decision',
-        confirmMessage: 'Record approval decision in JD Edwards P43081?',
+        confirmMessage:
+          'Record approval decision for PO {{state.selectedOrderNumber}} ({{state.selectedOrderTotal}}) in JD Edwards P43081?',
         confirmActionLabel: 'Submit Decision',
       },
     },
     initialState: {
       branchPlant: '00030',
-      orderNumber: '45099',
-      orderType: 'OP',
-      orderAmount: 5_000,
-      decision: 'APPROVE',
-      approverRemark: 'Verified budget and vendor pricing.',
+      approverRemark: '',
       pendingApprovals: [],
     },
     initialCard: 'main',
@@ -314,22 +313,37 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
         ],
         blocks: [
           {
+            kind: 'table',
+            id: 'po-approval-queue-table',
+            title: 'Pending Purchase Orders',
+            rowsPath: 'pendingApprovals',
+            columns: [
+              { key: 'OrderNumber', label: 'PO #' },
+              { key: 'OrderType', label: 'Type' },
+              { key: 'SupplierName', label: 'Supplier' },
+              { key: 'RequesterUserId', label: 'Requester' },
+              { key: 'OrderTotal', label: 'Total', format: 'currency' },
+            ],
+            rowActions: [
+              { type: 'setState', key: 'selectedOrderNumber', value: { $item: 'OrderNumber' } },
+              { type: 'setState', key: 'selectedOrderType', value: { $item: 'OrderType' } },
+              {
+                type: 'setState',
+                key: 'selectedRequesterUserId',
+                value: { $item: 'RequesterUserId' },
+              },
+              { type: 'setState', key: 'selectedOrderTotal', value: { $item: 'OrderTotal' } },
+            ],
+          },
+          {
             kind: 'form',
-            id: 'po-approval-select-form',
+            id: 'po-approval-remark-form',
             fields: [
               {
-                id: 'f-po-approve-num',
-                label: 'PO Number',
-                stateKey: 'orderNumber',
+                id: 'f-po-approve-remark',
+                label: 'Approver Remark',
+                stateKey: 'approverRemark',
                 kind: 'text',
-                required: true,
-              },
-              {
-                id: 'f-po-approve-type',
-                label: 'Order Type',
-                stateKey: 'orderType',
-                kind: 'text',
-                required: true,
               },
             ],
             actions: [],

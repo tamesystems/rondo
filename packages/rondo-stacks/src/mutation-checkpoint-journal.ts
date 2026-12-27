@@ -591,8 +591,11 @@ function isMatchingBlockingClaim(
   ) {
     return false
   }
+  const isCatalogClaim = parsed.kind === 'mutation-checkpoint' && parsed.segments[0] === 'catalog'
   const branchMatches =
-    destination?.includeAnyBranchPlant === true || parsed.branchPlant === resolved.branchPlant
+    destination?.includeAnyBranchPlant === true ||
+    isCatalogClaim ||
+    parsed.branchPlant === resolved.branchPlant
   return branchMatches && matchesBlockingDestination(record, parsed, destination)
 }
 

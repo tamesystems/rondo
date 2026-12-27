@@ -232,6 +232,13 @@ export const CORE_JDE_ORCHESTRATION_CONTRACTS: readonly JdeOrchestrationContract
         description: 'Order type (OR/OP)',
       },
       { name: 'Decision', type: 'string', required: true, description: 'APPROVE or REJECT' },
+      {
+        name: 'RequesterUserId',
+        type: 'string',
+        required: true,
+        jdeDataItem: 'TORG',
+        description: 'Originating requester user ID for SOX separation of duties',
+      },
       { name: 'ApproverRemark', type: 'string', required: false, description: 'Audit remark' },
     ],
     outputs: [
@@ -602,3 +609,16 @@ export function generateSetupKitContractManifest(
       : {}),
   }))
 }
+
+/**
+ * Immutable host/contract-verified read-only orchestration names permitted to run live in
+ * Studio Preview / ReadOnlyHost membranes. Editable StackSpecs can never expand this set.
+ */
+export const VERIFIED_READ_ONLY_ORCHESTRATIONS: ReadonlySet<string> = new Set([
+  ...CORE_JDE_ORCHESTRATION_CONTRACTS.filter((c) => c.mode === 'query').map(
+    (c) => c.orchestrationName,
+  ),
+  'E1STACKS_ORCH_LIST',
+  'E1STACKS_ORCH_GETSPEC',
+  'E1STACKS_ORCH_USER_ENTITLEMENTS',
+])
