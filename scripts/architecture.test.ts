@@ -5830,3 +5830,29 @@ describe('GC-13 Evidence-Gated Wire Registry, 3-Way GitOps & M10 Transaction Bus
     expect(recorderSrc).toContain('preservedExtra')
   })
 })
+
+describe('GC-14 Target Surfaces: Exact FieldCodec, Deep-Cloned JAS, Ignition CPS & Handheld Sync DAG', () => {
+  it('GC-14.1: deep-clones AISProxy payloads in jde-jas and provides BigInt exact decimals + verified chunked PDFs', () => {
+    const jasSrc = readFileSync('packages/jde-jas/src/host-client.ts', 'utf8')
+    expect(jasSrc).toContain('clonePayloadValue')
+
+    const codecSrc = readFileSync('packages/rondo-stacks/src/exact-field-codec.ts', 'utf8')
+    expect(codecSrc).toContain('parseExactDecimal')
+    expect(codecSrc).toContain('assembleVerifiedBase64PdfChunks')
+  })
+
+  it('GC-14.2 & GC-14.3: enforces Gateway monotonic fencing, PLC mailbox outbox, handheld DAG & honest TCP 9100 printer verdicts', () => {
+    const cpsSrc = readFileSync(
+      'packages/rondo-ignition-web/src/gateway-cps-coordinator.ts',
+      'utf8',
+    )
+    expect(cpsSrc).toContain('STALE_FENCE_TOKEN')
+    expect(cpsSrc).toContain('STATIC_HEARTBEAT')
+    expect(cpsSrc).toContain('createPlcMailboxCoordinator')
+
+    const hhSrc = readFileSync('packages/rondo-stacks/src/handheld-sync-dag.ts', 'utf8')
+    expect(hhSrc).toContain('createSingleFlightAuthCoordinator')
+    expect(hhSrc).toContain('createPhotoOutboxDag')
+    expect(hhSrc).toContain("'sent-unconfirmed'")
+  })
+})

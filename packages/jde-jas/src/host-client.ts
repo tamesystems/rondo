@@ -47,9 +47,31 @@ import {
 // helpers directly so pages stay standalone without loading `e1pagehelper.js`, requiring same-origin
 // hosting with the JAS server. Verified against Tools 9.2.26.2.
 
-/** Shallow-clones plain object payloads because `top.AISProxy.callService` mutates `input` in place. */
+/** Deeply clones plain object/array payloads because `top.AISProxy.callService` mutates `input` in place. */
+function clonePayloadValue(value: unknown, seen: WeakSet<object>): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value
+  }
+  if (seen.has(value)) {
+    return value
+  }
+  if (Array.isArray(value)) {
+    seen.add(value)
+    return value.map((item) => clonePayloadValue(item, seen))
+  }
+  if (isPlainRecord(value)) {
+    seen.add(value)
+    const out: Record<string, unknown> = {}
+    for (const [key, nested] of Object.entries(value)) {
+      out[key] = clonePayloadValue(nested, seen)
+    }
+    return out
+  }
+  return value
+}
+
 function clonePayload<T>(payload: T): T {
-  return isPlainRecord(payload) ? ({ ...payload } as T) : payload
+  return clonePayloadValue(payload, new WeakSet()) as T
 }
 
 interface ResolvedServiceCall {

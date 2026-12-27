@@ -33,3 +33,17 @@ export {
   type PerspectiveTagInputObject,
   type PerspectiveTagWriteHandler,
 } from './runtime-env.ts'
+export {
+  createPlcMailboxCoordinator,
+  createStationFenceCoordinator,
+  verifyGatewayTagSnapshot,
+  type ForceUnlockAuditRecord,
+  type HeartbeatSample,
+  type PlcMailboxCoordinator,
+  type PlcMailboxHandshakePort,
+  type PlcOutboxRecord,
+  type ServerSnapshotGuardResult,
+  type ServerTagReading,
+  type StationFenceCoordinator,
+  type StationFenceLease,
+} from './gateway-cps-coordinator.ts'
