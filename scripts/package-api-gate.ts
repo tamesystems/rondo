@@ -1004,7 +1004,7 @@ function writeConsumerTsconfig(consumerDir: string, fileName: string, entryFile:
         compilerOptions: {
           strict: true,
           noEmit: true,
-          skipLibCheck: true,
+          skipLibCheck: false,
           target: 'ES2022',
           module: 'NodeNext',
           moduleResolution: 'NodeNext',

@@ -195,6 +195,7 @@ const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/session-helpers.ts',
   'packages/rondo-stacks/src/session-print.ts',
   'packages/rondo-stacks/src/session-transactions.ts',
+  'packages/rondo-stacks/src/session-types.ts',
   'packages/rondo-stacks/src/session-ube.ts',
   'packages/rondo-stacks/src/stack-session.ts',
   'packages/rondo-stacks/src/table-utils.ts',
@@ -5630,10 +5631,10 @@ describe('Studio placeholder ratchet', () => {
 })
 
 const MONOLITH_LOC_CEILINGS: ReadonlyMap<string, number> = new Map([
-  ['apps/studio/app/stacks/studio/VisualStudio.tsx', 4890],
-  ['packages/rondo-orchestrator/src/OrchestratorStudio.tsx', 6773],
-  ['packages/rondo-stacks/src/stack-session.ts', 6502],
-  ['packages/rondo-orchestrator/src/FlowCanvas.tsx', 3564],
+  ['apps/studio/app/stacks/studio/VisualStudio.tsx', 4313],
+  ['packages/rondo-orchestrator/src/OrchestratorStudio.tsx', 6190],
+  ['packages/rondo-stacks/src/stack-session.ts', 6221],
+  ['packages/rondo-orchestrator/src/FlowCanvas.tsx', 3073],
 ])
 
 const STRICT_PUBLISH_CALL_SITES: readonly string[] = [
@@ -5866,5 +5867,31 @@ describe('GC-15 Single-Source JDE Contracts, Schema-Driven Inspector & Core JDE 
     const { CORE_JDE_ORCHESTRATION_CONTRACTS } =
       await import('../packages/rondo-contracts/src/jde-contract-registry.ts')
     expect(CORE_JDE_ORCHESTRATION_CONTRACTS.length).toBeGreaterThanOrEqual(12)
+  })
+})
+
+describe('GC-16 SLSA Digest Admission, SQLite Crash Durability & GSN Support Matrix', () => {
+  it('GC-16.1: enforces parseGuaranteeEvidenceEntries in release.ts, skipLibCheck: false in package-api-gate, SheetJS notice, and 38 umbrella subpaths', async () => {
+    const releaseSrc = readFileSync('scripts/release.ts', 'utf8')
+    expect(releaseSrc).toContain('parseGuaranteeEvidenceEntries')
+    expect(releaseSrc).not.toContain('parsed.guarantees')
+
+    const gateSrc = readFileSync('scripts/package-api-gate.ts', 'utf8')
+    expect(gateSrc).toContain('skipLibCheck: false')
+
+    const notices = readFileSync('THIRD_PARTY_NOTICES.md', 'utf8')
+    expect(notices).toContain('SheetJS Community Edition')
+    expect(notices).toContain('Apache License, Version 2.0')
+
+    const { auditUmbrellaSubpathParity } = await import('./release-admission.ts')
+    const parity = auditUmbrellaSubpathParity('.')
+    expect(parity.ok).toBe(true)
+    expect(parity.subpathCount).toBe(38)
+  })
+
+  it('GC-16.3: enforces zero drift between GSN claims.json receipts and generated SUPPORT_MATRIX.generated.md', async () => {
+    const { verifyGeneratedSupportMatrix } = await import('./generate-support-matrix.ts')
+    const verdict = verifyGeneratedSupportMatrix('.')
+    expect(verdict.ok, verdict.message).toBe(true)
   })
 })

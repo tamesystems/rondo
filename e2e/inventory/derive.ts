@@ -312,9 +312,14 @@ function templateItems(root: string): readonly ItemInput[] {
 
 function commandItems(root: string): readonly ItemInput[] {
   const path = 'packages/rondo-stacks/src/stack-session.ts'
+  const typesPath = 'packages/rondo-stacks/src/session-types.ts'
   const source = sourceText(root, path)
+  const typesSource = existsSync(resolve(root, typesPath)) ? sourceText(root, typesPath) : source
+  const commandSource = typesSource.includes('export type SessionOperatorCommand =')
+    ? typesSource
+    : source
   const declared = requireKinds(
-    propertyUnionInAlias(source, 'SessionOperatorCommand', 'kind'),
+    propertyUnionInAlias(commandSource, 'SessionOperatorCommand', 'kind'),
     'SessionOperatorCommand',
   )
   const methodBody = braceBlockAfter(

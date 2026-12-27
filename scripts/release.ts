@@ -25,6 +25,7 @@ import {
   type Git,
 } from '../packages/rondo-packager/src/index.ts'
 import { createInvocationReceiptPath, getReleaseSteps, type CheckStep } from './check-registry.ts'
+import { parseGuaranteeEvidenceEntries } from './release-admission.ts'
 
 // `pnpm release` shows where things stand. `pnpm release patch|minor|major [--rc] [--dry-run]`
 // checks, tags, packages, and copies one release, or changes nothing. `pnpm release finish`
@@ -575,10 +576,8 @@ export function buildReleaseEvidenceManifest(options: {
   let guaranteeEvidenceSha256: string | undefined
   if (existsSync(evidencePath)) {
     guaranteeEvidenceSha256 = sha256(evidencePath)
-    const parsed = JSON.parse(readFileSync(evidencePath, 'utf8')) as {
-      readonly guarantees?: readonly { readonly id: string }[]
-    }
-    guaranteesCovered = (parsed.guarantees ?? []).map((g) => g.id)
+    const parsed = parseGuaranteeEvidenceEntries(readFileSync(evidencePath, 'utf8'))
+    guaranteesCovered = [...parsed.ids]
   }
   return {
     schema: 'rondo-release-evidence-v1',

@@ -22,6 +22,7 @@ const SOURCE_FILES = [
   'apps/studio/app/stacks/lighthouse-templates.ts',
   'apps/studio/app/stacks/lighthouse-wave3-templates.ts',
   'packages/rondo-stacks/src/spec.ts',
+  'packages/rondo-stacks/src/session-types.ts',
   'packages/rondo-stacks/src/stack-session.ts',
   'apps/player/app/player/App.tsx',
   'packages/rondo-ignition-web/src/IgnitionStackHost.tsx',

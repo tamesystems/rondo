@@ -1,0 +1,115 @@
+{
+  "schema": "rondo-gsn-claims-v2",
+  "version": 2,
+  "claims": [
+    {
+      "id": "CLM-CORE-GUARANTEES",
+      "area": "Guarantees M1-M11 & E1-E9",
+      "tier": "verified-hermetic",
+      "statement": "All 11 product guarantees (M1-M11) and 9 editing guarantees (E1-E9) are backed by executable tests, Tier-0 mutation ratchets, and architecture fitness gates.",
+      "evidenceRefs": [
+        "docs/verifiability/guarantee-evidence.json",
+        "docs/verifiability/ratchet-baseline.json",
+        "scripts/architecture.test.ts"
+      ],
+      "openDecisions": [],
+      "forbiddenOverclaims": []
+    },
+    {
+      "id": "CLM-TOOLS-FLOOR",
+      "area": "JD Edwards EnterpriseOne Tools Release",
+      "tier": "verified-live",
+      "statement": "Live recorded AIS and Orchestrator Studio fixtures verify EnterpriseOne Tools 9.2.26+; earlier Tools 9.2.7.2+ support remains conditional until live captures are recorded.",
+      "evidenceRefs": [
+        "fixtures/jde/orchestrator--studio-version-live--ordinary--success.json",
+        "fixtures/jde/stacks--ais-defaultconfig-live--ordinary--success.json"
+      ],
+      "openDecisions": ["DECIDE-5"],
+      "forbiddenOverclaims": [
+        "live-verified on Tools 9.2.6"
+      ]
+    },
+    {
+      "id": "CLM-SDK-UMBRELLA-SUBPATHS",
+      "area": "@tamesystems/jde SDK Umbrella",
+      "tier": "verified-hermetic",
+      "statement": "@tamesystems/jde publishes 38 typed ESM entrypoints with publishConfig.provenance=true and strict skipLibCheck=false consumer type checks.",
+      "expectedUmbrellaSubpathCount": 38,
+      "evidenceRefs": [
+        "packages/jde/package.json",
+        "scripts/release-admission.ts",
+        "scripts/package-api-gate.ts"
+      ],
+      "openDecisions": [],
+      "forbiddenOverclaims": [
+        "37 typed subpaths"
+      ]
+    },
+    {
+      "id": "CLM-SQLITE-NODE-CRASH",
+      "area": "Node SQLite Durable Journal",
+      "tier": "verified-hermetic",
+      "statement": "@tamesystems/durable-effects/node-sqlite verifies WAL + FULL + BEGIN IMMEDIATE durability across real OS SIGKILL crashes and concurrent multi-handle queues on Node >=22.5.0.",
+      "evidenceRefs": [
+        "packages/durable-effects/src/node-sqlite.ts",
+        "packages/durable-effects/src/gc16-sqlite-crash-conformance.test.ts"
+      ],
+      "openDecisions": [],
+      "forbiddenOverclaims": []
+    },
+    {
+      "id": "CLM-ANDROID-DURABILITY",
+      "area": "Android Handheld Offline Durability",
+      "tier": "conditional-opt-in",
+      "statement": "Android handheld expo-sqlite storage stays best-effort (read-only default unless MDM sets allowUnqualifiedWrites) until Stage 2-4 adb force-stop, dm-log-writes, and physical TC52/CT45 battery-pull trials pass.",
+      "evidenceRefs": [
+        "packages/floor-native/DEVICE_MATRIX.md",
+        "scripts/durability-qualification-gate.ts"
+      ],
+      "openDecisions": ["DECIDE-1"],
+      "forbiddenOverclaims": [
+        "physical battery-pull certified on TC52"
+      ]
+    },
+    {
+      "id": "CLM-HANDHELD-RFID-IOS",
+      "area": "Handheld RFID & iOS Native Bridges",
+      "tier": "gap",
+      "statement": "UHF RFID sleds and native iOS scanner/print-ack bridges are de-scoped in v1 pilot builds and fail closed when native bridges are absent.",
+      "evidenceRefs": [
+        "packages/floor-native/DEVICE_MATRIX.md",
+        "packages/rondo-stacks/src/handheld-sync-dag.ts"
+      ],
+      "openDecisions": ["DECIDE-7"],
+      "forbiddenOverclaims": [
+        "native Zebra RFD40 RFID certified"
+      ]
+    },
+    {
+      "id": "CLM-IGNITION-VERSION",
+      "area": "Ignition HMI Target",
+      "tier": "verified-hermetic",
+      "statement": "Rondo Ignition HMI targets Ignition 8.3+ with monotonic gateway fencing tokens, anti-static-heartbeat detection, and 4-way PLC mailbox outbox handshakes.",
+      "evidenceRefs": [
+        "packages/rondo-ignition-web/src/gateway-cps-coordinator.ts"
+      ],
+      "openDecisions": ["DECIDE-2"],
+      "forbiddenOverclaims": [
+        "certified on Ignition 8.1 LTS"
+      ]
+    },
+    {
+      "id": "CLM-CORE-JDE-WORKFLOWS",
+      "area": "Everyday Core JD Edwards Workflows",
+      "tier": "verified-hermetic",
+      "statement": "Six core JD Edwards operational templates (P4312, P4205, P43081, P4114, P0911, WSJ) bind to the single-source JDE contract registry with confirmationEvidence and reconcileBinding.",
+      "evidenceRefs": [
+        "packages/rondo-contracts/src/jde-contract-registry.ts",
+        "apps/studio/app/stacks/core-jde-workflows.ts",
+        "apps/studio/app/stacks/gc15-contracts-inspector-core-jde.test.ts"
+      ],
+      "openDecisions": [],
+      "forbiddenOverclaims": []
+    }
+  ]
+}
