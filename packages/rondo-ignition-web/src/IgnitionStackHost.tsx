@@ -326,6 +326,8 @@ interface HostConnections {
   snapshotGuardInput: E1StackPlayerProps['snapshotGuardInput']
   onStationFenceAcquired: ((generation: number) => void) | undefined
   lastSyncedPropUserKey: string | undefined
+  lastSyncedPropRolesKey: string | undefined
+  reauthOverrideActive: boolean
   trust: GatewayTrustState
 }
 
@@ -351,6 +353,8 @@ function createInitialHostConnections(tagBridge: PerspectiveTagBridge): HostConn
     snapshotGuardInput: undefined,
     onStationFenceAcquired: undefined,
     lastSyncedPropUserKey: undefined,
+    lastSyncedPropRolesKey: undefined,
+    reauthOverrideActive: false,
     trust: {
       loaded: false,
       loading: false,
@@ -556,6 +560,26 @@ function isPerspectiveTokenPending(props: E1StackPlayerProps): boolean {
     typeof props.perspectiveSessionToken === 'function' &&
     (props.perspectiveSessionToken() ?? '').trim() === ''
   )
+}
+
+function propRolesFingerprint(roles: readonly string[] | undefined): string {
+  return (roles ?? []).join('\0')
+}
+
+function effectiveHostRoles(
+  conn: HostConnections,
+  propRoles: readonly string[] | undefined,
+): readonly string[] | undefined {
+  const nextKey = propRolesFingerprint(propRoles)
+  if (conn.reauthOverrideActive) {
+    if (nextKey === conn.lastSyncedPropRolesKey) {
+      // Preserve server-confirmed reauth roles until Perspective supplies an updated roles prop.
+      return undefined
+    }
+    conn.reauthOverrideActive = false
+  }
+  conn.lastSyncedPropRolesKey = nextKey
+  return propRoles
 }
 
 function propUserFingerprint(user: EnterpriseUser | undefined): string | undefined {
@@ -779,6 +803,7 @@ function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: 
       reauth.open = false
       reauth.password = ''
       reauth.busy = false
+      conn.reauthOverrideActive = true
       conn.fencedE1 = undefined
       if (conn.e1 !== undefined) {
         conn.fencedE1 = wrapIgnitionFencedEnterpriseOne(
@@ -799,6 +824,7 @@ function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: 
 }
 
 function renderHostStageBody(options: {
+  readonly conn: HostConnections
   readonly spec: StackSpec | undefined
   readonly error: string | undefined
   readonly props: E1StackPlayerProps
@@ -811,6 +837,7 @@ function renderHostStageBody(options: {
   readonly onCardId: (stackId: string, cardId: string) => void
 }): RemixNode {
   const {
+    conn,
     spec,
     error,
     props,
@@ -832,11 +859,12 @@ function renderHostStageBody(options: {
       />
     )
   }
+  const effectiveRoles = effectiveHostRoles(conn, props.roles)
   return (
     <StackRenderer
       spec={spec}
       enterpriseOne={e1}
-      roles={props.roles}
+      roles={effectiveRoles}
       operatingContext={operatingContext}
       onSwitchBranchPlant={onSwitchBranchPlant}
       viewport={props.viewport ?? 'hmi'}
@@ -870,10 +898,13 @@ function ensureIgnitionHostController(
   verifyOptions: VerifyStackEnvelopeOptions | undefined,
 ): void {
   if (conn.hostController === undefined) {
-    const roleOverride = props.roles?.[0]
+    const roleOverride = effectiveHostRoles(conn, props.roles)?.[0]
     const effectiveE1: IgnitionGatewayEnterpriseOne = {
       get user() {
-        return { ...e1.user, role: roleOverride ?? e1.user.role ?? '*ALL' }
+        const activeRole = conn.reauthOverrideActive
+          ? e1.user.role
+          : (roleOverride ?? e1.user.role ?? '*ALL')
+        return { ...e1.user, ...(activeRole !== undefined ? { role: activeRole } : {}) }
       },
       client: e1.client,
       connectionProfile: e1.connectionProfile,
@@ -1035,6 +1066,7 @@ function renderIgnitionHostContent(options: HostContentOptions): RemixNode {
         onRefresh: onRefreshCatalog,
       })}
       {renderHostStageBody({
+        conn,
         spec,
         error,
         props,

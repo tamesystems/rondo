@@ -1261,6 +1261,11 @@ function verifyIgnitionFinishQualification(options: {
     const hasMismatchedChecksum =
       existsSync(checksumPath) &&
       readFileSync(checksumPath, 'utf8') !== `${sha256(zip)}  ${basename(zip)}\n`
+    if (hasMismatchedChecksum && ignitionRequired) {
+      throw new Error(
+        `Release finish refused: ${basename(zip)} does not match ${basename(checksumPath)} under E1_RELEASE_WITH_IGNITION=1.`,
+      )
+    }
     if (!hasMismatchedChecksum) {
       verifyPreExistingReleaseZip(tools.root, commit, version, zip)
       if (ignitionRequired && readQualifiedModlPath(tools.root, commit, version) === undefined) {
@@ -1303,9 +1308,6 @@ function finishRelease(tools: Tools, request: Request): number {
   tools.write(`Finishing ${version}\n`)
   const zip = join(tools.root, 'release', packageName(version))
   const preExistingZip = existsSync(zip)
-  const savedReceipts = loadSavedGateReceipts(tools.root, commit)
-  const initialReceipts =
-    savedReceipts ?? executeReleaseCheckReceipts(tools, steps(tools.root).checks, commit)
   const ignitionRequired = tools.env['E1_RELEASE_WITH_IGNITION'] === '1'
   let finished: {
     readonly zip: string
@@ -1313,6 +1315,9 @@ function finishRelease(tools: Tools, request: Request): number {
     readonly alreadyQualified: boolean
   }
   try {
+    const savedReceipts = loadSavedGateReceipts(tools.root, commit)
+    const initialReceipts =
+      savedReceipts ?? executeReleaseCheckReceipts(tools, steps(tools.root).checks, commit)
     finished = verifyIgnitionFinishQualification({
       tools,
       version,

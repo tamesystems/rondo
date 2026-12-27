@@ -21,6 +21,30 @@ export interface PerspectiveComponentEvents {
 
 type TagWriteEventObject = Readonly<Record<string, unknown>>
 
+function classifyTagWriteStatus(
+  eventName: string,
+  payload: TagWriteEventObject,
+): 'confirmed' | 'rejected' | 'uncertain' {
+  const explicitStatus = typeof payload['status'] === 'string' ? payload['status'].trim() : ''
+  if (explicitStatus === 'uncertain') {
+    return 'uncertain'
+  }
+  if (
+    eventName === 'onTagWriteResult' &&
+    (payload['ok'] === true || explicitStatus === 'confirmed')
+  ) {
+    return 'confirmed'
+  }
+  if (
+    eventName === 'onTagWriteRejected' ||
+    payload['ok'] === false ||
+    explicitStatus === 'rejected'
+  ) {
+    return 'rejected'
+  }
+  return 'uncertain'
+}
+
 function parseTagWriteEvent(
   eventName: string,
   payload: TagWriteEventObject,
@@ -32,10 +56,11 @@ function parseTagWriteEvent(
     return undefined
   }
   const reason = typeof payload['reason'] === 'string' ? payload['reason'].trim() : ''
-  if (eventName === 'onTagWriteResult' && payload['ok'] === true) {
+  const status = classifyTagWriteStatus(eventName, payload)
+  if (status === 'confirmed') {
     return { status: 'confirmed' }
   }
-  if (eventName === 'onTagWriteRejected' || payload['ok'] === false) {
+  if (status === 'rejected') {
     return {
       status: 'rejected',
       message: reason || 'Ignition Gateway refused the tag write.',
@@ -43,7 +68,9 @@ function parseTagWriteEvent(
   }
   return {
     status: 'uncertain',
-    message: reason || 'Ignition Gateway returned an unrecognized tag write result.',
+    message:
+      reason ||
+      'Ignition Gateway could not confirm whether the PLC tag write applied; verify at the PLC before retrying.',
   }
 }
 

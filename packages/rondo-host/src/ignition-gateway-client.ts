@@ -670,7 +670,8 @@ function createGatewayFenceTracker(getCfg: () => GatewayPostConfig) {
       touchedAtMs = next !== undefined && next > 0 ? Date.now() : 0
     },
     touch(): void {
-      if (generation !== undefined && generation > 0) {
+      // Only refresh local TTL when the cached fence is still live; never revive an expired fence.
+      if (currentFreshStationFenceGeneration(generation, touchedAtMs) !== undefined) {
         touchedAtMs = Date.now()
       }
     },
@@ -745,7 +746,10 @@ export function createIgnitionGatewayClient(
         name,
         dispatchOptions,
       )
-      fence.touch()
+      // Gateway only refreshes station fence updated_at_ms on admitted durable mutations, not reads.
+      if (dispatchOptions?.mode === 'mutation' || dispatchOptions?.fence !== undefined) {
+        fence.touch()
+      }
       return reply
     },
     async callAISService(
@@ -767,7 +771,9 @@ export function createIgnitionGatewayClient(
         service,
         serviceOptions,
       )
-      fence.touch()
+      if (serviceOptions?.mode === 'mutation' || serviceOptions?.fence !== undefined) {
+        fence.touch()
+      }
       return reply
     },
     async invokeWithFiles(

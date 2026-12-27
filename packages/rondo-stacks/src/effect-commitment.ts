@@ -141,6 +141,101 @@ export function isEffectCommitment(value: unknown): value is EffectCommitment {
   return typeof value === 'object' && value !== null && COMMITMENT_REGISTRY.has(value)
 }
 
+function isPlainCommitmentRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readPersistedFacts(
+  raw: unknown,
+): readonly { readonly key: string; readonly value: string }[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined
+  }
+  const out: { readonly key: string; readonly value: string }[] = []
+  for (const item of raw) {
+    if (!isPlainCommitmentRecord(item)) {
+      return undefined
+    }
+    if (typeof item['key'] !== 'string' || typeof item['value'] !== 'string') {
+      return undefined
+    }
+    out.push({ key: item['key'], value: item['value'] })
+  }
+  return out
+}
+
+const REQUIRED_AUTHORITY_STRINGS = [
+  'origin',
+  'environment',
+  'userId',
+  'roleSetHash',
+  'branchPlant',
+  'specDigest',
+  'destination',
+] as const
+
+function parsePersistedAuthority(raw: unknown): EffectCommitmentAuthority | undefined {
+  if (!isPlainCommitmentRecord(raw)) {
+    return undefined
+  }
+  for (const key of REQUIRED_AUTHORITY_STRINGS) {
+    if (typeof raw[key] !== 'string') {
+      return undefined
+    }
+  }
+  if (raw['targetIdentity'] !== undefined && typeof raw['targetIdentity'] !== 'string') {
+    return undefined
+  }
+  return {
+    origin: raw['origin'] as string,
+    environment: raw['environment'] as string,
+    targetIdentity: raw['targetIdentity'] as string | undefined,
+    userId: raw['userId'] as string,
+    roleSetHash: raw['roleSetHash'] as string,
+    branchPlant: raw['branchPlant'] as string,
+    specDigest: raw['specDigest'] as string,
+    destination: raw['destination'] as string,
+    canonicalPayload: raw['canonicalPayload'],
+  }
+}
+
+/**
+ * Validates and rehydrates a persisted `EffectCommitment` loaded from a durable `PersistedRunPlan`.
+ * Recomputes and verifies the canonical digest before re-registering in `COMMITMENT_REGISTRY` so
+ * JSON deserialization preserves valid operator commitments while rejecting any tampered record.
+ */
+export function rehydratePersistedEffectCommitment(raw: unknown): EffectCommitment | undefined {
+  if (isEffectCommitment(raw)) {
+    return raw
+  }
+  if (!isPlainCommitmentRecord(raw)) {
+    return undefined
+  }
+  const { digest, createdAt, display } = raw
+  const authority = parsePersistedAuthority(raw['authority'])
+  if (
+    typeof digest !== 'string' ||
+    typeof createdAt !== 'number' ||
+    !Number.isFinite(createdAt) ||
+    authority === undefined ||
+    !isPlainCommitmentRecord(display) ||
+    typeof display['title'] !== 'string'
+  ) {
+    return undefined
+  }
+  const facts = readPersistedFacts(display['facts'])
+  if (facts === undefined) {
+    return undefined
+  }
+  const rebuilt = buildEffectCommitment({
+    ...authority,
+    title: display['title'],
+    facts,
+    now: createdAt,
+  })
+  return rebuilt.digest === digest ? rebuilt : undefined
+}
+
 /**
  * Re-verifies an `EffectCommitment` against live transport-handoff authority and payload.
  * Throws `JdeConfigurationError` (`dispatch: 'not-sent'`, `domainCode: 'COMMITMENT_MISMATCH'`)

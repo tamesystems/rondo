@@ -1152,6 +1152,52 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
         expect(invoke).not.toHaveBeenCalled()
       }
       session2.dispose()
+
+      // Round 6 P0-2: A VALID persisted reviewedStepCommitment survives JSON serialization and
+      // succeeds cleanly on Resume from Step (does not false-fail WeakSet identity check!).
+      const { compileBindingWriteIntent } = await import('./invoke-binding.ts')
+      const { extractIntentCommitmentPayload } = await import('./session-types.ts')
+      const postBinding = txSpec.orchestrations['postOrder']
+      expect(postBinding?.mode).toBe('mutation')
+      if (postBinding?.mode !== 'mutation') {
+        throw new Error('Expected mutation binding')
+      }
+      const validIntent = compileBindingWriteIntent(postBinding, { OrderNo: '1001' })
+      const validCommitment = buildSessionEffectCommitment({
+        spec: txSpec,
+        environment: 'JDV920',
+        targetIdentity: 'ais:https://dv.example.com',
+        userId: 'OP1',
+        roles: ['BUYER'],
+        destination: 'ORCH_POST_ORDER',
+        canonicalPayload: extractIntentCommitmentPayload(validIntent),
+        title: 'Post Order',
+        now: env.now(),
+      })
+      const validPlan = buildPersistedRunPlan({
+        runId: 'tx-resume-valid-commit',
+        transactionId: 'postTx',
+        initialStatus: 'running',
+        executionEnvelope: txEnv,
+        spec: txSpec,
+        transaction: tx,
+        evalContext: { state: { orderNo: '1001' }, user: e1.user, roles: ['BUYER'] },
+        reviewedStepCommitments: { step1: validCommitment },
+        now: env.now(),
+      })
+      await persistNewRunPlanAsync(validPlan, env)
+      const session3 = new StackSession(() => undefined, env)
+      session3.sync(txSpec, e1)
+      session3.startCurrentCard()
+      await vi.waitFor(() => {
+        expect(
+          session3.snapshot.journalRuns.find((r) => r.runId === 'tx-resume-valid-commit'),
+        ).toBeDefined()
+      })
+      const resumedValid = await session3.resumeJournalRun('tx-resume-valid-commit')
+      expect(resumedValid?.status).toBe('completed')
+      expect(invoke).toHaveBeenCalledTimes(1)
+      session3.dispose()
     }
     session.dispose()
   })
@@ -1286,5 +1332,41 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
       classify: () => ({ status: 'success', message: 'Duplicate' }),
     })
     expect(duplicate.outcome).toBe('blocked')
+
+    // Round 6 P1-5: Pre-existing stale retained 'rejected' record (e.g. crash before cleanup) is
+    // automatically released so subsequent retain-confirmed drain retries cleanly!
+    const staleRejectScope = effectScopeKey(
+      'mutation-checkpoint',
+      { stackId: 'photo-test' },
+      'entry-stale-reject',
+    )
+    const makeStaleUnit = () =>
+      createPreparedDispatchUnit({
+        specId: 'photo-test',
+        scopeKey: staleRejectScope,
+        bindingKey: 'upload',
+        orchestration: 'F00165:GT4801',
+        label: 'Upload Photo 2',
+        inputsSummary: 'photo2',
+        resolvedInputs: { id: 'entry-stale-reject' },
+        mappedPayload: { id: 'entry-stale-reject' },
+        now: env.now(),
+      })
+    const retainedReject = await dispatchPreparedMutation({
+      unit: makeStaleUnit(),
+      env,
+      terminal: 'retain',
+      send: async () => ({ status: 'failure' as const }),
+      classify: () => ({ status: 'failure', message: 'Legacy retained rejection' }),
+    })
+    expect(retainedReject.outcome).toBe('rejected')
+    const recoveredAfterReject = await dispatchPreparedMutation({
+      unit: makeStaleUnit(),
+      env,
+      terminal: 'retain-confirmed',
+      send: async () => ({ status: 'success' as const }),
+      classify: () => ({ status: 'success', message: 'Uploaded on retry' }),
+    })
+    expect(recoveredAfterReject.outcome).toBe('confirmed')
   })
 })

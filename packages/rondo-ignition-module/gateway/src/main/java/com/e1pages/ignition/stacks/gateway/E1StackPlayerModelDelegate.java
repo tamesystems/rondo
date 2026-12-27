@@ -79,26 +79,23 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
     String userId = boundUserId;
     boundPerspectiveToken = "";
     try {
-      boolean sessionStillActive = false;
+      Runnable releaseFenceSafe =
+          () -> {
+            if (checkpointStore != null && !sessionId.isEmpty()) {
+              try {
+                checkpointStore.releaseStationFenceForSession(sessionId);
+              } catch (RuntimeException ex) {
+                log.warnf(
+                    "Failed releasing station fence during shutdown for session %s: %s",
+                    sessionId, ex.getMessage());
+              }
+            }
+          };
       if (sessionVault != null) {
-        sessionVault.revokePerspectiveSessionToken(tokenToRevoke);
-        sessionStillActive =
-            !sessionId.isEmpty() && sessionVault.hasActivePerspectiveTokensForSession(sessionId);
-        if (!sessionStillActive) {
-          sessionVault.invalidateOidcBearer(sessionId);
-          if (!userId.isEmpty()) {
-            sessionVault.invalidateOidcBearer("user:" + userId);
-          }
-        }
-      }
-      if (!sessionStillActive && checkpointStore != null && !sessionId.isEmpty()) {
-        try {
-          checkpointStore.releaseStationFenceForSession(sessionId);
-        } catch (RuntimeException ex) {
-          log.warnf(
-              "Failed releasing station fence during shutdown for session %s: %s",
-              sessionId, ex.getMessage());
-        }
+        sessionVault.revokePerspectiveTokenAndCleanupSession(
+            tokenToRevoke, sessionId, userId, releaseFenceSafe);
+      } else {
+        releaseFenceSafe.run();
       }
     } finally {
       log.debugf(
@@ -159,9 +156,9 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
         SECURE_RANDOM.nextBytes(rawToken);
         perspectiveToken = HexFormat.of().formatHex(rawToken);
         this.boundPerspectiveToken = perspectiveToken;
-        sessionVault.registerPerspectiveSessionToken(perspectiveToken, sessionId, this.boundUserId);
-      }
-      if (sessionVault != null && !bearer.isEmpty()) {
+        sessionVault.registerPerspectiveDelegateSession(
+            perspectiveToken, sessionId, this.boundUserId, bearer);
+      } else if (sessionVault != null && !bearer.isEmpty()) {
         sessionVault.putOidcBearer(sessionId, bearer);
         if (!this.boundUserId.isEmpty()) {
           sessionVault.putOidcBearer("user:" + this.boundUserId, bearer);
@@ -328,19 +325,37 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
                                   && code != null
                                   && TagAllowlistPolicy.normalizeQuality(code.getCode())
                                       == TagAllowlistPolicy.NormalizedQuality.GOOD;
-                          if (trackAck) {
-                            checkpointStore.settlePlcAck(
-                                stationKey,
-                                scopeKey,
-                                attemptId,
-                                tagKey,
-                                ok ? "ACK_CONFIRMED" : "ACK_FAILED");
-                          }
-                          result.addProperty("ok", ok);
-                          if (err != null) {
-                            result.addProperty("reason", err.getMessage());
-                          } else if (!ok && code != null) {
+                          boolean definitiveRejection =
+                              err == null && code != null && isDefinitiveTagWriteRejection(code);
+                          if (ok) {
+                            if (trackAck) {
+                              checkpointStore.settlePlcAck(
+                                  stationKey, scopeKey, attemptId, tagKey, "ACK_CONFIRMED");
+                            }
+                            result.addProperty("ok", true);
+                            result.addProperty("status", "confirmed");
+                          } else if (definitiveRejection) {
+                            if (trackAck) {
+                              checkpointStore.settlePlcAck(
+                                  stationKey, scopeKey, attemptId, tagKey, "ACK_FAILED");
+                            }
+                            result.addProperty("ok", false);
+                            result.addProperty("status", "rejected");
                             result.addProperty("reason", code.getName());
+                          } else {
+                            // After writeAsync handoff, exceptions, missing quality codes, or
+                            // non-definitive qualities cannot prove the PLC ignored the write.
+                            // Keep PENDING_PLC_ACK intact and report uncertain for reconciliation.
+                            result.addProperty("status", "uncertain");
+                            String reason =
+                                err != null
+                                    ? err.getMessage()
+                                    : (code != null
+                                        ? code.getName()
+                                        : "Missing PLC quality code after write handoff.");
+                            if (reason != null && !reason.isBlank()) {
+                              result.addProperty("reason", reason);
+                            }
                           }
                           fireEvent("onTagWriteResult", result);
                         });
@@ -362,6 +377,21 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
           decision.resolvedTagPath(), dispatchFailure[0]);
       rejectWrite(tagKey, requestId, dispatchFailure[0].getMessage());
     }
+  }
+
+  private static boolean isDefinitiveTagWriteRejection(QualityCode code) {
+    if (code == null || code.getName() == null) {
+      return false;
+    }
+    String name = code.getName().trim().toLowerCase();
+    return name.contains("accessdenied")
+        || name.contains("readonly")
+        || name.contains("notwritable")
+        || name.contains("typemismatch")
+        || name.contains("outofrange")
+        || name.contains("unsupported")
+        || name.contains("notfound")
+        || name.contains("disabled");
   }
 
   private String verifyServerTagSnapshotAndPublish(String stationKey, TagAllowlistPolicy policy) {

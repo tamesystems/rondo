@@ -339,6 +339,29 @@ function projectDurableEffectResult<T>(options: {
  * - `OutcomeUnknownError`, `'unknown'` replies, or post-ack settlement failures keep the blocking
  *   checkpoint intact (including frozen `resolvedInputs`, `mappedPayload`, and `baselineRows`).
  */
+async function maybeClearStaleRejectedRecord(
+  store: ReturnType<typeof createStackMutationJournalStore>,
+  env: StackRuntimeEnv,
+  terminalMode: 'release' | 'retain' | 'retain-confirmed',
+  scopeKey: string,
+): Promise<void> {
+  if (terminalMode !== 'retain-confirmed') {
+    return
+  }
+  const existing = await store.read(scopeKey)
+  if (existing !== null && existing.status === 'rejected') {
+    await bestEffortReleaseTerminalRecord({
+      store,
+      env,
+      token: {
+        scopeKey,
+        attemptId: existing.attemptId,
+        revision: existing.revision,
+      },
+    })
+  }
+}
+
 async function maybeClearRetainedRejection<T>(
   store: ReturnType<typeof createStackMutationJournalStore>,
   env: StackRuntimeEnv,
@@ -426,6 +449,7 @@ export async function dispatchPreparedMutation<T>(
       return { outcome: 'blocked', error: conflict, message: conflict.message }
     }
     const terminalMode = options.terminal ?? 'release'
+    await maybeClearStaleRejectedRecord(store, env, terminalMode, unit.scopeKey)
     const effectResult = await runDurableEffect<MutationCheckpointPayload, T>({
       store,
       scopeKey: unit.scopeKey,

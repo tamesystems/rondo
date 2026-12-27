@@ -1,7 +1,7 @@
 import * as DE from '@tamesystems/durable-effects'
 import type * as BR from './binding-refs.ts'
 import { WriterMayBeLiveError, type StackRuntimeEnv as Env } from './bulk-recovery.ts'
-import type { EffectCommitment } from './effect-commitment.ts'
+import { rehydratePersistedEffectCommitment, type EffectCommitment } from './effect-commitment.ts'
 import type { EvalContext } from './eval.ts'
 import * as EE from './execution-envelope.ts'
 import * as MCJ from './mutation-checkpoint-journal.ts'
@@ -295,7 +295,7 @@ const okSpecFreeze = (r: Rec) =>
   okOptRec(r['frozenDerivedDefs']) &&
   okOptRec(r['frozenTagSpecs'], isRec) &&
   okOptRec(r['reviewedAuthority']) &&
-  okOptRec(r['reviewedStepCommitments'], isRec)
+  okOptRec(r['reviewedStepCommitments'], (v) => rehydratePersistedEffectCommitment(v) !== undefined)
 function parsePlan(raw: unknown, id: string): Plan | undefined {
   const okA = isRec(raw) && isArr(raw['steps'], okStep) && isArr(raw['blobRefs'], okBlob)
   const okP =

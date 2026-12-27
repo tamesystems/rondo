@@ -19,6 +19,7 @@ public final class AisSessionVault {
   private final ConcurrentHashMap<String, String> oidcBearers = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, PerspectiveSessionBinding> perspectiveTokens =
       new ConcurrentHashMap<>();
+  private final Object perspectiveLifecycleLock = new Object();
 
   public Optional<SessionToken> get(String sessionId, String profileId) {
     if (sessionId == null || sessionId.isBlank() || profileId == null || profileId.isBlank()) {
@@ -75,15 +76,34 @@ public final class AisSessionVault {
   /** Registers a Gateway-minted capability token mapping a Perspective WebSocket session to HTTP routes. */
   public void registerPerspectiveSessionToken(
       String token, String perspectiveSessionId, String userId) {
-    if (token == null
-        || token.isBlank()
-        || perspectiveSessionId == null
-        || perspectiveSessionId.isBlank()) {
-      return;
+    registerPerspectiveDelegateSession(token, perspectiveSessionId, userId, "");
+  }
+
+  /**
+   * Atomically registers a Perspective delegate token and optional OIDC bearer under {@link
+   * #perspectiveLifecycleLock} so concurrent delegate shutdown cleanup cannot interleave and
+   * revoke a newly mounted replacement delegate's bearer or station fence.
+   */
+  public void registerPerspectiveDelegateSession(
+      String token, String perspectiveSessionId, String userId, String oidcBearer) {
+    synchronized (perspectiveLifecycleLock) {
+      if (token != null
+          && !token.isBlank()
+          && perspectiveSessionId != null
+          && !perspectiveSessionId.isBlank()) {
+        String cleanUser = userId != null ? userId.trim() : "";
+        perspectiveTokens.put(
+            token.trim(), new PerspectiveSessionBinding(perspectiveSessionId.trim(), cleanUser));
+      }
+      if (oidcBearer != null && !oidcBearer.isBlank()) {
+        if (perspectiveSessionId != null && !perspectiveSessionId.isBlank()) {
+          oidcBearers.put(perspectiveSessionId.trim(), oidcBearer.trim());
+        }
+        if (userId != null && !userId.isBlank()) {
+          oidcBearers.put("user:" + userId.trim(), oidcBearer.trim());
+        }
+      }
     }
-    String cleanUser = userId != null ? userId.trim() : "";
-    perspectiveTokens.put(
-        token.trim(), new PerspectiveSessionBinding(perspectiveSessionId.trim(), cleanUser));
   }
 
   public Optional<PerspectiveSessionBinding> resolvePerspectiveSessionToken(String token) {
@@ -94,7 +114,10 @@ public final class AisSessionVault {
   }
 
   public void revokePerspectiveSessionToken(String token) {
-    if (token != null && !token.isBlank()) {
+    if (token == null || token.isBlank()) {
+      return;
+    }
+    synchronized (perspectiveLifecycleLock) {
       perspectiveTokens.remove(token.trim());
     }
   }
@@ -108,12 +131,58 @@ public final class AisSessionVault {
       return false;
     }
     String cleanSession = perspectiveSessionId.trim();
+    synchronized (perspectiveLifecycleLock) {
+      for (PerspectiveSessionBinding binding : perspectiveTokens.values()) {
+        if (binding != null && cleanSession.equals(binding.perspectiveSessionId())) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+
+  private boolean hasActivePerspectiveTokensForUserUnlocked(String cleanUser) {
+    if (cleanUser.isEmpty()) {
+      return false;
+    }
     for (PerspectiveSessionBinding binding : perspectiveTokens.values()) {
-      if (binding != null && cleanSession.equals(binding.perspectiveSessionId())) {
+      if (binding != null && cleanUser.equals(binding.userId())) {
         return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Atomically revokes {@code token} and, only when no sibling or newly mounted replacement
+   * delegate remains active in {@code perspectiveSessionId}, invalidates session OIDC bearers and
+   * invokes {@code onLastSessionTokenRevoked} while holding {@link #perspectiveLifecycleLock}.
+   *
+   * @return {@code true} if this was the last active delegate for the session and cleanup ran.
+   */
+  public boolean revokePerspectiveTokenAndCleanupSession(
+      String token,
+      String perspectiveSessionId,
+      String userId,
+      Runnable onLastSessionTokenRevoked) {
+    String cleanSession = perspectiveSessionId != null ? perspectiveSessionId.trim() : "";
+    String cleanUser = userId != null ? userId.trim() : "";
+    synchronized (perspectiveLifecycleLock) {
+      if (token != null && !token.isBlank()) {
+        perspectiveTokens.remove(token.trim());
+      }
+      if (cleanSession.isEmpty() || hasActivePerspectiveTokensForSession(cleanSession)) {
+        return false;
+      }
+      oidcBearers.remove(cleanSession);
+      if (!cleanUser.isEmpty() && !hasActivePerspectiveTokensForUserUnlocked(cleanUser)) {
+        oidcBearers.remove("user:" + cleanUser);
+      }
+      if (onLastSessionTokenRevoked != null) {
+        onLastSessionTokenRevoked.run();
+      }
+      return true;
+    }
   }
 
   public void clear() {

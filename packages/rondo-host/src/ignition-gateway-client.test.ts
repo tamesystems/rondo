@@ -256,5 +256,47 @@ describe('createIgnitionGatewayClient', () => {
     )
     await expect(inflight).rejects.toThrow(/rotated/i)
     expect(e1.getStationFenceGeneration?.()).toBeUndefined()
+
+    // Round 6 P1-2: Read-only AIS calls must NOT extend or revive an expired station fence TTL.
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-27T12:00:00Z'))
+      const readClient = createIgnitionGatewayClient({
+        stationKey: 'line-01',
+        user: { userId: 'OP1' },
+        perspectiveSessionToken: () => 'tok-ttl',
+        fetch: async (input) => {
+          let url = ''
+          if (typeof input === 'string') {
+            url = input
+          } else if (input instanceof URL) {
+            url = input.href
+          } else {
+            url = input.url
+          }
+          if (url.endsWith('/fence')) {
+            return Response.json({
+              stationKey: 'line-01',
+              sessionId: 'sess-1',
+              generation: 11,
+              updatedAtMs: Date.now(),
+            })
+          }
+          return Response.json({ ok: true })
+        },
+      })
+      await readClient.acquireStationFence?.()
+      expect(readClient.getStationFenceGeneration?.()).toBe(11)
+      vi.advanceTimersByTime(60_000)
+      await readClient.client.invoke('ORCH_LOOKUP', {}, { mode: 'read' })
+      vi.advanceTimersByTime(35_000)
+      // 95s since acquisition with only a read in between -> must be expired (> 90s)!
+      expect(readClient.getStationFenceGeneration?.()).toBeUndefined()
+      // Subsequent read must NOT revive the expired generation.
+      await readClient.client.invoke('ORCH_LOOKUP', {}, { mode: 'read' })
+      expect(readClient.getStationFenceGeneration?.()).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

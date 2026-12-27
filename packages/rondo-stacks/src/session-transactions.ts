@@ -73,7 +73,7 @@ import {
   refreshApprovalPolicyContext,
   type ReviewedSessionAuthority,
 } from './session-types.ts'
-import type { EffectCommitment } from './effect-commitment.ts'
+import { rehydratePersistedEffectCommitment, type EffectCommitment } from './effect-commitment.ts'
 import type {
   BindingExpr,
   MutationBinding,
@@ -481,8 +481,12 @@ function buildTransactionHooks(
         | { readonly stepId?: unknown; readonly intent?: unknown }
         | undefined
       const stepId = typeof attemptRec?.stepId === 'string' ? attemptRec.stepId : undefined
-      const reviewedCommitment =
+      const rawReviewedCommitment =
         stepId !== undefined ? effectiveReviewedStepCommitments?.[stepId] : undefined
+      const reviewedCommitment =
+        rawReviewedCommitment !== undefined
+          ? (rehydratePersistedEffectCommitment(rawReviewedCommitment) ?? rawReviewedCommitment)
+          : undefined
       const { commitment, currentAuthority } = buildDispatchedEffectCommitmentPair({
         spec,
         e1,
