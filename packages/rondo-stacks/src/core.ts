@@ -62,6 +62,7 @@ export {
   type ApprovalGrant,
   type ApprovalGrantDecision,
   type ApprovalGrantMintResult,
+  entitlementDeniedReasonForContext,
   type ApprovalPepResult,
   type EntitlementSnapshot,
 } from './approval-pep.ts'
@@ -80,6 +81,7 @@ export {
   assertRealmPermitsEffect,
   createEffectRealm,
   createReadOnlyHostMembrane,
+  enforceEffectRealmHost,
   formatRehearsalBlockedMessage,
   isLiveEffectGateway,
   isOfflineMockEnterpriseOne,

@@ -253,9 +253,9 @@ function enforceBulkRowApprovalPep(
   resolvedInputs: Readonly<Record<string, unknown>>,
   rowData: Record<string, unknown>,
 ): string | undefined {
-  const pepSpec = ticket.spec
+  const pepSpec = ticket.spec ?? host.getSpec()
   if (pepSpec === undefined) {
-    return undefined
+    return 'Session spec is unavailable; bulk row refused.'
   }
   const governed = findGoverningApprovalPolicy(pepSpec, bulk.binding, bulk.approvalPolicyId)
   if (governed === undefined) {

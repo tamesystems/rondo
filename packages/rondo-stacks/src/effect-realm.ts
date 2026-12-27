@@ -28,6 +28,49 @@ declare const READ_ONLY_HOST_BRAND: unique symbol
 const LIVE_GATEWAY_REGISTRY = new WeakSet<object>()
 const READ_ONLY_HOST_REGISTRY = new WeakSet<object>()
 const OFFLINE_MOCK_CLIENT_REGISTRY = new WeakSet<object>()
+const STRIPPED_SHELL_CAPS = new WeakMap<object, ReadonlySet<string>>()
+
+const SHELL_CAPABILITY_KEYS = [
+  'openApp',
+  'runUbe',
+  'openFastPath',
+  'openMessageCenter',
+  'sendE1Email',
+  'sendE1MeetingInvite',
+] as const
+
+function collectStrippedShellCaps(enterpriseOne: EnterpriseOne): ReadonlySet<string> {
+  const stripped = new Set<string>()
+  const record = enterpriseOne as unknown as Readonly<Record<string, unknown>>
+  for (const key of SHELL_CAPABILITY_KEYS) {
+    if (typeof record[key] === 'function') {
+      stripped.add(key)
+    }
+  }
+  return stripped
+}
+
+function shellCapabilityKeyForLabel(label: string): string | undefined {
+  if (label.startsWith('openE1Ube')) {
+    return 'runUbe'
+  }
+  if (label.startsWith('openFastPath')) {
+    return 'openFastPath'
+  }
+  if (label.startsWith('openMessageCenter')) {
+    return 'openMessageCenter'
+  }
+  if (label.startsWith('sendE1Email')) {
+    return 'sendE1Email'
+  }
+  if (label.startsWith('sendE1MeetingInvite')) {
+    return 'sendE1MeetingInvite'
+  }
+  if (label.startsWith('openE1App')) {
+    return 'openApp'
+  }
+  return undefined
+}
 
 export interface LiveEffectGateway {
   readonly [LIVE_GATEWAY_BRAND]: true
@@ -176,13 +219,24 @@ export function isReadOnlyHost(value: unknown): boolean {
 export interface ReadOnlyHostMembraneOptions {
   readonly reason?: string | undefined
   readonly allowedReadOrchestrations?: ReadonlySet<string> | undefined
+  readonly blockedBehavior?: 'throw' | 'simulated-error' | undefined
+}
+
+function simulatedPreviewBlockedReply(target: string): Record<string, unknown> {
+  return {
+    jde__status: 'ERROR',
+    simulated: true,
+    message: `Blocked (simulated): docked preview blocked live call to ${target} (read-only safety guard).`,
+  }
 }
 
 function buildReadOnlyClientMembrane(
   baseClient: OrchestrationClient,
-  allowedReads: ReadonlySet<string> | undefined,
-  blocked: (op: string) => never,
+  options: ReadOnlyHostMembraneOptions,
+  blocked: (op: string) => unknown,
 ): OrchestrationClient {
+  const allowedReads = options.allowedReadOrchestrations
+  const simulatedMode = options.blockedBehavior === 'simulated-error'
   const hasCallAis = typeof baseClient.callAISService === 'function'
   const baseDiscover = baseClient.discover?.bind(baseClient)
   const baseCapabilities = baseClient.capabilities?.bind(baseClient)
@@ -198,13 +252,17 @@ function buildReadOnlyClientMembrane(
     ) => {
       const frozenOpts: OrchestrationDispatchOptions | undefined =
         dispatchOptions === undefined ? undefined : Object.freeze({ ...dispatchOptions })
-      if (
-        frozenOpts?.mode !== 'read' ||
-        (allowedReads !== undefined && !allowedReads.has(orchestration))
-      ) {
-        blocked(orchestration)
+      const modePermitted = simulatedMode
+        ? frozenOpts?.mode !== 'mutation' && allowedReads !== undefined
+        : frozenOpts?.mode === 'read'
+      if (!modePermitted || (allowedReads !== undefined && !allowedReads.has(orchestration))) {
+        return blocked(orchestration)
       }
-      return baseClient.invoke(orchestration, payload, frozenOpts)
+      return baseClient.invoke(
+        orchestration,
+        payload,
+        simulatedMode ? frozenOpts : { ...frozenOpts, mode: 'read' },
+      )
     },
     ...(hasCallAis
       ? {
@@ -226,7 +284,7 @@ function buildReadOnlyClientMembrane(
               sendsFiles ||
               !isReadOnlyAisServiceCall(service, payload)
             ) {
-              blocked(service)
+              return blocked(service)
             }
             return baseClient.callAISService?.(service, payload, {
               ...frozenAisOpts,
@@ -255,16 +313,15 @@ export function createReadOnlyHostMembrane(
     typeof reasonOrOptions === 'string' ? { reason: reasonOrOptions } : (reasonOrOptions ?? {})
   const reason =
     options.reason ?? 'Read-only membrane blocks state-changing EnterpriseOne operations.'
-  const blocked = (op: string): never => {
+  const blocked = (op: string): unknown => {
+    if (options.blockedBehavior === 'simulated-error') {
+      return simulatedPreviewBlockedReply(op)
+    }
     throw new JdeConfigurationError(`${reason} Blocked "${op}"; nothing was sent.`, {
       domainCode: 'EFFECT_MODE_BLOCKED',
     })
   }
-  const readOnlyClient = buildReadOnlyClientMembrane(
-    enterpriseOne.client,
-    options.allowedReadOrchestrations,
-    blocked,
-  )
+  const readOnlyClient = buildReadOnlyClientMembrane(enterpriseOne.client, options, blocked)
   const readCafeOne = enterpriseOne.readCafeOneInterconnect?.bind(enterpriseOne)
   const subscribeCafeOne = enterpriseOne.subscribeCafeOneInterconnect?.bind(enterpriseOne)
   const wrapped: EnterpriseOne = Object.freeze({
@@ -295,5 +352,48 @@ export function createReadOnlyHostMembrane(
   READ_ONLY_HOST_REGISTRY.add(wrapped)
   READ_ONLY_HOST_REGISTRY.add(readOnlyClient)
   READ_ONLY_HOST_REGISTRY.add(membrane)
+  STRIPPED_SHELL_CAPS.set(wrapped, collectStrippedShellCaps(enterpriseOne))
   return membrane
+}
+
+/**
+ * Structural OCap boundary for `StackSession`: constructs the `EffectRealm` for `env` and,
+ * whenever the realm is a `RehearsalRealm` backed by a non-mock host, wraps `enterpriseOne` in a
+ * `ReadOnlyHost` membrane so no rehearsal session can ever retain a raw live write capability.
+ */
+export function enforceEffectRealmHost(
+  env: Pick<StackRuntimeEnv, 'ownerId' | 'effectMode' | 'durabilityPolicyMessage'>,
+  enterpriseOne: EnterpriseOne,
+): EnterpriseOne {
+  const realm = createEffectRealm(env)
+  if (
+    realm.kind === 'live' ||
+    isOfflineMockEnterpriseOne(enterpriseOne) ||
+    isReadOnlyHost(enterpriseOne)
+  ) {
+    return enterpriseOne
+  }
+  return createReadOnlyHostMembrane(enterpriseOne, {
+    reason: realm.blockMessage('EnterpriseOne mutation'),
+  }).enterpriseOne
+}
+
+/** True when a shell host action should be reported as blocked by a restricted `effectMode` (including when stripped by a `ReadOnlyHost` membrane). */
+export function isShellActionBlockedByRealm(
+  isRestrictedMode: boolean,
+  hasHostCapability: boolean,
+  enterpriseOne: unknown,
+  label: string,
+): boolean {
+  if (!isRestrictedMode) {
+    return false
+  }
+  if (hasHostCapability) {
+    return true
+  }
+  const capKey = shellCapabilityKeyForLabel(label)
+  if (capKey === undefined || typeof enterpriseOne !== 'object' || enterpriseOne === null) {
+    return false
+  }
+  return STRIPPED_SHELL_CAPS.get(enterpriseOne)?.has(capKey) === true
 }

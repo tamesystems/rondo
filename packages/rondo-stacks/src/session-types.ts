@@ -106,6 +106,32 @@ export class ReactiveQueryFailureError extends Error {
   }
 }
 
+export function buildBlockedShellHostFeedback(
+  effectMode: string,
+  label: string,
+  guidance: string,
+): {
+  readonly activity: Omit<ActivityLogEntry, 'id' | 'timestamp'>
+  readonly notice: ExecutionNotice
+} {
+  return {
+    activity: {
+      orchestration: `shell:${label}`,
+      label,
+      mode: 'app',
+      status: 'failure',
+      durationMs: 0,
+      message: guidance,
+      inputsSummary: `(blocked: ${effectMode} mode)`,
+    },
+    notice: {
+      status: 'failure',
+      headline: effectMode === 'preview' ? `${label} — Blocked (simulated)` : `${label} blocked`,
+      guidance,
+    },
+  }
+}
+
 export interface PendingConfirmationFact {
   readonly key: string
   readonly value: string

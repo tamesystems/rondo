@@ -58,6 +58,10 @@ export interface HostOperatingContext {
   readonly authorizedBranches?: readonly AuthorizedBranchOption[] | undefined
   /** Employee-derived workflow entitlements (e.g. `['RECEIVING', 'PICK_PACK']`). */
   readonly entitlements?: readonly string[] | undefined
+  /** Optional epoch-scoped entitlement snapshot attested by `StackHostController`. */
+  readonly entitlementSnapshot?: EntitlementSnapshot | undefined
+  /** Optional monotonic scope epoch corresponding to `entitlementSnapshot`. */
+  readonly scopeEpoch?: number | undefined
   readonly employeeId?: string | undefined
   readonly workCenter?: string | undefined
 }
@@ -502,7 +506,14 @@ export function createStackHostController(
         catalogWarnings: state.catalogWarnings,
         activeEntry: state.activeEntry,
         activeSpec: state.activeSpec,
-        operatingContext: state.operatingContext,
+        operatingContext:
+          state.entitlementSnapshot !== undefined
+            ? {
+                ...state.operatingContext,
+                entitlementSnapshot: state.entitlementSnapshot,
+                scopeEpoch: state.scopeEpoch,
+              }
+            : state.operatingContext,
         ...(state.entitlementSnapshot !== undefined
           ? { entitlementSnapshot: state.entitlementSnapshot }
           : {}),

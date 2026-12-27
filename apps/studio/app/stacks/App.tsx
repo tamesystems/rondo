@@ -115,6 +115,7 @@ import { renderIgnitionSimBar } from './IgnitionSimBar.tsx'
 import { buildLotQaDispositionStack } from './lighthouse-wave3-templates.ts'
 import {
   defaultSimulatorConfig,
+  hasSimulatorIdentityOverride,
   resolveSimulatedMode,
   RunSimulatorBar,
   wrapSimulatedEnterpriseOne,
@@ -794,6 +795,16 @@ function handheldRendererProps(view: ActiveViewOptions, rendererKey: string) {
   }
 }
 
+function resolveRunStageEffectMode(view: ActiveViewOptions): 'simulation' | 'preview' | 'live' {
+  if (view.isOfflineMock) {
+    return 'simulation'
+  }
+  if (hasSimulatorIdentityOverride(view.simulator, view.e1)) {
+    return 'preview'
+  }
+  return 'live'
+}
+
 function renderDeviceStageBezel(options: {
   readonly view: ActiveViewOptions
   readonly activeStack: StackSpec
@@ -828,7 +839,7 @@ function renderDeviceStageBezel(options: {
         key={rendererKey}
         spec={activeStack}
         enterpriseOne={runE1}
-        effectMode={view.isOfflineMock ? 'simulation' : 'live'}
+        effectMode={resolveRunStageEffectMode(view)}
         urlSearch={normalizedUrlSearch}
         roles={view.simulator.roles}
         viewport={resolveStageViewport(previewMode)}

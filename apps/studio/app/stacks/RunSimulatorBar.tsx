@@ -256,6 +256,16 @@ function shouldBlockSimulatedLiveWrite(
   )
 }
 
+/** True when Studio Simulator overrides identity/env/roles on a live (non-mock) EnterpriseOne host. */
+export function hasSimulatorIdentityOverride(sim: SimulatorConfig, base: EnterpriseOne): boolean {
+  return (
+    !isOfflineMockEnterpriseOne(base) &&
+    (sim.environment !== (base.user.environment ?? 'JDV920') ||
+      sim.userId !== base.user.userId ||
+      isCustomRoleFilter(sim.roles))
+  )
+}
+
 /**
  * Wraps an EnterpriseOne connection with optional Studio Run-mode fault injection, dry-run writes, and call tracing for both `invoke` and `callAISService`.
  * Simulated replies name a call by its label in `bindings`, or by its orchestration or service name when no binding describes it.
@@ -277,11 +287,7 @@ export function wrapSimulatedEnterpriseOne(
   }
   const simCafeOne = parseSimCafeOneMap(sim.cafeOneValues)
   const hasSimCafeOne = Object.keys(simCafeOne).length > 0
-  const hasIdentityOverride =
-    !isOfflineMockEnterpriseOne(base) &&
-    (sim.environment !== (base.user.environment ?? 'JDV920') ||
-      sim.userId !== base.user.userId ||
-      isCustomRoleFilter(sim.roles))
+  const hasIdentityOverride = hasSimulatorIdentityOverride(sim, base)
   const bindingLabels = new Map(Object.values(bindings ?? {}).map((b) => [b.name, b.label]))
   // When overriding user/environment/roles against a live host, strip all shell/write capabilities
   // via the OCap ReadOnlyHost membrane and wrap the membrane's read-only client directly.

@@ -299,6 +299,41 @@ async function reconcileStepClaimsAsync(
   return undefined
 }
 
+function extractStepAttemptPepContext(
+  attempt: ClaimedAttempt,
+  host: SessionControllerHost,
+): {
+  readonly resolvedInputs: Readonly<Record<string, unknown>>
+  readonly stepOutputs: Readonly<Record<string, unknown>>
+} {
+  const rec = attempt.payload as {
+    readonly runId?: unknown
+    readonly inputs?: unknown
+    readonly resolvedInputs?: unknown
+  } | null
+  const rawPayload = rec?.inputs ?? rec?.resolvedInputs
+  const resolvedInputs =
+    typeof rawPayload === 'object' && rawPayload !== null && !Array.isArray(rawPayload)
+      ? (rawPayload as Readonly<Record<string, unknown>>)
+      : {}
+  const runId = typeof rec?.runId === 'string' ? rec.runId : undefined
+  const stepOutputs =
+    runId !== undefined
+      ? (host.getJournalRuns().find((r) => r.runId === runId)?.stepOutputs ?? {})
+      : {}
+  return { resolvedInputs, stepOutputs }
+}
+
+function makeApprovalDeniedResult(message: string) {
+  const error = new JdeConfigurationError(message, { domainCode: 'APPROVAL_DENIED' })
+  return {
+    kind: 'thrown' as const,
+    mode: 'mutation' as const,
+    error,
+    thrown: classifyThrown(error),
+  }
+}
+
 function buildTransactionHooks(
   host: SessionControllerHost,
   ticket: SessionWorkTicket,
@@ -362,38 +397,21 @@ function buildTransactionHooks(
       const governed = findGoverningApprovalPolicy(spec, bindingKey)
       if (governed !== undefined) {
         if (ticket.envelope === undefined) {
-          const error = new JdeConfigurationError(
+          return makeApprovalDeniedResult(
             `Approval policy "${governed.policyId}" requires an active execution envelope; write refused.`,
-            { domainCode: 'APPROVAL_DENIED' },
           )
-          return {
-            kind: 'thrown' as const,
-            mode: 'mutation' as const,
-            error,
-            thrown: classifyThrown(error),
-          }
         }
-        const rawPayload = (attempt.payload as { readonly inputs?: unknown } | null)?.inputs
-        const resolvedInputs =
-          typeof rawPayload === 'object' && rawPayload !== null && !Array.isArray(rawPayload)
-            ? (rawPayload as Readonly<Record<string, unknown>>)
-            : {}
+        const { resolvedInputs, stepOutputs } = extractStepAttemptPepContext(attempt, host)
         const pep = enforceSessionApprovalPep({
           spec,
           bindingKey,
           resolvedInputs,
-          ctx: RP.buildFrozenEvalContext(plan, {}, spec),
+          ctx: RP.buildFrozenEvalContext(plan, stepOutputs, spec),
           envelope: ticket.envelope,
           nowMs: host.env.now(),
         })
         if (!pep.allowed) {
-          const error = new JdeConfigurationError(pep.reason, { domainCode: 'APPROVAL_DENIED' })
-          return {
-            kind: 'thrown' as const,
-            mode: 'mutation' as const,
-            error,
-            thrown: classifyThrown(error),
-          }
+          return makeApprovalDeniedResult(pep.reason)
         }
       }
       return host.withCloseGuard(true, () =>

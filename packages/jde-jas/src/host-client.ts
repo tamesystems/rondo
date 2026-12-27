@@ -64,7 +64,54 @@ function isStrictPlainObject(value: object): value is Record<string, unknown> {
   )
 }
 
+function cloneBinaryObject(value: object, seen: WeakMap<object, unknown>): unknown {
+  if (value instanceof ArrayBuffer) {
+    const out = value.slice(0)
+    seen.set(value, out)
+    return out
+  }
+  if (ArrayBuffer.isView(value)) {
+    const sliced = value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)
+    const out =
+      value instanceof DataView
+        ? new DataView(sliced)
+        : new (value.constructor as new (buf: ArrayBufferLike) => ArrayBufferView)(sliced)
+    seen.set(value, out)
+    return out
+  }
+  return undefined
+}
+
+function cloneUnknownObject(value: object, seen: WeakMap<object, unknown>): unknown {
+  if (typeof URL !== 'undefined' && value instanceof URL) {
+    const out = new URL(value.href)
+    seen.set(value, out)
+    return out
+  }
+  try {
+    const cloned: unknown = structuredClone(value)
+    seen.set(value, cloned)
+    return cloned
+  } catch {
+    const out: Record<string, unknown> = {}
+    seen.set(value, out)
+    for (const [key, nested] of Object.entries(value)) {
+      Object.defineProperty(out, key, {
+        value: clonePayloadValue(nested, seen),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      })
+    }
+    return out
+  }
+}
+
 function cloneBuiltInObject(value: object, seen: WeakMap<object, unknown>): unknown {
+  const binary = cloneBinaryObject(value, seen)
+  if (binary !== undefined) {
+    return binary
+  }
   if (value instanceof Date) {
     const out = new Date(value.getTime())
     seen.set(value, out)
@@ -73,11 +120,6 @@ function cloneBuiltInObject(value: object, seen: WeakMap<object, unknown>): unkn
   if (value instanceof RegExp) {
     const out = new RegExp(value.source, value.flags)
     out.lastIndex = value.lastIndex
-    seen.set(value, out)
-    return out
-  }
-  if (value instanceof Uint8Array) {
-    const out = new Uint8Array(value)
     seen.set(value, out)
     return out
   }
@@ -97,7 +139,7 @@ function cloneBuiltInObject(value: object, seen: WeakMap<object, unknown>): unkn
     }
     return out
   }
-  return value
+  return cloneUnknownObject(value, seen)
 }
 
 /** Deeply clones object/array/collection payloads because `top.AISProxy.callService` mutates `input` in place. */

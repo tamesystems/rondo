@@ -1,3 +1,5 @@
+import { readZipEntries } from '@tamesystems/jde-classic-page'
+import { buildStackTrustManifest } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { bakeStackClassicPageZip, computeSubresourceIntegrity } from './browser-zip.ts'
@@ -25,6 +27,37 @@ describe('GC-11.2 & GC-11.3: Mode B SRI integrity and Portal Gateway hardening',
     expect(baked.entryScriptIntegrity).toBe(expectedEntrySri)
     expect(baked.files).toContain('home.html')
     expect(baked.files).toContain('stack.js')
+
+    // Sprint 6 SOL-16: trust-manifest.js also receives a W3C sha384 SRI attribute in home.html
+    const builtTrust = buildStackTrustManifest({
+      allowedEnvironments: ['JPD920'],
+      publicKeys: { 'prod-k1': 'a'.repeat(64) },
+    })
+    expect(builtTrust.ok).toBe(true)
+    if (!builtTrust.ok) {
+      throw new Error(builtTrust.error)
+    }
+    const trustedBaked = await bakeStackClassicPageZip({
+      spec: { version: 1, meta: { id: 'sri-stack', title: 'SRI Stack' } },
+      title: 'SRI Stack',
+      version: '2.0.1',
+      entryScriptPath: 'assets/index.js',
+      extraAssets: [{ path: 'assets/index.js', data: entryBytes }],
+      trustManifest: builtTrust.manifest,
+    })
+    expect(trustedBaked.trustManifestIntegrity).toMatch(/^sha384-[A-Za-z0-9+/=]+$/)
+    const zipEntries = readZipEntries(trustedBaked.bytes)
+    const homeEntry = zipEntries.find((entry) => entry.path === 'home.html')
+    const homeHtml = new TextDecoder().decode(homeEntry?.data ?? new Uint8Array())
+    expect(homeHtml).toContain(
+      `<script src="./trust-manifest.js" integrity="${trustedBaked.trustManifestIntegrity}"></script>`,
+    )
+    expect(homeHtml).toContain(
+      `<script src="./stack.js" integrity="${trustedBaked.stackIntegrity}"></script>`,
+    )
+    expect(homeHtml).toContain(
+      `<script type="module" src="./assets/index.js" integrity="${trustedBaked.entryScriptIntegrity}"></script>`,
+    )
   })
 
   it('GC-11.3: rejects weak signing secrets, oversized bodies, unexpected input keys, excessive TTL, and kiosk nonce replays with security headers', async () => {

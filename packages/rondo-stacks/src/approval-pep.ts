@@ -445,3 +445,35 @@ export function entitlementDeniedReasonForSpec(
     ? undefined
     : `Your operator profile lacks the required workflow entitlement (${required.join(' or ')}) to submit updates in this Stack.`
 }
+
+/**
+ * Epoch-aware entitlement gate used by `StackSession`: when a host-attested `EntitlementSnapshot`
+ * is present, verifies `isEntitlementSnapshotCurrent` against the active `(scopeEpoch, identityKey)`
+ * before accepting entitlements (failing closed on stale snapshots across re-auth or profile switch).
+ */
+export function entitlementDeniedReasonForContext(
+  required: readonly string[] | undefined,
+  context: {
+    readonly entitlements?: readonly string[] | undefined
+    readonly entitlementSnapshot?: EntitlementSnapshot | undefined
+    readonly scopeEpoch?: number | undefined
+  },
+  user?: { readonly userId: string; readonly environment?: string | undefined },
+): string | undefined {
+  if (required === undefined || required.length === 0) {
+    return undefined
+  }
+  const snapshot = context.entitlementSnapshot
+  if (snapshot !== undefined) {
+    const expectedIdentityKey =
+      user !== undefined
+        ? `${user.userId.trim().toLowerCase()}|${(user.environment ?? '').trim().toLowerCase()}`
+        : ''
+    const expectedEpoch = context.scopeEpoch ?? snapshot.epoch
+    if (!isEntitlementSnapshotCurrent(snapshot, expectedEpoch, expectedIdentityKey)) {
+      return 'Your operator entitlement snapshot is stale for the current session identity or epoch; refresh your session before submitting updates.'
+    }
+    return entitlementDeniedReasonForSpec(required, snapshot.entitlements)
+  }
+  return entitlementDeniedReasonForSpec(required, context.entitlements)
+}

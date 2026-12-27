@@ -68,7 +68,6 @@ import {
   type AiCopilotProvider,
   type DiscoveredOrchestration,
   type EnterpriseOne,
-  type OrchestrationClient,
 } from '@tamesystems/rondo-host'
 import {
   applyGeneratedCardToSpec,
@@ -82,7 +81,6 @@ import {
   findBlockInTree,
   generateCardFromOrchestration,
   invokeQuery,
-  isReadOnlyAisServiceCall,
   lintStackScripts,
   lintStackSpec,
   readPath,
@@ -749,14 +747,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function previewBlockedReply(target: string): Record<string, unknown> {
-  return {
-    jde__status: 'ERROR',
-    simulated: true,
-    message: `Blocked (simulated): docked preview blocked live call to ${target} (read-only safety guard).`,
-  }
-}
-
 function previewQueryOrchestrationNames(spec: StackSpec): ReadonlySet<string> {
   const bindings = Object.values(spec.orchestrations)
   const mutations = new Set(bindings.filter((b) => b.mode === 'mutation').map((b) => b.name))
@@ -765,68 +755,12 @@ function previewQueryOrchestrationNames(spec: StackSpec): ReadonlySet<string> {
   )
 }
 
-function createReadOnlyPreviewClient(
-  base: OrchestrationClient,
-  queryNames: ReadonlySet<string>,
-): OrchestrationClient {
-  const baseCallService = base.callAISService?.bind(base)
-  const baseDiscover = base.discover?.bind(base)
-  const baseCapabilities = base.capabilities?.bind(base)
-  return {
-    ...(base.supportsDispatchBarrier !== undefined
-      ? { supportsDispatchBarrier: base.supportsDispatchBarrier }
-      : {}),
-    invoke(orchestration, payload, options) {
-      if (options?.mode === 'mutation' || !queryNames.has(orchestration)) {
-        return Promise.resolve(previewBlockedReply(orchestration))
-      }
-      return base.invoke(orchestration, payload, options)
-    },
-    ...(baseCallService !== undefined
-      ? {
-          callAISService(service, payload, options) {
-            const sendsFiles = options?.files !== undefined && options.files.length > 0
-            if (
-              options?.mode === 'mutation' ||
-              sendsFiles ||
-              !isReadOnlyAisServiceCall(service, payload)
-            ) {
-              return Promise.resolve(previewBlockedReply(service))
-            }
-            return baseCallService(service, payload, options)
-          },
-        }
-      : {}),
-    ...(baseDiscover !== undefined ? { discover: () => baseDiscover() } : {}),
-    ...(baseCapabilities !== undefined ? { capabilities: () => baseCapabilities() } : {}),
-  }
-}
-
 export function createReadOnlyPreviewHost(base: EnterpriseOne, spec: StackSpec): EnterpriseOne {
-  const readOnlyClient = createReadOnlyPreviewClient(
-    base.client,
-    previewQueryOrchestrationNames(spec),
-  )
-  const readCafeOne = base.readCafeOneInterconnect?.bind(base)
-  const subscribeCafeOne = base.subscribeCafeOneInterconnect?.bind(base)
-  return {
-    client: readOnlyClient,
-    user: base.user,
-    ...(base.targetIdentity !== undefined ? { targetIdentity: base.targetIdentity } : {}),
-    ...(readCafeOne !== undefined
-      ? {
-          readCafeOneInterconnect: (keyOrId: string, byDescription?: boolean) =>
-            readCafeOne(keyOrId, byDescription),
-        }
-      : {}),
-    ...(subscribeCafeOne !== undefined
-      ? {
-          subscribeCafeOneInterconnect: (
-            listener: (params: Readonly<Record<string, string>>) => void,
-          ) => subscribeCafeOne(listener),
-        }
-      : {}),
-  }
+  return createReadOnlyHostMembrane(base, {
+    reason: 'Docked preview blocks live EnterpriseOne mutations.',
+    allowedReadOrchestrations: previewQueryOrchestrationNames(spec),
+    blockedBehavior: 'simulated-error',
+  }).enterpriseOne
 }
 
 interface SandboxPreviewResult {

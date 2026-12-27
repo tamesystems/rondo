@@ -78,8 +78,12 @@ import {
   isTruncatedJdeReply,
 } from './compare.ts'
 import { compileTagWriteIntent, executeIntent } from './durable-write-capability.ts'
-import { enforceSessionApprovalPep, entitlementDeniedReasonForSpec } from './approval-pep.ts'
-import { isOfflineMockEnterpriseOne } from './effect-realm.ts'
+import { enforceSessionApprovalPep, entitlementDeniedReasonForContext } from './approval-pep.ts'
+import {
+  enforceEffectRealmHost,
+  isOfflineMockEnterpriseOne,
+  isShellActionBlockedByRealm,
+} from './effect-realm.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import {
   evaluateExpr,
@@ -243,6 +247,7 @@ import type {
 import { pasteTargetRow } from './table-row-model.ts'
 import { collectTableValidationErrors, readAllowedUrlParams } from './table-utils.ts'
 import {
+  buildBlockedShellHostFeedback,
   buildMutationCurrentAuthority,
   collectConfirmationFacts,
   countRenderedRows,
@@ -813,9 +818,10 @@ export class StackSession {
   }
 
   #entitlementDeniedReason(): string | undefined {
-    return entitlementDeniedReasonForSpec(
+    return entitlementDeniedReasonForContext(
       this.#spec?.meta.requiredEntitlements,
-      this.#operatingContext.entitlements,
+      this.#operatingContext,
+      this.#e1?.user,
     )
   }
 
@@ -1054,12 +1060,13 @@ export class StackSession {
     urlSearch?: string,
     roles?: readonly string[],
   ): boolean {
-    this.#e1 = enterpriseOne
+    const guardedHost = enforceEffectRealmHost(this.#env, enterpriseOne)
+    this.#e1 = guardedHost
     this.#spec = spec
     this.#activeRoles = roles
     const nextEnvelope = buildSessionExecutionEnvelope({
       spec,
-      enterpriseOne,
+      enterpriseOne: guardedHost,
       branchPlant: this.#branchPlant,
       targetIdentity: this.#env.targetIdentity,
     })
@@ -5124,24 +5131,14 @@ export class StackSession {
 
   #blockShellHostIfRestricted(label: string, hasHost: boolean): boolean {
     const effectMode = requireStackEffectMode(this.#env)
-    if (!hasHost || !isWriteBlockedEffectMode(effectMode, isOfflineMockEnterpriseOne(this.#e1))) {
+    const restricted = isWriteBlockedEffectMode(effectMode, isOfflineMockEnterpriseOne(this.#e1))
+    if (!isShellActionBlockedByRealm(restricted, hasHost, this.#e1, label)) {
       return false
     }
     const guidance = formatWriteBlockedMessage(effectMode, label, this.#env.durabilityPolicyMessage)
-    this.#recordActivity({
-      orchestration: `shell:${label}`,
-      label,
-      mode: 'app',
-      status: 'failure',
-      durationMs: 0,
-      message: guidance,
-      inputsSummary: `(blocked: ${effectMode} mode)`,
-    })
-    this.#notice = {
-      status: 'failure',
-      headline: effectMode === 'preview' ? `${label} — Blocked (simulated)` : `${label} blocked`,
-      guidance,
-    }
+    const feedback = buildBlockedShellHostFeedback(effectMode, label, guidance)
+    this.#recordActivity(feedback.activity)
+    this.#notice = feedback.notice
     this.#onChange()
     return true
   }

@@ -26,9 +26,11 @@ import {
   collectRuntimeSecretBoxes,
   compileOrchestrationWriteIntent,
   consumeApprovalGrant,
+  createEntitlementSnapshot,
   createReadOnlyHostMembrane,
   createStackMutationJournalStore,
   effectScopeKey,
+  enforceEffectRealmHost,
   evaluateAndMintApprovalGrant,
   executeIntent,
   generateEd25519SigningKeyPair,
@@ -994,5 +996,216 @@ describe('Wiring Sprint 1 + 1.5 + 2: real production entrypoint verification', (
     })
     expect(cleanRes.outcome).toBe('confirmed')
     expect(mockFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('Sprint 6 SOL-02: StackSession structurally wraps raw live hosts in ReadOnlyHost membrane under RehearsalRealm', async () => {
+    const rawInvoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
+    const openApp = vi.fn(() => true)
+    const rawLiveE1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JPD920' },
+      client: { invoke: rawInvoke },
+      openApp,
+    }
+    const previewEnv = createMemoryStackRuntimeEnv('https://ais.prod/jderest', {
+      effectMode: 'preview',
+    })
+    const guarded = enforceEffectRealmHost(previewEnv, rawLiveE1)
+    expect(isReadOnlyHost(guarded)).toBe(true)
+    expect(guarded.openApp).toBeUndefined()
+    await expect(
+      guarded.client.invoke('ORCH_APPROVE_PO', { orderNumber: '1' }, { mode: 'mutation' }),
+    ).rejects.toThrow(/blocked/i)
+    expect(rawInvoke).not.toHaveBeenCalled()
+
+    // Read-only queries still pass through ReadOnlyHost membrane
+    await guarded.client.invoke('ORCH_GET_ORDERS', {}, { mode: 'read' })
+    expect(rawInvoke).toHaveBeenCalledTimes(1)
+
+    // StackSession in preview mode automatically applies enforceEffectRealmHost on sync()
+    const session = new StackSession(() => {}, previewEnv)
+    const spec = makeConfirmedApprovalSpec()
+    session.sync(spec, rawLiveE1, undefined, ['DIR_APPROVER'])
+    const store = createStackMutationJournalStore(previewEnv)
+    await session.runActions([
+      {
+        type: 'callOrchestration',
+        binding: 'approvePo',
+        inputs: { orderNumber: '45001', amount: 15000 },
+      },
+    ])
+    expect(rawInvoke).toHaveBeenCalledTimes(1) // no mutation reached underlying client
+    expect(await store.list('v2|')).toHaveLength(0)
+  })
+
+  it('Sprint 6 SOL-08: StackSession rejects stale EntitlementSnapshot epoch/identity and per-row bulk PEP blocks SOX self-approval', async () => {
+    const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS', affectedRows: 1 }))
+    const env = createMemoryStackRuntimeEnv('https://ais.local/jderest', {
+      effectMode: 'live',
+      mutationDurability: 'accept-best-effort',
+    })
+    const e1OpB: EnterpriseOne = {
+      user: { userId: 'OP_B', environment: 'JDV920', role: 'MGR_APPROVER' },
+      client: { invoke },
+    }
+    const entitledSpec: StackSpec = {
+      ...makeConfirmedApprovalSpec(),
+      meta: {
+        id: 'entitlement-epoch-test',
+        title: 'Entitlement Epoch Test',
+        requiredEntitlements: ['PO_APPROVAL'],
+      },
+    }
+    // 1. Stale EntitlementSnapshot minted for OP_A / epoch 1 passed into OP_B session MUST fail closed
+    const staleSnapshot = createEntitlementSnapshot({
+      epoch: 1,
+      identityKey: 'op_a|jdv920',
+      entitlements: ['PO_APPROVAL'],
+      now: 1000,
+    })
+    const session = new StackSession(() => {}, env)
+    session.sync(entitledSpec, e1OpB, undefined, ['DIR_APPROVER'])
+    session.setOperatingContext({
+      entitlements: ['PO_APPROVAL'],
+      entitlementSnapshot: staleSnapshot,
+      scopeEpoch: 2,
+    })
+    expect(session.snapshot.entitlementDenied).toContain('stale')
+    await session.runActions([
+      {
+        type: 'callOrchestration',
+        binding: 'approvePo',
+        inputs: { orderNumber: '45001', amount: 500 },
+      },
+    ])
+    expect(invoke).not.toHaveBeenCalled()
+    expect(await createStackMutationJournalStore(env).list('v2|')).toHaveLength(0)
+
+    // 2. Bulk per-row PEP: operator holds MGR_APPROVER (passes pre-gate), row 1 succeeds, row 2 self-approval blocked pre-claim
+    const bulkSpec: StackSpec = {
+      version: 1,
+      meta: { id: 'bulk-sod-pep-test', title: 'Bulk SoD PEP Test' },
+      initialCard: 'main',
+      initialState: {
+        rows: [
+          { id: 'PO-1', amount: 500, requesterUserId: 'BUYER1' },
+          { id: 'PO-2', amount: 500, requesterUserId: 'MGR1' },
+        ],
+      },
+      approvals: {
+        poApproval: {
+          label: 'PO Approval',
+          amountExpr: { $item: 'amount' },
+          approveBinding: 'approvePo',
+          approveInputs: { orderNumber: { $item: 'id' } },
+          tiers: [{ id: 'mgr', label: 'Manager', maxAmount: 1000, role: 'MGR_APPROVER' }],
+        },
+      },
+      orchestrations: {
+        approvePo: {
+          name: 'ORCH_APPROVE_PO',
+          label: 'Approve PO',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+          confirmationEvidence: { minAffectedRows: 1 },
+        },
+      },
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const bulkInvoke = vi.fn(async () => ({ jde__status: 'SUCCESS', affectedRows: 1 }))
+    const bulkEnv = createMemoryStackRuntimeEnv('https://ais.local/jderest', {
+      effectMode: 'live',
+      mutationDurability: 'accept-best-effort',
+    })
+    const bulkSession = new StackSession(() => {}, bulkEnv)
+    bulkSession.sync(
+      bulkSpec,
+      {
+        user: { userId: 'MGR1', environment: 'JDV920', role: 'MGR_APPROVER' },
+        client: { invoke: bulkInvoke },
+      },
+      undefined,
+      ['MGR_APPROVER'],
+    )
+    bulkSession.runBulkAction(
+      {
+        label: 'Approve Selected',
+        binding: 'approvePo',
+        approvalPolicyId: 'poApproval',
+        inputs: {
+          orderNumber: { $item: 'id' },
+          requesterUserId: { $item: 'requesterUserId' },
+        },
+      },
+      [
+        { id: 'PO-1', amount: 500, requesterUserId: 'BUYER1' },
+        { id: 'PO-2', amount: 500, requesterUserId: 'MGR1' },
+      ],
+    )
+    await vi.waitFor(() => {
+      expect(bulkSession.snapshot.bulkSummary).toBeDefined()
+    })
+    const summary = bulkSession.snapshot.bulkSummary
+    expect(summary?.succeeded).toBe(1)
+    expect(summary?.failed).toBe(1)
+    expect(summary?.outcomes[1]?.message).toMatch(/self-approval/i)
+    expect(bulkInvoke).toHaveBeenCalledTimes(1)
+  })
+
+  it('Sprint 6 SOL-16: jde-jas clonePayload isolates ArrayBuffer, DataView, Float64Array, URL, and class instances from in-place AISProxy mutation', async () => {
+    class CustomPayload {
+      label: string
+      constructor(label: string) {
+        this.label = label
+      }
+    }
+    const buf = new ArrayBuffer(8)
+    new Uint8Array(buf)[0] = 42
+    const view = new DataView(new ArrayBuffer(8))
+    view.setInt32(0, 123456)
+    const floats = new Float64Array([1.5, 2.5])
+    const link = new URL('https://jde.example.com/path')
+    const custom = new CustomPayload('original')
+
+    let seenArg: Record<string, unknown> | undefined
+    const host = {
+      getUserId: () => 'DEV1',
+      AISProxy: {
+        callOrchestration: (
+          _orch: string,
+          input: Record<string, unknown>,
+          cb: (res: unknown) => void,
+        ) => {
+          seenArg = input
+          // Mutate EVERY non-plain object in place inside AISProxy
+          new Uint8Array(input['buf'] as ArrayBuffer)[0] = 99
+          ;(input['view'] as DataView).setInt32(0, 999999)
+          ;(input['floats'] as Float64Array)[0] = 999.9
+          ;(input['link'] as URL).pathname = '/mutated'
+          ;(input['custom'] as { label: string }).label = 'mutated'
+          cb({ ok: true })
+        },
+      },
+    }
+    const e1 = connectHost(host)
+    await e1.client.invoke('ORCH_CLONE_NONPLAIN', {
+      buf,
+      view,
+      floats,
+      link,
+      custom,
+    } as unknown as Record<string, unknown>)
+
+    expect(seenArg).toBeDefined()
+    expect(seenArg?.['buf']).not.toBe(buf)
+    expect(seenArg?.['view']).not.toBe(view)
+    expect(seenArg?.['floats']).not.toBe(floats)
+    expect(seenArg?.['link']).not.toBe(link)
+    expect(seenArg?.['custom']).not.toBe(custom)
+    // Original caller-owned values MUST remain untouched
+    expect(new Uint8Array(buf)[0]).toBe(42)
+    expect(view.getInt32(0)).toBe(123456)
+    expect(floats[0]).toBe(1.5)
+    expect(link.pathname).toBe('/path')
+    expect(custom.label).toBe('original')
   })
 })
