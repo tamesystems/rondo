@@ -143,6 +143,20 @@ describe('a release, against a real repository', () => {
     }
     writeFileSync(join(templateRoot, '.gitignore'), 'apps/*/dist/\ndist/\nrelease/\n.env.local\n')
     writeFileSync(join(templateRoot, 'change.txt'), 'First change\n')
+    mkdirSync(join(templateRoot, 'docs', 'verifiability'), { recursive: true })
+    writeFileSync(
+      join(templateRoot, 'docs', 'verifiability', 'guarantee-evidence.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          entries: ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11'].map(
+            (id) => ({ id, title: `Guarantee ${id}` }),
+          ),
+        },
+        null,
+        2,
+      ),
+    )
     templateGit(['add', '-A'])
     templateGit(['commit', '--quiet', '-m', 'First change'])
   })
@@ -253,6 +267,18 @@ describe('a release, against a real repository', () => {
       new RegExp(`^[0-9a-f]{64}  ${zip.replaceAll('.', '\\.')}\\n$`),
     )
     expect(readdirSync(repo.share)).toEqual([zip, `${zip}.sha256`])
+  })
+
+  it('refuses to tag when pre-tag SLSA digest admission fails (missing or incomplete guarantee evidence)', () => {
+    const repo = repository()
+    writeFileSync(
+      join(repo.root, 'docs', 'verifiability', 'guarantee-evidence.json'),
+      JSON.stringify({ version: 1, entries: [{ id: 'M1', title: 'Only M1' }] }),
+    )
+    repo.shell(['add', '-A'])
+    repo.shell(['commit', '--quiet', '-m', 'Incomplete evidence'])
+    expect(() => repo.release(['major'])).toThrow(/Release admission refused before tagging/)
+    expect(repo.tags()).toEqual([])
   })
 
   it.each([

@@ -282,16 +282,16 @@ export function wrapSimulatedEnterpriseOne(
     (sim.environment !== (base.user.environment ?? 'JDV920') ||
       sim.userId !== base.user.userId ||
       isCustomRoleFilter(sim.roles))
-  const host = simulationHost(base.client, sim.network)
   const bindingLabels = new Map(Object.values(bindings ?? {}).map((b) => [b.name, b.label]))
   // When overriding user/environment/roles against a live host, strip all shell/write capabilities
-  // via the OCap ReadOnlyHost membrane so shell actions (openE1App, sendE1Email, etc.) are absent.
+  // via the OCap ReadOnlyHost membrane and wrap the membrane's read-only client directly.
   const baseHost: EnterpriseOne = hasIdentityOverride
     ? createReadOnlyHostMembrane(base, {
         reason:
           'Simulator identity/role overrides run in RehearsalRealm and cannot dispatch live writes.',
       }).enterpriseOne
     : base
+  const host = simulationHost(baseHost.client, sim.network)
   return {
     ...baseHost,
     user,

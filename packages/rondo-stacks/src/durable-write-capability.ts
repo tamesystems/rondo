@@ -39,7 +39,7 @@ import {
   type EffectCommitment,
   type EffectCommitmentAuthority,
 } from './effect-commitment.ts'
-import { isOfflineMockEnterpriseOne } from './effect-realm.ts'
+import { isOfflineMockEnterpriseOne, isReadOnlyHost } from './effect-realm.ts'
 import { assertDestinationAllowsWrite, type WriteDestinationPolicy } from './identity-provenance.ts'
 import { isTagWriteResult, type StackTagBridge, type TagWriteResult } from './ignition-tags.ts'
 import type { LabelPrinterDriver, LabelPrintReceipt, LabelPrintRequest } from './label-print.ts'
@@ -1385,18 +1385,46 @@ function describeIntentTarget(intent: DurableWriteIntent): string {
   }
 }
 
-export async function executeIntent(
-  attempt: ClaimedAttempt,
+function verifyLiveIntentCommitment(
+  intent: DurableWriteIntent,
   transports: DurableWriteTransports,
-): Promise<DurableWriteExecutionResult> {
-  const initialAuthority = checkClaimedAttemptAuthority(attempt)
-  if (!initialAuthority.ok) {
-    throwAuthorityDenied(initialAuthority)
+): void {
+  if (transports.commitment === undefined) {
+    return
   }
-  const intent = extractClaimedWriteIntent(attempt.payload)
-  if (intent === undefined) {
+  if (transports.currentAuthority === undefined) {
     throw new JdeConfigurationError(
-      'Refusing to execute durable write: ClaimedAttempt payload is missing a valid frozen { intent } DurableWriteIntent.',
+      'Refusing write dispatch: currentAuthority is required when verifying an EffectCommitment.',
+      { domainCode: 'COMMITMENT_MISMATCH' },
+    )
+  }
+  const boundAuthority: EffectCommitmentAuthority = {
+    ...transports.currentAuthority,
+    ...(transports.e1 !== undefined
+      ? {
+          userId: transports.e1.user.userId,
+          environment: transports.e1.user.environment ?? '',
+        }
+      : {}),
+    ...(intent.kind === 'orchestration'
+      ? {
+          destination: intent.orchestration,
+          canonicalPayload: intent.payload,
+        }
+      : {}),
+  }
+  verifyEffectCommitment(transports.commitment, transports.currentAuthority)
+  verifyEffectCommitment(transports.commitment, boundAuthority)
+}
+
+function assertIntentTransportGuards(
+  intent: DurableWriteIntent,
+  transports: DurableWriteTransports,
+): void {
+  if (isReadOnlyHost(transports.e1) || isReadOnlyHost(transports.client)) {
+    throw new JdeConfigurationError(
+      `Refusing write dispatch for "${describeIntentTarget(intent)}": ReadOnlyHost membrane cannot execute state-changing intents.`,
+      { domainCode: 'EFFECT_MODE_BLOCKED' },
     )
   }
   if (transports.effectMode !== undefined) {
@@ -1415,34 +1443,24 @@ export async function executeIntent(
       describeIntentTarget(intent),
     )
   }
-  const verifyLiveCommitment = (): void => {
-    if (transports.commitment === undefined) {
-      return
-    }
-    if (transports.currentAuthority === undefined) {
-      throw new JdeConfigurationError(
-        'Refusing write dispatch: currentAuthority is required when verifying an EffectCommitment.',
-        { domainCode: 'COMMITMENT_MISMATCH' },
-      )
-    }
-    verifyEffectCommitment(transports.commitment, transports.currentAuthority)
-    if (transports.e1 !== undefined) {
-      verifyEffectCommitment(transports.commitment, {
-        ...transports.currentAuthority,
-        userId: transports.e1.user.userId,
-        environment: transports.e1.user.environment ?? '',
-        destination:
-          intent.kind === 'orchestration'
-            ? intent.orchestration
-            : transports.currentAuthority.destination,
-        canonicalPayload:
-          intent.kind === 'orchestration'
-            ? intent.payload
-            : transports.currentAuthority.canonicalPayload,
-      })
-    }
+  verifyLiveIntentCommitment(intent, transports)
+}
+
+export async function executeIntent(
+  attempt: ClaimedAttempt,
+  transports: DurableWriteTransports,
+): Promise<DurableWriteExecutionResult> {
+  const initialAuthority = checkClaimedAttemptAuthority(attempt)
+  if (!initialAuthority.ok) {
+    throwAuthorityDenied(initialAuthority)
   }
-  verifyLiveCommitment()
+  const intent = extractClaimedWriteIntent(attempt.payload)
+  if (intent === undefined) {
+    throw new JdeConfigurationError(
+      'Refusing to execute durable write: ClaimedAttempt payload is missing a valid frozen { intent } DurableWriteIntent.',
+    )
+  }
+  assertIntentTransportGuards(intent, transports)
   if (transports.expectedKind !== undefined && intent.kind !== transports.expectedKind) {
     throw new JdeConfigurationError(
       `Refusing to execute durable write: ClaimedAttempt is bound to "${intent.kind}", not "${transports.expectedKind}".`,
@@ -1451,7 +1469,7 @@ export async function executeIntent(
   assertExpectedOrchestration(intent, transports.expectedOrchestration)
   const prepared = prepareIntentExecution(intent, transports)
   return dispatchPreparedIntent(attempt, prepared, () => {
-    verifyLiveCommitment()
+    verifyLiveIntentCommitment(intent, transports)
     transports.onHandoffCommitted?.()
   })
 }

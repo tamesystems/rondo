@@ -1,5 +1,48 @@
 // Packed-tarball consumer witnesses for @tamesystems/jde-testing (23 root + 1 /msw + 2 /node)
-// and @tamesystems/jde (1 root JDE_SUBPATHS + all umbrella subpaths) = 27 runtime symbols.
+// and @tamesystems/jde (1 root JDE_SUBPATHS + all 37 umbrella subpaths with 1:1 identity parity).
+
+/**
+ * @param {string} umbrellaSubpath
+ * @returns {string}
+ */
+function resolveUnderlyingSpecifier(umbrellaSubpath) {
+  const rest = umbrellaSubpath.slice('@tamesystems/jde/'.length)
+  const slash = rest.indexOf('/')
+  const domain = slash === -1 ? rest : rest.slice(0, slash)
+  const tail = slash === -1 ? '' : rest.slice(slash)
+  if (domain === 'durable') {
+    return `@tamesystems/durable-effects${tail}`
+  }
+  if (domain === 'floor') {
+    return `@tamesystems/floor-io${tail}`
+  }
+  return `@tamesystems/jde-${domain}${tail}`
+}
+
+/**
+ * Discovers all runtime symbols exported by `@tamesystems/jde` and its 37 packed subpaths.
+ * @param {((specifier: string) => Promise<Record<string, unknown>>) | undefined} importPackage
+ * @returns {Promise<readonly string[]>}
+ */
+async function collectUmbrellaRuntimeSymbolIds(importPackage) {
+  /** @type {string[]} */
+  const ids = ['@tamesystems/jde#JDE_SUBPATHS']
+  if (typeof importPackage !== 'function') {
+    return ids
+  }
+  const umbrella = await importPackage('@tamesystems/jde')
+  const subpaths = Array.isArray(umbrella['JDE_SUBPATHS']) ? umbrella['JDE_SUBPATHS'] : []
+  for (const subpath of subpaths) {
+    if (typeof subpath !== 'string') {
+      continue
+    }
+    const mod = await importPackage(subpath)
+    for (const key of Object.keys(mod).sort()) {
+      ids.push(`${subpath}#${key}`)
+    }
+  }
+  return ids
+}
 
 /**
  * @typedef {{
@@ -859,12 +902,13 @@ function testingNodeWitness(definePackageWitness) {
 
 /**
  * @param {DefineWitness} definePackageWitness
+ * @param {readonly string[]} umbrellaSymbols
  * @returns {WitnessDef}
  */
-function jdeUmbrellaWitness(definePackageWitness) {
+function jdeUmbrellaWitness(definePackageWitness, umbrellaSymbols) {
   return definePackageWitness({
     id: 'jde-umbrella-subpaths',
-    symbols: ['@tamesystems/jde#JDE_SUBPATHS'],
+    symbols: umbrellaSymbols,
     async positive(ctx) {
       const umbrella = await ctx.importPackage('@tamesystems/jde')
       const subpaths = asArray(umbrella['JDE_SUBPATHS']).map(asString)
@@ -876,10 +920,23 @@ function jdeUmbrellaWitness(definePackageWitness) {
       for (const subpath of subpaths) {
         ctx.assert.ok(subpath.startsWith('@tamesystems/jde/'))
         const mod = await ctx.importPackage(subpath)
-        ctx.assert.ok(
-          Object.keys(mod).length > 0,
-          `Expected non-empty runtime exports from ${subpath}`,
+        const directSpecifier = resolveUnderlyingSpecifier(subpath)
+        const directMod = await ctx.importPackage(directSpecifier)
+        const umbrellaKeys = Object.keys(mod).sort()
+        const directKeys = Object.keys(directMod).sort()
+        ctx.assert.ok(umbrellaKeys.length > 0, `Expected non-empty runtime exports from ${subpath}`)
+        ctx.assert.deepEqual(
+          umbrellaKeys,
+          directKeys,
+          `Runtime export keys mismatch between ${subpath} and ${directSpecifier}`,
         )
+        for (const exportKey of umbrellaKeys) {
+          ctx.assert.equal(
+            mod[exportKey],
+            directMod[exportKey],
+            `Runtime export identity mismatch for ${subpath}#${exportKey} vs ${directSpecifier}#${exportKey}`,
+          )
+        }
         importedBySubpath.set(subpath, mod)
       }
       ctx.assert.equal(
@@ -945,14 +1002,17 @@ function jdeUmbrellaWitness(definePackageWitness) {
 }
 
 /**
- * @param {{ readonly definePackageWitness: DefineWitness }} helpers
- * @returns {readonly WitnessDef[]}
+ * @param {{
+ *   readonly definePackageWitness: DefineWitness
+ *   readonly importPackage?: (specifier: string) => Promise<Record<string, unknown>>
+ * }} helpers
+ * @returns {Promise<readonly WitnessDef[]>}
  */
-export default ({ definePackageWitness }) => [
+export default async ({ definePackageWitness, importPackage }) => [
   testingFakesWitness(definePackageWitness),
   testingSyntheticFixturesWitness(definePackageWitness),
   testingSanitizeWitness(definePackageWitness),
   testingMswWitness(definePackageWitness),
   testingNodeWitness(definePackageWitness),
-  jdeUmbrellaWitness(definePackageWitness),
+  jdeUmbrellaWitness(definePackageWitness, await collectUmbrellaRuntimeSymbolIds(importPackage)),
 ]

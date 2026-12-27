@@ -83,7 +83,7 @@ export function unboxSecret(box: SecretBox, sink: AuthSinkTag): string {
 }
 
 const SENSITIVE_QUERY_PARAM_RE =
-  /([?&](?:token|access_token|id_token|refresh_token|password|passwd|pwd|secret|api_key|apikey|auth|authorization|sig|signature|x-api-key)=)([^&#\s]+)/gi
+  /([?&](?:token|access_token|id_token|refresh_token|jde-?ais-?auth|password|passwd|pwd|secret|api_key|apikey|auth|authorization|sig|signature|x-api-key)=)([^&#\s]+)/gi
 const URL_CREDENTIALS_RE = /(https?:\/\/)([^:/@\s]+):([^@\s]+)@/gi
 
 function scrubUrlSecrets(text: string): string {
@@ -121,7 +121,24 @@ function isHeaderTupleObject(rec: Record<string, unknown>): boolean {
 
 export interface SerializeSafeOptions {
   readonly knownSecrets?: readonly string[] | undefined
+  readonly boxedSecrets?: readonly SecretBox[] | undefined
   readonly maxDepth?: number | undefined
+}
+
+function collectKnownSecrets(options: SerializeSafeOptions): readonly string[] | undefined {
+  const plain = options.knownSecrets ?? []
+  const boxed = options.boxedSecrets ?? []
+  if (plain.length === 0 && boxed.length === 0) {
+    return undefined
+  }
+  const out: string[] = [...plain]
+  for (const box of boxed) {
+    const raw = SECRET_BOX_STORE.get(box)
+    if (raw !== undefined && raw !== '') {
+      out.push(raw)
+    }
+  }
+  return out.length > 0 ? out : undefined
 }
 
 function isSafePrimitive(value: unknown): boolean {
@@ -184,8 +201,9 @@ function projectSafeValue(
  */
 export function serializeSafe(value: unknown, options: SerializeSafeOptions = {}): unknown {
   const maxDepth = options.maxDepth ?? 16
-  const projected = projectSafeValue(value, options.knownSecrets, 0, maxDepth, new WeakSet())
-  return redactDiagnosticValue(projected, { knownSecrets: options.knownSecrets })
+  const knownSecrets = collectKnownSecrets(options)
+  const projected = projectSafeValue(value, knownSecrets, 0, maxDepth, new WeakSet())
+  return redactDiagnosticValue(projected, { knownSecrets })
 }
 
 export interface NonInterferenceResult {

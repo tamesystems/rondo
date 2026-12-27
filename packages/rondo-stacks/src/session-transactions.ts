@@ -10,7 +10,7 @@ import {
 import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
-import { enforceSessionApprovalPep } from './approval-pep.ts'
+import { enforceSessionApprovalPep, findGoverningApprovalPolicy } from './approval-pep.ts'
 import { releaseBlobOwnerBestEffort } from './blob-store.ts'
 import {
   WriterMayBeLiveError,
@@ -55,6 +55,7 @@ import {
   flushOfflineQueueAsync,
   requeueOfflineEntryAsync,
   type OfflineEntryCommandOptions,
+  type OfflineQueueEntry,
   type OfflineSyncResult,
 } from './offline-queue.ts'
 import { buildOrchestrationPayload } from './payload.ts'
@@ -328,15 +329,51 @@ function buildTransactionHooks(
           | ReturnType<typeof buildOrchestrationPayload>
           | undefined,
       }),
+    authorizeMutationStep: (
+      bindingKey: string,
+      _binding: MutationBinding,
+      resolvedInputs: Readonly<Record<string, unknown>>,
+      stepOutputs: Readonly<Record<string, unknown>>,
+    ) => {
+      const governed = findGoverningApprovalPolicy(spec, bindingKey)
+      if (governed === undefined) {
+        return { allowed: true as const }
+      }
+      if (ticket.envelope === undefined) {
+        return {
+          allowed: false as const,
+          reason: `Approval policy "${governed.policyId}" requires an active execution envelope; write refused.`,
+        }
+      }
+      return enforceSessionApprovalPep({
+        spec,
+        bindingKey,
+        resolvedInputs,
+        ctx: RP.buildFrozenEvalContext(plan, stepOutputs, spec),
+        envelope: ticket.envelope,
+        nowMs: host.env.now(),
+      })
+    },
     invokeMutationStep: async (binding: MutationBinding, attempt: ClaimedAttempt) => {
       const bindingEntry = Object.entries(spec.orchestrations).find(
         ([, candidate]) => candidate === binding,
       )
       const bindingKey = bindingEntry?.[0] ?? binding.name
-      const activeEnv = ticket.envelope
-      if (activeEnv !== undefined) {
-        const rawPayload = (attempt.payload as { readonly resolvedInputs?: unknown } | null)
-          ?.resolvedInputs
+      const governed = findGoverningApprovalPolicy(spec, bindingKey)
+      if (governed !== undefined) {
+        if (ticket.envelope === undefined) {
+          const error = new JdeConfigurationError(
+            `Approval policy "${governed.policyId}" requires an active execution envelope; write refused.`,
+            { domainCode: 'APPROVAL_DENIED' },
+          )
+          return {
+            kind: 'thrown' as const,
+            mode: 'mutation' as const,
+            error,
+            thrown: classifyThrown(error),
+          }
+        }
+        const rawPayload = (attempt.payload as { readonly inputs?: unknown } | null)?.inputs
         const resolvedInputs =
           typeof rawPayload === 'object' && rawPayload !== null && !Array.isArray(rawPayload)
             ? (rawPayload as Readonly<Record<string, unknown>>)
@@ -346,7 +383,7 @@ function buildTransactionHooks(
           bindingKey,
           resolvedInputs,
           ctx: RP.buildFrozenEvalContext(plan, {}, spec),
-          envelope: activeEnv,
+          envelope: ticket.envelope,
           nowMs: host.env.now(),
         })
         if (!pep.allowed) {
@@ -1512,6 +1549,73 @@ export async function enqueueSessionOfflineMutation(
   return result === true
 }
 
+function verifyOfflineEntryEnvelopeAndPep(options: {
+  readonly entry: OfflineQueueEntry
+  readonly spec: StackSpec
+  readonly currentEnvelope: SessionExecutionEnvelope
+  readonly host: SessionControllerHost
+}) {
+  const envCheck = verifyOfflineExecutionEnvelope({
+    persisted: options.entry.executionEnvelope,
+    bindingKey: options.entry.bindingKey,
+    spec: options.spec,
+    currentEnvelope: options.currentEnvelope,
+  })
+  if (!envCheck.ok) {
+    return envCheck
+  }
+  const binding = options.spec.orchestrations[options.entry.bindingKey]
+  if (binding?.mode !== 'mutation') {
+    return envCheck
+  }
+  const governed = findGoverningApprovalPolicy(options.spec, options.entry.bindingKey)
+  if (governed === undefined) {
+    return envCheck
+  }
+  const pep = enforceSessionApprovalPep({
+    spec: options.spec,
+    bindingKey: options.entry.bindingKey,
+    resolvedInputs: options.entry.resolvedInputs,
+    ctx: options.host.context(),
+    envelope: options.currentEnvelope,
+    nowMs: options.host.env.now(),
+  })
+  if (!pep.allowed) {
+    return { ok: false as const, reasons: [pep.reason], message: pep.reason }
+  }
+  return envCheck
+}
+
+function assertOfflineMutationPepAtDispatch(options: {
+  readonly entry: OfflineQueueEntry
+  readonly spec: StackSpec
+  readonly envelope: SessionExecutionEnvelope | undefined
+  readonly host: SessionControllerHost
+  readonly nowMs: number
+}): void {
+  const governed = findGoverningApprovalPolicy(options.spec, options.entry.bindingKey)
+  if (governed === undefined) {
+    return
+  }
+  if (options.envelope === undefined) {
+    throw new JdeConfigurationError(
+      `Approval policy "${governed.policyId}" requires an active execution envelope; offline replay refused.`,
+      { domainCode: 'APPROVAL_DENIED' },
+    )
+  }
+  const pep = enforceSessionApprovalPep({
+    spec: options.spec,
+    bindingKey: options.entry.bindingKey,
+    resolvedInputs: options.entry.resolvedInputs,
+    ctx: options.host.context(),
+    envelope: options.envelope,
+    nowMs: options.nowMs,
+  })
+  if (!pep.allowed) {
+    throw new JdeConfigurationError(pep.reason, { domainCode: 'APPROVAL_DENIED' })
+  }
+}
+
 export async function syncSessionOfflineQueue(
   host: SessionControllerHost,
 ): Promise<OfflineSyncResult> {
@@ -1554,18 +1658,14 @@ export async function syncSessionOfflineQueue(
                 }
               }
               const startedAt = host.env.now()
-              if (binding.mode === 'mutation' && ticketEnvelope !== undefined) {
-                const pep = enforceSessionApprovalPep({
+              if (binding.mode === 'mutation') {
+                assertOfflineMutationPepAtDispatch({
+                  entry,
                   spec: ticketSpec,
-                  bindingKey: entry.bindingKey,
-                  resolvedInputs: entry.resolvedInputs,
-                  ctx: host.context(),
                   envelope: ticketEnvelope,
+                  host,
                   nowMs: startedAt,
                 })
-                if (!pep.allowed) {
-                  return { status: 'failure', message: pep.reason }
-                }
               }
               const invoked =
                 binding.mode === 'mutation'
@@ -1604,11 +1704,11 @@ export async function syncSessionOfflineQueue(
                 })
               },
               verifyEnvelope: (entry) =>
-                verifyOfflineExecutionEnvelope({
-                  persisted: entry.executionEnvelope,
-                  bindingKey: entry.bindingKey,
+                verifyOfflineEntryEnvelopeAndPep({
+                  entry,
                   spec: ticketSpec,
                   currentEnvelope: ticketEnvelope,
+                  host,
                 }),
             },
           ),

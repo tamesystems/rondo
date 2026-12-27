@@ -13,6 +13,7 @@ import {
 } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import { classifyThrown } from './classify.ts'
+import { acquireDurableScopeAdmissionLock } from './durable-domain.ts'
 import {
   compileMediaObjectUploadIntent,
   executeIntent,
@@ -28,7 +29,10 @@ import {
   compileBindingWriteIntent,
   type InvokeBindingResult,
 } from './invoke-binding.ts'
-import { createStackMutationJournalStore } from './mutation-checkpoint-journal.ts'
+import {
+  createStackMutationJournalStore,
+  findBlockingScopeClaimAsync,
+} from './mutation-checkpoint-journal.ts'
 import {
   captureTransactionStepOutput,
   isJournalStepInFlight,
@@ -90,6 +94,15 @@ export interface TransactionExecutionHooks {
     binding: MutationBinding,
     attempt: ClaimedAttempt,
   ) => Promise<InvokeBindingResult>
+  /** Optional pre-claim Policy Enforcement Point checked BEFORE creating a durable journal claim. */
+  readonly authorizeMutationStep?:
+    | ((
+        bindingKey: string,
+        binding: MutationBinding,
+        resolvedInputs: Readonly<Record<string, unknown>>,
+        stepOutputs: Readonly<Record<string, unknown>>,
+      ) => { readonly allowed: true } | { readonly allowed: false; readonly reason: string })
+    | undefined
   readonly onApplyTargetState: (stateKey: string, value: unknown) => void
   readonly onRunUpdated: (run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => void
   /** Optional accessor returning the current in-memory scope runs so halt fallbacks preserve siblings. */
@@ -423,6 +436,12 @@ async function executeOrchestrationStep(
     return haltStepRun(run, stepIndex, false, prepared.reason, hooks)
   }
   const { frozenInputs, frozenPayload } = prepared
+  if (binding.mode === 'mutation' && hooks.authorizeMutationStep !== undefined) {
+    const auth = hooks.authorizeMutationStep(step.binding, binding, frozenInputs, run.stepOutputs)
+    if (!auth.allowed) {
+      return haltStepRun(run, stepIndex, false, auth.reason, hooks)
+    }
+  }
   const store = createStackMutationJournalStore(hooks.env)
   const scopeKey = transactionStepScopeKey(journalRunEffectScope(run), run.runId, step.id)
   let dispatchedRun = run
@@ -433,41 +452,74 @@ async function executeOrchestrationStep(
           preparedPayload: frozenPayload as ReturnType<typeof buildOrchestrationPayload>,
         })
       : undefined
-  const effectResult = await runChildEffect<unknown, OrchestrationStepDispatchOutput | undefined>({
-    store,
-    scopeKey,
-    attemptPrefix: 'txs',
-    runEffect: runRetainedEffect,
-    payload: {
-      runId: run.runId,
-      stepId: step.id,
-      orchestration: binding.name,
-      inputs: frozenInputs,
-      payload: frozenPayload,
-      ...(intent !== undefined ? { intent } : {}),
-    },
-    admit: hooks.beforeStepSend,
-    allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-    clock: hooks.env.now,
-    onClaimed: async () => {
-      dispatchedRun = await assertRunHeadAndSync(run, headEpoch, store, hooks)
-    },
-    dispatch: async (attempt) => {
-      const invoked =
-        binding.mode === 'mutation'
-          ? await hooks.invokeMutationStep(binding, attempt)
-          : await hooks.invokeQueryStep(binding, frozenInputs, frozenPayload)
-      const dispatched = bindingResultToDispatchResult(invoked)
-      if (dispatched.outcome === 'confirmed') {
-        const stepOutput = captureStepOutput(dispatched.output.reply, dispatched.output.extracted)
-        return {
-          ...dispatched,
-          output: stepOutput === undefined ? undefined : { ...dispatched.output, stepOutput },
-        }
+  const runScope = journalRunEffectScope(run)
+  const admissionLease =
+    binding.mode === 'mutation'
+      ? await acquireDurableScopeAdmissionLock(store, hooks.env, runScope)
+      : undefined
+  let leaseReleased = false
+  const releaseAdmission = () => {
+    if (!leaseReleased && admissionLease !== undefined) {
+      leaseReleased = true
+      admissionLease.release()
+    }
+  }
+  let effectResult: RunChildEffectResult<unknown, OrchestrationStepDispatchOutput | undefined>
+  try {
+    if (binding.mode === 'mutation') {
+      const crossBlocking = await findBlockingScopeClaimAsync(store, runScope, scopeKey)
+      if (crossBlocking !== undefined) {
+        releaseAdmission()
+        return haltStepRun(
+          run,
+          stepIndex,
+          false,
+          `Another tab or earlier action has an unresolved ${crossBlocking.status} claim ("${crossBlocking.scopeKey}") in this Stack. Refresh and reconcile before continuing.`,
+          hooks,
+        )
       }
-      return dispatched
-    },
-  })
+    }
+    effectResult = await runChildEffect<unknown, OrchestrationStepDispatchOutput | undefined>({
+      store,
+      scopeKey,
+      attemptPrefix: 'txs',
+      runEffect: runRetainedEffect,
+      payload: {
+        runId: run.runId,
+        stepId: step.id,
+        orchestration: binding.name,
+        inputs: frozenInputs,
+        payload: frozenPayload,
+        ...(intent !== undefined ? { intent } : {}),
+      },
+      admit: () => {
+        releaseAdmission()
+        return hooks.beforeStepSend !== undefined ? hooks.beforeStepSend() : true
+      },
+      allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
+      clock: hooks.env.now,
+      onClaimed: async () => {
+        dispatchedRun = await assertRunHeadAndSync(run, headEpoch, store, hooks)
+      },
+      dispatch: async (attempt) => {
+        const invoked =
+          binding.mode === 'mutation'
+            ? await hooks.invokeMutationStep(binding, attempt)
+            : await hooks.invokeQueryStep(binding, frozenInputs, frozenPayload)
+        const dispatched = bindingResultToDispatchResult(invoked)
+        if (dispatched.outcome === 'confirmed') {
+          const stepOutput = captureStepOutput(dispatched.output.reply, dispatched.output.extracted)
+          return {
+            ...dispatched,
+            output: stepOutput === undefined ? undefined : { ...dispatched.output, stepOutput },
+          }
+        }
+        return dispatched
+      },
+    })
+  } finally {
+    releaseAdmission()
+  }
 
   return settleOrchestrationStepOutcome({
     effectResult,

@@ -430,13 +430,17 @@ function renderConfirmFacts(spec: StackSpec, pending: PendingConfirmation): Remi
 }
 
 function renderConfirmDestinationMeta(spec: StackSpec, pending: PendingConfirmation): RemixNode {
+  const display = pending.commitment?.display
   const env = pending.envelope
-  const branch = env !== undefined && env.branchPlant !== '*NONE' ? env.branchPlant : ''
+  const server = env !== undefined ? env.targetIdentity : ''
+  const rawBranch = display?.branchPlant ?? (env !== undefined ? env.branchPlant : '')
+  const branch = rawBranch !== '*NONE' ? rawBranch : ''
+  const destination = display?.destination ?? pending.destination ?? ''
   const entries: readonly (readonly [string, string])[] = [
-    ['Server', env !== undefined ? env.targetIdentity : ''],
+    ['Server', server],
     ['Branch', branch],
     ['Stack', `${spec.meta.id} v${spec.version}`],
-    ['Destination', pending.destination ?? ''],
+    ['Destination', destination],
   ]
   return (
     <div role="group" aria-label="Target destination and stack" mix={operatingContextMeta}>
@@ -1626,16 +1630,18 @@ function renderOfflineQueueBanner(options: {
   readonly entries: readonly OfflineQueueEntry[]
   readonly busy: boolean
   readonly onSync: () => void
+  readonly onRetry: (entryId: string) => void
   readonly onDiscard: (entryId: string) => void
 }): RemixNode {
-  const { entries, busy, onSync, onDiscard } = options
+  const { entries, busy, onSync, onRetry, onDiscard } = options
   if (entries.length === 0) {
     return null
   }
   const uncertainCount = entries.filter((e) => e.status === 'uncertain').length
+  const rejectedCount = entries.filter((e) => e.status === 'rejected').length
   const headline =
-    uncertainCount > 0
-      ? `${entries.length} queued offline update${entries.length === 1 ? '' : 's'} (${uncertainCount} unconfirmed)`
+    uncertainCount > 0 || rejectedCount > 0
+      ? `${entries.length} queued offline update${entries.length === 1 ? '' : 's'} (${uncertainCount} unconfirmed, ${rejectedCount} rejected)`
       : `${entries.length} queued offline update${entries.length === 1 ? '' : 's'} waiting to sync`
   const guidance = entries
     .slice(0, 3)
@@ -1644,7 +1650,7 @@ function renderOfflineQueueBanner(options: {
   return (
     <div mix={noticeStack} data-offline-queue-banner="true">
       <Banner
-        tone={uncertainCount > 0 ? 'warning' : 'info'}
+        tone={uncertainCount > 0 || rejectedCount > 0 ? 'warning' : 'info'}
         headline={headline}
         guidance={guidance}
         action={
@@ -1653,15 +1659,28 @@ function renderOfflineQueueBanner(options: {
               Sync queue
             </Button>
             {entries.slice(0, 3).map((entry) => (
-              <Button
-                key={entry.id}
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onPress={() => onDiscard(entry.id)}
-              >
-                Discard {entry.label}
-              </Button>
+              <>
+                {entry.status === 'rejected' || entry.status === 'uncertain' ? (
+                  <Button
+                    key={`retry-${entry.id}`}
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onPress={() => onRetry(entry.id)}
+                  >
+                    Retry {entry.label}
+                  </Button>
+                ) : null}
+                <Button
+                  key={`discard-${entry.id}`}
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onPress={() => onDiscard(entry.id)}
+                >
+                  Discard {entry.label}
+                </Button>
+              </>
             ))}
           </div>
         }
@@ -1695,12 +1714,11 @@ function renderRuntimeBanners(options: {
       {renderOfflineQueueBanner({
         entries: snap.offlineQueue,
         busy: snap.busy,
-        onSync: () => {
-          void session.syncOfflineQueue()
-        },
-        onDiscard: (entryId) => {
-          void session.discardOfflineEntry(entryId, { expectedEnvelope: snap.executionEnvelope })
-        },
+        onSync: () => void session.syncOfflineQueue(),
+        onRetry: (id) =>
+          void session.retryOfflineEntry(id, { expectedEnvelope: snap.executionEnvelope }),
+        onDiscard: (id) =>
+          void session.discardOfflineEntry(id, { expectedEnvelope: snap.executionEnvelope }),
       })}
       {renderPendingReconcileBanner({
         spec,

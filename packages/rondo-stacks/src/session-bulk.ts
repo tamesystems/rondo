@@ -7,7 +7,7 @@ import {
 import { assertNever, isAisSessionExpiredError } from '@tamesystems/rondo-host'
 
 import { decideApproval } from './approval-decision.ts'
-import { enforceSessionApprovalPep } from './approval-pep.ts'
+import { enforceSessionApprovalPep, findGoverningApprovalPolicy } from './approval-pep.ts'
 import {
   holdStackBulkLock,
   readBulkLedgerAsync,
@@ -16,6 +16,7 @@ import {
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
 import { isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
+import { acquireDurableScopeAdmissionLock } from './durable-domain.ts'
 import { evaluateExpr } from './eval.ts'
 import {
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
@@ -253,8 +254,15 @@ function enforceBulkRowApprovalPep(
   rowData: Record<string, unknown>,
 ): string | undefined {
   const pepSpec = ticket.spec
-  if (pepSpec === undefined || executionEnvelope === undefined) {
+  if (pepSpec === undefined) {
     return undefined
+  }
+  const governed = findGoverningApprovalPolicy(pepSpec, bulk.binding, bulk.approvalPolicyId)
+  if (governed === undefined) {
+    return undefined
+  }
+  if (executionEnvelope === undefined) {
+    return `Approval policy "${governed.policyId}" requires an active execution envelope; bulk row refused.`
   }
   const pep = enforceSessionApprovalPep({
     spec: pepSpec,
@@ -266,6 +274,126 @@ function enforceBulkRowApprovalPep(
     nowMs: host.env.now(),
   })
   return pep.allowed ? undefined : pep.reason
+}
+
+async function runAdmittedBulkRowEffect(options: {
+  readonly host: SessionControllerHost
+  readonly store: JournalStore
+  readonly specId: string
+  readonly branchPlant?: string | undefined
+  readonly scopeKey: string
+  readonly ledgerPayload: BulkLedgerPayload
+  readonly e1: NonNullable<ReturnType<SessionControllerHost['getEnterpriseOne']>>
+  readonly binding: MutationBinding
+  readonly ticket: SessionWorkTicket
+}): Promise<
+  | { readonly blocked: true; readonly message: string }
+  | {
+      readonly blocked: false
+      readonly effectResult: Awaited<
+        ReturnType<typeof runDurableEffect<BulkLedgerPayload, InvokeBindingReplied>>
+      >
+      readonly capturedReply: unknown
+      readonly hasReply: boolean
+    }
+> {
+  const { host, store, specId, branchPlant, scopeKey, ledgerPayload, e1, binding, ticket } = options
+  const effectScope = { stackId: specId, branchPlant }
+  const admissionLease = await acquireDurableScopeAdmissionLock(store, host.env, effectScope)
+  let leaseReleased = false
+  const releaseAdmission = () => {
+    if (!leaseReleased) {
+      leaseReleased = true
+      admissionLease.release()
+    }
+  }
+  let capturedReply: unknown
+  let hasReply = false
+  try {
+    const crossBlocking = await findBlockingScopeClaimAsync(store, effectScope, scopeKey)
+    if (crossBlocking !== undefined) {
+      releaseAdmission()
+      return {
+        blocked: true,
+        message: `Another tab or earlier action has an unresolved ${crossBlocking.status} claim ("${crossBlocking.scopeKey}") in this Stack. Refresh and reconcile before continuing.`,
+      }
+    }
+    const effectResult = await runDurableEffect<BulkLedgerPayload, InvokeBindingReplied>({
+      store,
+      scopeKey,
+      attemptId: createUniqueToken('bulk-row'),
+      payload: ledgerPayload,
+      admit: () => {
+        releaseAdmission()
+        return ticket.isCurrent()
+      },
+      allowBestEffortMutations: host.env.mutationDurability === 'accept-best-effort',
+      terminal: 'release',
+      clock: host.env.now,
+      createId: () => createUniqueToken('bl-rev'),
+      isRejectedError: isThrownNotSentRejection,
+      dispatch: async (attempt): Promise<DispatchResult<InvokeBindingReplied>> => {
+        const invoked = await invokeMutation(e1, binding, attempt, {
+          effectMode: host.env.effectMode,
+        })
+        if (invoked.kind === 'replied') {
+          capturedReply = invoked.reply
+          hasReply = true
+        }
+        return bindingResultToDispatchResult(invoked)
+      },
+    })
+    return { blocked: false, effectResult, capturedReply, hasReply }
+  } finally {
+    releaseAdmission()
+  }
+}
+
+function recordBulkRowActivity(options: {
+  readonly host: SessionControllerHost
+  readonly ticket: SessionWorkTicket
+  readonly binding: MutationBinding
+  readonly bulk: TableBulkActionSpec
+  readonly effectResult: Awaited<
+    ReturnType<typeof runDurableEffect<BulkLedgerPayload, InvokeBindingReplied>>
+  >
+  readonly capturedReply: unknown
+  readonly hasReply: boolean
+  readonly startedAt: number
+  readonly inputsSummary: string
+  readonly staleView: boolean
+}): void {
+  const {
+    host,
+    ticket,
+    binding,
+    bulk,
+    effectResult,
+    capturedReply,
+    hasReply,
+    startedAt,
+    inputsSummary,
+    staleView,
+  } = options
+  const abortedBeforeSend =
+    effectResult.outcome === 'rejected' && effectResult.dispatch === 'not-sent' && staleView
+  if (abortedBeforeSend) {
+    return
+  }
+  ticket.commit(() => {
+    if (hasReply) {
+      host.setLastResponse(capturedReply)
+    }
+    host.recordActivity({
+      orchestration: binding.name,
+      label: bulk.label,
+      mode: binding.mode,
+      status: effectOutcomeToActivityStatus(effectResult.outcome),
+      durationMs: Math.max(0, host.env.now() - startedAt),
+      message: effectResult.message ?? '',
+      inputsSummary,
+    })
+  })
 }
 
 async function dispatchDurableBulkRow(options: {
@@ -349,50 +477,35 @@ async function dispatchDurableBulkRow(options: {
     failed,
   }
   const startedAt = host.env.now()
-  let capturedReply: unknown
-  let hasReply = false
   try {
-    const effectResult = await runDurableEffect<BulkLedgerPayload, InvokeBindingReplied>({
+    const run = await runAdmittedBulkRowEffect({
+      host,
       store,
+      specId,
+      branchPlant,
       scopeKey,
-      attemptId: createUniqueToken('bulk-row'),
-      payload: ledgerPayload,
-      admit: () => ticket.isCurrent(),
-      allowBestEffortMutations: host.env.mutationDurability === 'accept-best-effort',
-      terminal: 'release',
-      clock: host.env.now,
-      createId: () => createUniqueToken('bl-rev'),
-      isRejectedError: isThrownNotSentRejection,
-      dispatch: async (attempt): Promise<DispatchResult<InvokeBindingReplied>> => {
-        const invoked = await invokeMutation(e1, binding, attempt, {
-          effectMode: host.env.effectMode,
-        })
-        if (invoked.kind === 'replied') {
-          capturedReply = invoked.reply
-          hasReply = true
-        }
-        return bindingResultToDispatchResult(invoked)
-      },
+      ledgerPayload,
+      e1,
+      binding,
+      ticket,
     })
-    const staleView = !ticket.isCurrent()
-    const abortedBeforeSend =
-      effectResult.outcome === 'rejected' && effectResult.dispatch === 'not-sent' && staleView
-    if (!abortedBeforeSend) {
-      ticket.commit(() => {
-        if (hasReply) {
-          host.setLastResponse(capturedReply)
-        }
-        host.recordActivity({
-          orchestration: binding.name,
-          label: bulk.label,
-          mode: binding.mode,
-          status: effectOutcomeToActivityStatus(effectResult.outcome),
-          durationMs: Math.max(0, host.env.now() - startedAt),
-          message: effectResult.message ?? '',
-          inputsSummary,
-        })
-      })
+    if (run.blocked) {
+      return { kind: 'blocked', message: run.message }
     }
+    const { effectResult, capturedReply, hasReply } = run
+    const staleView = !ticket.isCurrent()
+    recordBulkRowActivity({
+      host,
+      ticket,
+      binding,
+      bulk,
+      effectResult,
+      capturedReply,
+      hasReply,
+      startedAt,
+      inputsSummary,
+      staleView,
+    })
     return projectDurableBulkEffectResult({
       specId,
       ledgerPayload,
@@ -841,7 +954,13 @@ async function prepareBulkMutationRun(options: {
       manifest: buildInitialManifest(bulk, rows, empty, host.env.now()),
     }
   }
-  const crossBlocking = await findBlockingScopeClaimAsync(store, effectScope, scopeKey)
+  const prepLease = await acquireDurableScopeAdmissionLock(store, host.env, effectScope)
+  let crossBlocking: Awaited<ReturnType<typeof findBlockingScopeClaimAsync>>
+  try {
+    crossBlocking = await findBlockingScopeClaimAsync(store, effectScope, scopeKey)
+  } finally {
+    prepLease.release()
+  }
   if (crossBlocking !== undefined) {
     ticket.commit(() => {
       finishBulkBlocked(

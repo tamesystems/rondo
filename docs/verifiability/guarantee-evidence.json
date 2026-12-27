@@ -5241,7 +5241,7 @@
           },
           {
             "file": "scripts/package-api-gate.test.ts",
-            "name": "derives all 10 ecosystem packages and 40 .api.md reports and matches e2e/inventory/package-api.json byte-for-byte"
+            "name": "derives all 10 ecosystem packages and 77 .api.md reports and matches e2e/inventory/package-api.json byte-for-byte"
           },
           {
             "file": "scripts/package-api-gate.test.ts",

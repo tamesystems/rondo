@@ -7,6 +7,14 @@ export const TRUST_MANIFEST_FILE = 'trust-manifest.js' as const
 export const TRUST_MANIFEST_GLOBAL = '__RONDO_TRUST_MANIFEST_JSON__' as const
 export const STACK_TRUST_MANIFEST_VERSION = 1 as const
 
+export type TrustManifestKeyState = 'active' | 'retired' | 'compromised'
+
+export interface TrustManifestKeyLifecycleEntry {
+  readonly state: TrustManifestKeyState
+  readonly revokedAt?: string | undefined
+  readonly notAfter?: string | undefined
+}
+
 export interface StackTrustManifest {
   readonly version: typeof STACK_TRUST_MANIFEST_VERSION
   readonly publicKeys: Readonly<Record<string, string>>
@@ -15,6 +23,11 @@ export interface StackTrustManifest {
   readonly keyNotAfter?: Readonly<Record<string, string>> | undefined
   /** Optional list of explicitly revoked key IDs; revoked keys fail closed immediately. */
   readonly revokedKeyIds?: readonly string[] | undefined
+  /**
+   * Optional Uptane/TUF key lifecycle states keyed by key ID (`active` | `retired` | `compromised`)
+   * forwarded directly into `verifySignedStackEnvelope` via `trustManifestToVerifyOptions`.
+   */
+  readonly keyStates?: Readonly<Record<string, TrustManifestKeyLifecycleEntry>> | undefined
 }
 
 export type TrustManifestParseResult =
@@ -31,6 +44,7 @@ export interface TrustManifestInput {
   readonly allowedEnvironments: readonly string[]
   readonly keyNotAfter?: Readonly<Record<string, string>> | undefined
   readonly revokedKeyIds?: readonly string[] | undefined
+  readonly keyStates?: Readonly<Record<string, TrustManifestKeyLifecycleEntry>> | undefined
 }
 
 const PUBLIC_KEY_HEX_RE = /^[0-9a-f]{64}$/i
@@ -281,6 +295,78 @@ function validateRevokedKeyIds(raw: unknown): readonly string[] | string | undef
   return out
 }
 
+function parseOptionalIsoTimestamp(
+  rawValue: unknown,
+  label: string,
+):
+  | { readonly ok: true; readonly value: string | undefined }
+  | { readonly ok: false; readonly error: string } {
+  if (rawValue === undefined) {
+    return { ok: true, value: undefined }
+  }
+  const ts = typeof rawValue === 'string' ? rawValue.trim() : ''
+  if (ts === '' || !Number.isFinite(Date.parse(ts))) {
+    return { ok: false, error: `${label} must be a valid ISO-8601 timestamp.` }
+  }
+  return { ok: true, value: ts }
+}
+
+function validateKeyStateEntry(
+  keyId: string,
+  rawEntry: unknown,
+): TrustManifestKeyLifecycleEntry | string {
+  if (!isRecord(rawEntry)) {
+    return `Trust manifest keyStates["${keyId}"] must be an object with a valid state.`
+  }
+  const state = rawEntry['state']
+  if (state !== 'active' && state !== 'retired' && state !== 'compromised') {
+    return `Trust manifest keyStates["${keyId}"].state must be "active", "retired", or "compromised".`
+  }
+  const revokedAt = parseOptionalIsoTimestamp(
+    rawEntry['revokedAt'],
+    `Trust manifest keyStates["${keyId}"].revokedAt`,
+  )
+  if (!revokedAt.ok) {
+    return revokedAt.error
+  }
+  const notAfter = parseOptionalIsoTimestamp(
+    rawEntry['notAfter'],
+    `Trust manifest keyStates["${keyId}"].notAfter`,
+  )
+  if (!notAfter.ok) {
+    return notAfter.error
+  }
+  return {
+    state,
+    ...(revokedAt.value !== undefined ? { revokedAt: revokedAt.value } : {}),
+    ...(notAfter.value !== undefined ? { notAfter: notAfter.value } : {}),
+  }
+}
+
+function validateKeyStates(
+  raw: unknown,
+): Readonly<Record<string, TrustManifestKeyLifecycleEntry>> | string | undefined {
+  if (raw === undefined) {
+    return undefined
+  }
+  if (!isRecord(raw)) {
+    return 'Trust manifest keyStates must be an object mapping key IDs to lifecycle entries.'
+  }
+  const out: Record<string, TrustManifestKeyLifecycleEntry> = {}
+  for (const [rawKeyId, rawEntry] of Object.entries(raw)) {
+    const keyId = rawKeyId.trim()
+    if (keyId === '' || keyId !== rawKeyId) {
+      return 'Trust manifest keyStates contains an empty or whitespace-padded key ID.'
+    }
+    const parsed = validateKeyStateEntry(keyId, rawEntry)
+    if (typeof parsed === 'string') {
+      return parsed
+    }
+    out[keyId] = parsed
+  }
+  return out
+}
+
 function validateManifestRecord(record: unknown): TrustManifestParseResult {
   if (!isRecord(record)) {
     return { ok: false, error: 'Trust manifest must be a JSON object.' }
@@ -307,6 +393,10 @@ function validateManifestRecord(record: unknown): TrustManifestParseResult {
   if (typeof revokedKeyIds === 'string') {
     return { ok: false, error: revokedKeyIds }
   }
+  const keyStates = validateKeyStates(record['keyStates'])
+  if (typeof keyStates === 'string') {
+    return { ok: false, error: keyStates }
+  }
   return {
     ok: true,
     manifest: {
@@ -315,6 +405,7 @@ function validateManifestRecord(record: unknown): TrustManifestParseResult {
       allowedEnvironments,
       ...(keyNotAfter !== undefined ? { keyNotAfter } : {}),
       ...(revokedKeyIds !== undefined ? { revokedKeyIds } : {}),
+      ...(keyStates !== undefined ? { keyStates } : {}),
     },
   }
 }
@@ -335,11 +426,25 @@ export function buildStackTrustManifest(input: TrustManifestInput): TrustManifes
     allowedEnvironments: input.allowedEnvironments,
     ...(input.keyNotAfter !== undefined ? { keyNotAfter: input.keyNotAfter } : {}),
     ...(input.revokedKeyIds !== undefined ? { revokedKeyIds: input.revokedKeyIds } : {}),
+    ...(input.keyStates !== undefined ? { keyStates: input.keyStates } : {}),
   })
 }
 
 function sortRecordEntries(source: Readonly<Record<string, string>>): Record<string, string> {
   const ordered: Record<string, string> = {}
+  for (const keyId of Object.keys(source).toSorted(compareCodePoints)) {
+    const value = source[keyId]
+    if (value !== undefined) {
+      ordered[keyId] = value
+    }
+  }
+  return ordered
+}
+
+function sortKeyStates(
+  source: Readonly<Record<string, TrustManifestKeyLifecycleEntry>>,
+): Record<string, TrustManifestKeyLifecycleEntry> {
+  const ordered: Record<string, TrustManifestKeyLifecycleEntry> = {}
   for (const keyId of Object.keys(source).toSorted(compareCodePoints)) {
     const value = source[keyId]
     if (value !== undefined) {
@@ -360,6 +465,8 @@ export function stringifyStackTrustManifest(manifest: unknown): string {
     parsed.manifest.keyNotAfter !== undefined
       ? sortRecordEntries(parsed.manifest.keyNotAfter)
       : undefined
+  const keyStates =
+    parsed.manifest.keyStates !== undefined ? sortKeyStates(parsed.manifest.keyStates) : undefined
   return `${JSON.stringify(
     {
       version: parsed.manifest.version,
@@ -369,6 +476,7 @@ export function stringifyStackTrustManifest(manifest: unknown): string {
       ...(parsed.manifest.revokedKeyIds !== undefined
         ? { revokedKeyIds: parsed.manifest.revokedKeyIds }
         : {}),
+      ...(keyStates !== undefined ? { keyStates } : {}),
     },
     null,
     2,
@@ -437,11 +545,13 @@ export function trustManifestToVerifyOptions(manifest: StackTrustManifest): {
   readonly allowedEnvironments: readonly string[]
   readonly keyNotAfter?: Readonly<Record<string, string>> | undefined
   readonly revokedKeyIds?: readonly string[] | undefined
+  readonly keyStates?: Readonly<Record<string, TrustManifestKeyLifecycleEntry>> | undefined
 } {
   return {
     publicKeys: manifest.publicKeys,
     allowedEnvironments: manifest.allowedEnvironments,
     ...(manifest.keyNotAfter !== undefined ? { keyNotAfter: manifest.keyNotAfter } : {}),
     ...(manifest.revokedKeyIds !== undefined ? { revokedKeyIds: manifest.revokedKeyIds } : {}),
+    ...(manifest.keyStates !== undefined ? { keyStates: manifest.keyStates } : {}),
   }
 }

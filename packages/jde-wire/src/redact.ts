@@ -60,7 +60,7 @@ const PROVIDER_TOKEN_RE =
 const URL_USERINFO_RE = /\b(https?:\/\/)([^/\s:@"'`]+):([^/\s@"'`]+)@/gi
 
 const URL_QUERY_SECRET_RE =
-  /([?&](?:token|ps_?token|access_?token|refresh_?token|id_?token|password|passwd|secret|api_?key|client_?secret|private_?key|authorization|code|rid)=)(?:\[REDACTED\]|[^&#\s"'`]+)/gi
+  /([?&](?:token|ps_?token|access_?token|refresh_?token|id_?token|jde-?ais-?auth|password|passwd|secret|api_?key|client_?secret|private_?key|authorization|code|rid)=)(?:\[REDACTED\]|[^&#\s"'`]+)/gi
 
 const QUOTED_SECRET_KV_RE =
   /("(?:[^"\\]*(?:password|passwd|secret|ps_?token|access_?token|refresh_?token|id_?token|jde-?ais-?auth|api_?key|private_?key|client_?secret|authorization|cookie|credential|token))"\s*:\s*")([^"\\]*)(")/gi

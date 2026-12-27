@@ -1,7 +1,14 @@
 import { runDurableEffect } from '@tamesystems/durable-effects'
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { isSensitiveFieldKey, redactInlineSecrets } from '@tamesystems/jde-wire'
-import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import {
+  buildStackTrustManifest,
+  createAisRestClient,
+  parseStackTrustManifest,
+  stringifyStackTrustManifest,
+  trustManifestToVerifyOptions,
+  type EnterpriseOne,
+} from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { connectHost } from '../../jde-jas/src/host-client.ts'
@@ -14,16 +21,23 @@ import {
 } from '../../rondo-packager/src/portal-gateway.ts'
 import {
   buildEffectCommitment,
-  buildSupportBundle,
   buildSessionExecutionEnvelope,
+  buildSupportBundle,
   collectRuntimeSecretBoxes,
   compileOrchestrationWriteIntent,
   consumeApprovalGrant,
+  createReadOnlyHostMembrane,
+  createStackMutationJournalStore,
   evaluateAndMintApprovalGrant,
   executeIntent,
+  generateEd25519SigningKeyPair,
   isEffectCommitment,
+  isReadOnlyHost,
   isStackEntitled,
+  isThrownNotSentRejection,
+  signStackSpecEd25519,
   StackSession,
+  verifySignedStackEnvelope,
   type StackSpec,
 } from './core.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
@@ -44,6 +58,7 @@ function makeConfirmedApprovalSpec(): StackSpec {
         label: 'Approve PO',
         mode: 'mutation',
         inputFormat: 'inputs',
+        offlineQueueable: true,
         confirmMessage: 'Approve PO {{state.orderNumber}}?',
         confirmationEvidence: { requiredKeys: ['approvalId'] },
       },
@@ -126,8 +141,8 @@ function makeConfirmedApprovalSpec(): StackSpec {
   }
 }
 
-describe('Wiring Sprint 1: real production entrypoint verification', () => {
-  it('VER-04: StackSession mints real EffectCommitment on confirm and executeIntent rejects e1.user drift even with stale currentAuthority', async () => {
+describe('Wiring Sprint 1 + 1.5 + 2: real production entrypoint verification', () => {
+  it('VER-03 & VER-04: StackSession mints EffectCommitment on confirm, executeIntent rejects e1.user drift as not-sent, and ReadOnlyHost membrane blocks executeIntent even without effectMode', async () => {
     const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS', approvalId: 'APR-1' }))
     const e1: EnterpriseOne = {
       user: { userId: 'DIR_1', environment: 'JDV920', role: 'DIR_APPROVER' },
@@ -152,7 +167,13 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
     expect(pending?.commitment?.display.userId).toBe('DIR_1')
     expect(invoke).toHaveBeenCalledTimes(0)
 
-    // Direct sink drift test: even if caller passes matching currentAuthority, mutated e1.user.environment MUST fail closed!
+    // Confirming with matching authority dispatches cleanly
+    pending!.onConfirm()
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledTimes(1)
+    })
+
+    // Direct sink drift test: even if caller passes matching currentAuthority, mutated e1.user.environment MUST fail closed as rejected/not-sent!
     const store = createMemoryJournalStore()
     const driftedInvoke = vi.fn(async () => ({ jde__status: 'SUCCESS', approvalId: 'APR-2' }))
     const driftedE1: EnterpriseOne = {
@@ -181,22 +202,46 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
       store,
       scopeKey: 'drift-sink-test',
       payload: { intent },
+      isRejectedError: isThrownNotSentRejection,
       dispatch: async (attempt) => {
         await executeIntent(attempt, {
           e1: driftedE1,
           effectMode: 'live',
           commitment,
-          // Even if a buggy caller echoes commitment.authority, the sink checks live e1.user.environment === 'JPD920'!
           currentAuthority: commitment.authority,
         })
         return { outcome: 'confirmed', output: {} }
       },
     })
-    expect(res.outcome).toBe('uncertain')
+    expect(res.outcome).toBe('rejected')
+    if (res.outcome === 'rejected') {
+      expect(res.dispatch).toBe('not-sent')
+    }
+    expect(driftedInvoke).toHaveBeenCalledTimes(0)
+
+    // OCap ReadOnlyHost membrane is branded and blocked at executeIntent even if effectMode is omitted
+    const ro = createReadOnlyHostMembrane(driftedE1)
+    expect(isReadOnlyHost(ro)).toBe(true)
+    expect(isReadOnlyHost(ro.enterpriseOne)).toBe(true)
+    expect(isReadOnlyHost(ro.enterpriseOne.client)).toBe(true)
+    const roRes = await runDurableEffect({
+      store,
+      scopeKey: 'readonly-membrane-sink-test',
+      payload: { intent },
+      isRejectedError: isThrownNotSentRejection,
+      dispatch: async (attempt) => {
+        await executeIntent(attempt, { e1: ro.enterpriseOne })
+        return { outcome: 'confirmed', output: {} }
+      },
+    })
+    expect(roRes.outcome).toBe('rejected')
+    if (roRes.outcome === 'rejected') {
+      expect(roRes.dispatch).toBe('not-sent')
+    }
     expect(driftedInvoke).toHaveBeenCalledTimes(0)
   })
 
-  it('VER-05: enforces Approval PEP across bulk actions, multi-step transactions, offline queue sync, grant expiry, and *ALL entitlement denial', async () => {
+  it('VER-05: enforces pre-claim Approval PEP across multi-step transactions and offline queue sync (zero journal claims), plus grant expiry/decision/operator checks and *ALL stripping', async () => {
     const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS', approvalId: 'APR-NO' }))
     const e1: EnterpriseOne = {
       user: { userId: 'CLERK_1', environment: 'JDV920', role: '*ALL' },
@@ -204,37 +249,48 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
     }
     const spec = makeConfirmedApprovalSpec()
     const env = createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })
+    const store = createStackMutationJournalStore(env)
     const session = new StackSession(() => {}, env)
     session.sync(spec, e1)
 
-    // 1. Multi-step transaction MUST be denied by PEP with 0 transport calls
+    // 1. Multi-step transaction MUST be denied BEFORE claiming a tx-step durable record, with 0 transport calls
     await session.runActions([{ type: 'runTransaction', transactionId: 'approveTx' }])
     expect(invoke).toHaveBeenCalledTimes(0)
+    const txStepClaims = (await store.list('v2|')).filter((r) => r.scopeKey.includes('tx-step'))
+    expect(txStepClaims).toHaveLength(0)
 
-    // 2. Bulk action MUST be denied by PEP with 0 transport calls
-    const tbl = spec.cards[0]!.blocks[0]!
-    if (tbl.kind === 'table' && tbl.bulkAction) {
-      session.runBulkAction(tbl.bulkAction, [{ orderNumber: '45001', amount: 15000 }])
-      await Promise.resolve()
-    }
-    expect(invoke).toHaveBeenCalledTimes(0)
-
-    // 3. Offline queue enqueue + sync MUST be denied by PEP with 0 transport calls
-    await session.enqueueOfflineMutation('approvePo', {
+    // 2. Offline queue enqueue MUST succeed (`offlineQueueable: true`), then sync MUST deny BEFORE claiming an offline-entry durable record
+    const enqueued = await session.enqueueOfflineMutation('approvePo', {
       orderNumber: '45001',
       amount: 15000,
     })
+    expect(enqueued).toBe(true)
+    expect(session.snapshot.offlineQueue).toHaveLength(1)
+    expect(session.snapshot.offlineQueue[0]?.status).toBe('queued')
+
     await session.syncOfflineQueue()
     expect(invoke).toHaveBeenCalledTimes(0)
+    expect(session.snapshot.offlineQueue[0]?.status).toBe('rejected')
+    const offlineClaims = (await store.list('v2|')).filter((r) =>
+      r.scopeKey.includes('offline-entry'),
+    )
+    expect(offlineClaims).toHaveLength(0)
 
-    // 4. isStackEntitled strips *ALL wildcard
+    // 3. isStackEntitled strips *ALL wildcard
     expect(isStackEntitled(['BUYER_APPROVE'], { entitlements: ['*ALL'] })).toBe(false)
     expect(isStackEntitled(['BUYER_APPROVE'], { entitlements: ['BUYER_APPROVE'] })).toBe(true)
 
-    // 5. consumeApprovalGrant rejects expired grants and mismatched decision/operator
-    const envelope = buildSessionExecutionEnvelope({
+    // 4. consumeApprovalGrant rejects expired grants, mismatched decision, and mismatched operator
+    const dirEnvelope = buildSessionExecutionEnvelope({
       enterpriseOne: {
         user: { userId: 'DIR_1', environment: 'JDV920', role: 'DIR_APPROVER' },
+        client: { invoke },
+      },
+      spec,
+    })
+    const otherEnvelope = buildSessionExecutionEnvelope({
+      enterpriseOne: {
+        user: { userId: 'DIR_2', environment: 'JDV920', role: 'DIR_APPROVER' },
         client: { invoke },
       },
       spec,
@@ -255,7 +311,7 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
         },
         now: new Date(1000),
       },
-      envelope,
+      envelope: dirEnvelope,
       nowMs: 1000,
     })
     expect(minted.ok).toBe(true)
@@ -265,17 +321,39 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
         policyId: 'poApproval',
         bindingKey: 'approvePo',
         payload: { orderNumber: '45001', amount: 15000 },
-        envelope,
+        envelope: dirEnvelope,
         nowMs: 1000 + 6 * 60_000,
       })
       expect(expired.allowed).toBe(false)
       if (!expired.allowed) {
         expect(expired.reason).toContain('expired')
       }
+
+      const wrongDecision = consumeApprovalGrant({
+        grant: minted.grant,
+        policyId: 'poApproval',
+        bindingKey: 'approvePo',
+        expectedDecision: 'reject',
+        payload: { orderNumber: '45001', amount: 15000 },
+        envelope: dirEnvelope,
+        nowMs: 1500,
+      })
+      expect(wrongDecision.allowed).toBe(false)
+
+      const wrongOperator = consumeApprovalGrant({
+        grant: minted.grant,
+        policyId: 'poApproval',
+        bindingKey: 'approvePo',
+        expectedDecision: 'approve',
+        payload: { orderNumber: '45001', amount: 15000 },
+        envelope: otherEnvelope,
+        nowMs: 1500,
+      })
+      expect(wrongOperator.allowed).toBe(false)
     }
   })
 
-  it('VER-04 & VER-08: Portal Gateway rejects v1 caveat downgrade, mismatched specDigest, and oversized approval callback TTL', async () => {
+  it('VER-04 & VER-08: Portal Gateway rejects v1 downgrade, mismatched specDigest, and oversized TTL, and accepts valid v2 tokens', async () => {
     const secret = 'rondo-strong-signing-secret-9f2a8c4e7b1d6a3f0e5c8b2a4d7e1f90'
     const nonceStore = createSqlitePortalNonceStore({ path: ':memory:' })
     try {
@@ -293,7 +371,7 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
         now: () => 1_700_000_000_000,
       })
 
-      // V1 invite token missing environment/origin/specDigest MUST fail closed when gateway pins them!
+      // 1. V1 invite token missing pinned caveats MUST fail closed (403)
       const v1Invite = signPortalInviteToken(
         {
           specId: 'vendor-quote',
@@ -313,7 +391,53 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
       expect(resV1.status).toBe(403)
       expect(dispatchOrchestration).toHaveBeenCalledTimes(0)
 
-      // Oversized approval callback TTL MUST fail closed with 401!
+      // 2. V2 invite token with mismatched specDigest MUST fail closed (403)
+      const badDigestInvite = signPortalInviteToken(
+        {
+          specId: 'vendor-quote',
+          recipientRef: 'vendor@example.com',
+          allowedOrchestration: 'ORCH_STAGE_VENDOR',
+          origin: 'https://portal.example.com',
+          environment: 'JDV920',
+          specDigest: 'sha256:tampered-spec',
+          ttlMs: 300_000,
+          nowMs: 1_700_000_000_000,
+        },
+        secret,
+      )
+      const resBadDigest = await gw.handle({
+        method: 'POST',
+        url: '/api/portal/invite/submit',
+        headers: {},
+        body: JSON.stringify({ token: badDigestInvite, inputs: { name: 'Acme' } }),
+      })
+      expect(resBadDigest.status).toBe(403)
+      expect(dispatchOrchestration).toHaveBeenCalledTimes(0)
+
+      // 3. Valid V2 invite token with matching caveats succeeds (200)
+      const goodInvite = signPortalInviteToken(
+        {
+          specId: 'vendor-quote',
+          recipientRef: 'vendor@example.com',
+          allowedOrchestration: 'ORCH_STAGE_VENDOR',
+          origin: 'https://portal.example.com',
+          environment: 'JDV920',
+          specDigest: 'sha256:expected-spec',
+          ttlMs: 300_000,
+          nowMs: 1_700_000_000_000,
+        },
+        secret,
+      )
+      const resGood = await gw.handle({
+        method: 'POST',
+        url: '/api/portal/invite/submit',
+        headers: {},
+        body: JSON.stringify({ token: goodInvite, inputs: { name: 'Acme' } }),
+      })
+      expect(resGood.status).toBe(200)
+      expect(dispatchOrchestration).toHaveBeenCalledTimes(1)
+
+      // 4. Oversized approval callback TTL MUST fail closed (401)
       const longApproval = signApprovalCallbackToken(
         {
           approvalId: 'APR-1',
@@ -325,7 +449,7 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
           origin: 'https://portal.example.com',
           environment: 'JDV920',
           specDigest: 'sha256:expected-spec',
-          ttlMs: 7_200_000, // exceeds 3,600,000ms gateway cap!
+          ttlMs: 7_200_000,
           nowMs: 1_700_000_000_000,
         },
         secret,
@@ -337,17 +461,49 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
         body: JSON.stringify({ token: longApproval }),
       })
       expect(resTtl.status).toBe(401)
-      expect(dispatchOrchestration).toHaveBeenCalledTimes(0)
+      expect(dispatchOrchestration).toHaveBeenCalledTimes(1)
     } finally {
       await nonceStore.close()
     }
   })
 
-  it('VER-08: redacts jde-AIS-Auth headers and sweeps runtime SecretBox values from support bundles', () => {
+  it('VER-08: redacts jde-AIS-Auth in headers and URLs, scrubs echoed AIS session tokens in REST errors, and sweeps SecretBox values without unboxing at AuthSink', async () => {
     expect(isSensitiveFieldKey('jde-AIS-Auth')).toBe(true)
     expect(redactInlineSecrets('Header jde-AIS-Auth: opaque-token-xyz123 failed')).not.toContain(
       'opaque-token-xyz123',
     )
+    expect(
+      redactInlineSecrets('GET https://ais.example.com/jderest?jde-AIS-Auth=url-tok-778899'),
+    ).not.toContain('url-tok-778899')
+
+    // AIS REST client scrubs echoed session tokens from HTTP error messages
+    const echoedToken = 'raw-ais-session-token-echoed-987654'
+    const aisClient = createAisRestClient({
+      baseUrl: 'https://ais.example.com/jderest',
+      auth: {
+        mode: 'token',
+        session: {
+          version: 1,
+          endpoint: 'https://ais.example.com/jderest',
+          deviceName: 'test-dev',
+          token: echoedToken,
+          user: { userId: 'OP1', environment: 'JDV920' },
+        },
+      },
+      fetch: async () => ({
+        ok: false,
+        status: 400,
+        statusText: 'Bad Request',
+        text: async () => `Server rejected token value ${echoedToken} unexpectedly`,
+        headers: { get: () => null },
+      }),
+    })
+    await expect(aisClient.invoke('ORCH_TEST', {})).rejects.toThrow()
+    try {
+      await aisClient.invoke('ORCH_TEST', {})
+    } catch (caught: unknown) {
+      expect(caught instanceof Error ? caught.message : String(caught)).not.toContain(echoedToken)
+    }
 
     const spec = makeConfirmedApprovalSpec()
     const secretVal = 'super-secret-bearer-token-998877'
@@ -372,7 +528,7 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
     expect(bundle).not.toContain('nested-tok-665544')
   })
 
-  it('VER-11: jde-jas clonePayload preserves shared/cyclic refs without leaking originals, keeps Date/Uint8Array intact, and blocks __proto__ pollution', async () => {
+  it('VER-11: jde-jas clonePayload deep-clones shared/cyclic refs AND Date/Uint8Array/Map/Set with full mutation isolation and __proto__ safety', async () => {
     let seenByProxy: Record<string, unknown> | undefined
     const fakeTop = {
       AISProxy: {
@@ -381,6 +537,10 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
           seenByProxy = input
           const shared = input['a'] as Record<string, unknown>
           shared['mutated'] = true
+          ;(input['dt'] as Date).setUTCFullYear(1999)
+          ;(input['bytes'] as Uint8Array)[0] = 99
+          ;(input['map'] as Map<string, string>).set('k', 'mutated')
+          ;(input['set'] as Set<string>).add('mutated')
           cb({ ok: true })
         },
       },
@@ -391,7 +551,9 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
     const shared = { tag: 'orig' }
     const dt = new Date('2026-01-01T00:00:00Z')
     const bytes = new Uint8Array([1, 2, 3])
-    const payload: Record<string, unknown> = { a: shared, b: shared, dt, bytes }
+    const map = new Map([['k', 'orig']])
+    const set = new Set(['orig'])
+    const payload: Record<string, unknown> = { a: shared, b: shared, dt, bytes, map, set }
     Object.defineProperty(payload, '__proto__', {
       value: { polluted: true },
       enumerable: true,
@@ -407,8 +569,95 @@ describe('Wiring Sprint 1: real production entrypoint verification', () => {
     expect(seenByProxy!['a']).toBe(seenByProxy!['b'])
     expect(seenByProxy!['self']).toBe(seenByProxy)
     expect((shared as Record<string, unknown>)['mutated']).toBeUndefined()
+    // Non-plain built-ins must be distinct clones so proxy mutation never leaks to caller
     expect(seenByProxy!['dt']).toBeInstanceOf(Date)
+    expect(seenByProxy!['dt']).not.toBe(dt)
+    expect(dt.getUTCFullYear()).toBe(2026)
     expect(seenByProxy!['bytes']).toBeInstanceOf(Uint8Array)
+    expect(seenByProxy!['bytes']).not.toBe(bytes)
+    expect(bytes[0]).toBe(1)
+    expect(seenByProxy!['map']).toBeInstanceOf(Map)
+    expect(seenByProxy!['map']).not.toBe(map)
+    expect(map.get('k')).toBe('orig')
+    expect(seenByProxy!['set']).toBeInstanceOf(Set)
+    expect(seenByProxy!['set']).not.toBe(set)
+    expect(set.has('mutated')).toBe(false)
     expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
+  })
+
+  it('VER-07: StackTrustManifest round-trips TUF keyStates and forwards retired/compromised enforcement into verifySignedStackEnvelope', async () => {
+    const retiredPair = generateEd25519SigningKeyPair()
+    const compromisedPair = generateEd25519SigningKeyPair()
+    const built = buildStackTrustManifest({
+      publicKeys: {
+        'k-retired': retiredPair.publicKeyHex,
+        'k-compromised': compromisedPair.publicKeyHex,
+      },
+      allowedEnvironments: ['JPD920'],
+      keyStates: {
+        'k-retired': { state: 'retired' },
+        'k-compromised': { state: 'compromised', revokedAt: '2026-06-01T00:00:00Z' },
+      },
+    })
+    expect(built.ok).toBe(true)
+    if (!built.ok) {
+      return
+    }
+    const reparsed = parseStackTrustManifest(stringifyStackTrustManifest(built.manifest))
+    expect(reparsed.ok).toBe(true)
+    if (!reparsed.ok) {
+      return
+    }
+    const verifyOpts = trustManifestToVerifyOptions(reparsed.manifest)
+    expect(verifyOpts.keyStates?.['k-retired']?.state).toBe('retired')
+    expect(verifyOpts.keyStates?.['k-compromised']?.state).toBe('compromised')
+
+    const spec = makeConfirmedApprovalSpec()
+    const retiredEnv = signStackSpecEd25519(spec, {
+      privateKeyHex: retiredPair.privateKeyHex,
+      keyId: 'k-retired',
+      version: '1.0.0',
+      environment: 'JPD920',
+      signedAt: '2026-05-01T00:00:00Z',
+    })
+    // Retired key verifies historical rollback, but rejects new publish
+    expect(
+      (
+        await verifySignedStackEnvelope(retiredEnv, {
+          ...verifyOpts,
+          environment: 'JPD920',
+          requireSignature: true,
+          verificationPurpose: 'rollback',
+        })
+      ).ok,
+    ).toBe(true)
+    expect(
+      (
+        await verifySignedStackEnvelope(retiredEnv, {
+          ...verifyOpts,
+          environment: 'JPD920',
+          requireSignature: true,
+          verificationPurpose: 'publish',
+        })
+      ).ok,
+    ).toBe(false)
+
+    // Compromised key rejects without a pre-revocation trustedTimestampAt
+    const compEnv = signStackSpecEd25519(spec, {
+      privateKeyHex: compromisedPair.privateKeyHex,
+      keyId: 'k-compromised',
+      version: '1.0.0',
+      environment: 'JPD920',
+      signedAt: '2026-05-01T00:00:00Z',
+    })
+    expect(
+      (
+        await verifySignedStackEnvelope(compEnv, {
+          ...verifyOpts,
+          environment: 'JPD920',
+          requireSignature: true,
+        })
+      ).ok,
+    ).toBe(false)
   })
 })

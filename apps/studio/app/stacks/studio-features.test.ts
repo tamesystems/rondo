@@ -151,7 +151,13 @@ describe('RunSimulatorBar wrapSimulatedEnterpriseOne', () => {
       { network: 'dryRun', environment: 'JPD920', userId: 'PROD_OP' },
       new Set(['ORCH_MUTATE']),
     )
-    const liveRead = (await dryRunE1.client.invoke('ORCH_READ', {})) as Record<string, unknown>
+    // Unmodeled invoke under identity override is blocked fail-closed by the ReadOnlyHost membrane;
+    // explicit mode: 'read' succeeds while mutations stay dry-run.
+    await expect(dryRunE1.client.invoke('ORCH_READ', {})).rejects.toThrow(/RehearsalRealm/)
+    const liveRead = (await dryRunE1.client.invoke('ORCH_READ', {}, { mode: 'read' })) as Record<
+      string,
+      unknown
+    >
     expect(liveRead.rows).toEqual([{ id: 1 }])
     const blockedWrite = (await dryRunE1.client.invoke('ORCH_MUTATE', {
       order: '100',

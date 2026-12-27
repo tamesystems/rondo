@@ -64,7 +64,43 @@ function isStrictPlainObject(value: object): value is Record<string, unknown> {
   )
 }
 
-/** Deeply clones plain object/array payloads because `top.AISProxy.callService` mutates `input` in place. */
+function cloneBuiltInObject(value: object, seen: WeakMap<object, unknown>): unknown {
+  if (value instanceof Date) {
+    const out = new Date(value.getTime())
+    seen.set(value, out)
+    return out
+  }
+  if (value instanceof RegExp) {
+    const out = new RegExp(value.source, value.flags)
+    out.lastIndex = value.lastIndex
+    seen.set(value, out)
+    return out
+  }
+  if (value instanceof Uint8Array) {
+    const out = new Uint8Array(value)
+    seen.set(value, out)
+    return out
+  }
+  if (value instanceof Map) {
+    const out = new Map<unknown, unknown>()
+    seen.set(value, out)
+    for (const [k, v] of value.entries()) {
+      out.set(clonePayloadValue(k, seen), clonePayloadValue(v, seen))
+    }
+    return out
+  }
+  if (value instanceof Set) {
+    const out = new Set<unknown>()
+    seen.set(value, out)
+    for (const item of value.values()) {
+      out.add(clonePayloadValue(item, seen))
+    }
+    return out
+  }
+  return value
+}
+
+/** Deeply clones object/array/collection payloads because `top.AISProxy.callService` mutates `input` in place. */
 function clonePayloadValue(value: unknown, seen: WeakMap<object, unknown>): unknown {
   if (value === null || typeof value !== 'object') {
     return value
@@ -93,7 +129,7 @@ function clonePayloadValue(value: unknown, seen: WeakMap<object, unknown>): unkn
     }
     return out
   }
-  return value
+  return cloneBuiltInObject(value, seen)
 }
 
 function clonePayload<T>(payload: T): T {

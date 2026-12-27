@@ -5817,17 +5817,47 @@ describe('GC-12 Unified Understand Engine, Epistemic Lattice & Live Compare', ()
 })
 
 describe('GC-13 Evidence-Gated Wire Registry, 3-Way GitOps & M10 Transaction Bus', () => {
-  it('GC-13.1: audits DEFAULT_WIRE_EVIDENCE_REGISTRY with real committed fixtures and verified SHA-256 digests', async () => {
+  it('GC-13.1: audits DEFAULT_WIRE_EVIDENCE_REGISTRY with real committed fixtures, negative-control digests, and verified wire field presence', async () => {
     const { createHash } = await import('node:crypto')
     const { auditWireEvidenceRegistry, DEFAULT_WIRE_EVIDENCE_REGISTRY } =
       await import('../packages/rondo-orchestrator/src/wire-evidence-registry.ts')
     expect(auditWireEvidenceRegistry(DEFAULT_WIRE_EVIDENCE_REGISTRY)).toEqual([])
+    expect(DEFAULT_WIRE_EVIDENCE_REGISTRY.length).toBeGreaterThan(0)
     for (const receipt of DEFAULT_WIRE_EVIDENCE_REGISTRY) {
       expect(existsSync(receipt.fixturePath), `${receipt.fixturePath} must exist on disk`).toBe(
         true,
       )
-      const actualSha = createHash('sha256').update(readFileSync(receipt.fixturePath)).digest('hex')
+      const fixtureRaw = readFileSync(receipt.fixturePath, 'utf8')
+      const actualSha = createHash('sha256').update(fixtureRaw).digest('hex')
       expect(actualSha, `${receipt.fixturePath} SHA-256 mismatch`).toBe(receipt.probeReceiptSha256)
+
+      // Negative-control artifact must also exist on disk with matching SHA-256
+      expect(receipt.negativeControlFixturePath).toBeTruthy()
+      expect(receipt.negativeControlSha256).toBeTruthy()
+      expect(
+        existsSync(receipt.negativeControlFixturePath ?? ''),
+        `${receipt.negativeControlFixturePath} must exist on disk`,
+      ).toBe(true)
+      const negSha = createHash('sha256')
+        .update(readFileSync(receipt.negativeControlFixturePath ?? ''))
+        .digest('hex')
+      expect(negSha).toBe(receipt.negativeControlSha256)
+
+      // The claimed wire field must genuinely appear inside the fixture payload / metaData
+      const parsed = JSON.parse(fixtureRaw) as {
+        readonly response?: Record<string, unknown> | undefined
+      }
+      const response = parsed.response ?? {}
+      const rawMeta = response['metaData']
+      const parsedMeta =
+        typeof rawMeta === 'string' && rawMeta.trim().startsWith('{')
+          ? (JSON.parse(rawMeta) as Record<string, unknown>)
+          : {}
+      const leafField = receipt.path.split('.').at(-1) ?? receipt.path
+      expect(
+        Object.hasOwn(response, leafField) || Object.hasOwn(parsedMeta, leafField),
+        `${receipt.fixturePath} does not actually contain wire field "${leafField}"`,
+      ).toBe(true)
     }
   })
 
@@ -5904,12 +5934,27 @@ describe('GC-16 SLSA Digest Admission, SQLite Crash Durability & GSN Support Mat
     expect(verdict.ok, verdict.message).toBe(true)
 
     const claims = loadGsnClaims('.')
-    for (const docPath of [
+    const collectMarkdown = (dir: string): string[] => {
+      const out: string[] = []
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = `${dir}/${entry.name}`
+        if (entry.isDirectory()) {
+          out.push(...collectMarkdown(full))
+        } else if (entry.name.endsWith('.md')) {
+          out.push(full.replaceAll('\\', '/'))
+        }
+      }
+      return out
+    }
+    const publicDocs = [
       'apps/web/app/HomePage.tsx',
       'README.md',
-      'docs/GUARANTEES.md',
-      'docs/verifiability/SUPPORT_MATRIX.generated.md',
-    ]) {
+      ...collectMarkdown('docs').filter(
+        (p) => !p.endsWith('docs/GUARANTEE_AND_POSITIONING_CLOSURE_PLAN.md'),
+      ),
+    ]
+    expect(publicDocs.length).toBeGreaterThanOrEqual(20)
+    for (const docPath of publicDocs) {
       expect(
         auditTextForForbiddenOverclaims(docPath, readFileSync(docPath, 'utf8'), claims),
         `${docPath} contains forbidden overclaim`,

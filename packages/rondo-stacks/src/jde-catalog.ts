@@ -1118,6 +1118,7 @@ async function runDurableCatalogOrchestration(
       dispatch: async (attempt) => {
         const executed = await executeIntent(attempt, {
           client: options.client,
+          effectMode: 'live',
           expectedKind: 'orchestration',
           expectedOrchestration: options.orchestration,
         })

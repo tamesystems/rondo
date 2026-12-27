@@ -22,26 +22,29 @@ describe('GC-13.1: Tools-versioned wire evidence registry & Studio capability pr
     expect(auditWireEvidenceRegistry(DEFAULT_WIRE_EVIDENCE_REGISTRY)).toEqual([])
 
     // Verified path at supported Tools version -> editable
-    const ok = isWirePathEditable('orchestration', 'orchestrationVariables', '9.2.26.2')
+    const ok = isWirePathEditable('orchestration', 'variableTypes', '9.2.26.2')
     expect(ok.editable).toBe(true)
 
     // Unknown or missing Tools version -> fail closed read-only
-    const unknownVer = isWirePathEditable('orchestration', 'orchestrationVariables', 'unknown')
+    const unknownVer = isWirePathEditable('orchestration', 'variableTypes', 'unknown')
     expect(unknownVer.editable).toBe(false)
     if (!unknownVer.editable) {
       expect(unknownVer.reason).toBe('unknown-tools-version')
     }
 
     // Older Tools version below minToolsVersion -> fail closed read-only
-    const olderVer = isWirePathEditable('workflow', 'workflowTasks', '9.2.7.2')
+    const olderVer = isWirePathEditable('orchestration', 'variableTypes', '9.2.7.2')
     expect(olderVer.editable).toBe(false)
     if (!olderVer.editable) {
       expect(olderVer.reason).toBe('unsupported-tools-version')
     }
 
-    // Unverified path or receipt missing negative control -> fail closed read-only
-    const unverifiedPath = isWirePathEditable('connector', 'unprobedField', '9.2.26.2')
+    // Uncaptured family/path -> fail closed read-only (honestly locked until live capture exists)
+    const unverifiedPath = isWirePathEditable('workflow', 'workflowTasks', '9.2.26.2')
     expect(unverifiedPath.editable).toBe(false)
+    if (!unverifiedPath.editable) {
+      expect(unverifiedPath.reason).toBe('unverified-wire-path')
+    }
 
     const badAudit = auditWireEvidenceRegistry([
       {

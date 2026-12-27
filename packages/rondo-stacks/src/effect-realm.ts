@@ -198,13 +198,15 @@ function buildReadOnlyClientMembrane(
       payload: OrchestrationPayload,
       dispatchOptions?: OrchestrationDispatchOptions,
     ) => {
+      const frozenOpts: OrchestrationDispatchOptions | undefined =
+        dispatchOptions === undefined ? undefined : Object.freeze({ ...dispatchOptions })
       if (
-        dispatchOptions?.mode !== 'read' ||
+        frozenOpts?.mode !== 'read' ||
         (allowedReads !== undefined && !allowedReads.has(orchestration))
       ) {
         blocked(orchestration)
       }
-      return baseClient.invoke(orchestration, payload, dispatchOptions)
+      return baseClient.invoke(orchestration, payload, frozenOpts)
     },
     ...(hasCallAis
       ? {
@@ -213,15 +215,25 @@ function buildReadOnlyClientMembrane(
             payload?: unknown,
             aisOptions?: AISServiceOptions,
           ) => {
-            const sendsFiles = aisOptions?.files !== undefined && aisOptions.files.length > 0
+            const frozenAisOpts: AISServiceOptions | undefined =
+              aisOptions === undefined
+                ? undefined
+                : Object.freeze({
+                    ...aisOptions,
+                    ...(aisOptions.files !== undefined ? { files: [...aisOptions.files] } : {}),
+                  })
+            const sendsFiles = frozenAisOpts?.files !== undefined && frozenAisOpts.files.length > 0
             if (
-              aisOptions?.mode === 'mutation' ||
+              frozenAisOpts?.mode === 'mutation' ||
               sendsFiles ||
               !isReadOnlyAisServiceCall(service, payload)
             ) {
               blocked(service)
             }
-            return baseClient.callAISService?.(service, payload, aisOptions)
+            return baseClient.callAISService?.(service, payload, {
+              ...frozenAisOpts,
+              mode: 'read',
+            })
           },
         }
       : {}),
@@ -283,6 +295,7 @@ export function createReadOnlyHostMembrane(
     enterpriseOne: wrapped,
   }) as unknown as ReadOnlyHost
   READ_ONLY_HOST_REGISTRY.add(wrapped)
+  READ_ONLY_HOST_REGISTRY.add(readOnlyClient)
   READ_ONLY_HOST_REGISTRY.add(membrane)
   return membrane
 }

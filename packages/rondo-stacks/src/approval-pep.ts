@@ -147,7 +147,7 @@ function resolveRequesterUserId(
   ])
 }
 
-function findGoverningApprovalPolicy(
+export function findGoverningApprovalPolicy(
   spec: StackSpec,
   bindingKey: string,
   explicitPolicyId?: string,
@@ -385,16 +385,18 @@ export function enforceSessionApprovalPep(options: {
   if (governed === undefined) {
     return { allowed: true }
   }
+  const expectedDecision = options.decision ?? governed.decision
   if (options.grant !== undefined) {
     return consumeApprovalGrant({
       grant: options.grant,
       policyId: governed.policyId,
       bindingKey: options.bindingKey,
+      expectedDecision,
       payload: options.resolvedInputs,
       envelope: options.envelope,
+      nowMs: options.nowMs,
     })
   }
-  const decision = options.decision ?? governed.decision
   const requesterUserId = resolveRequesterUserId(
     options.requesterUserId,
     options.ctx,
@@ -404,7 +406,7 @@ export function enforceSessionApprovalPep(options: {
     policyId: governed.policyId,
     policy: governed.policy,
     bindingKey: options.bindingKey,
-    decision,
+    decision: expectedDecision,
     payload: options.resolvedInputs,
     ctx: options.ctx,
     envelope: options.envelope,
@@ -420,8 +422,10 @@ export function enforceSessionApprovalPep(options: {
     grant: minted.grant,
     policyId: governed.policyId,
     bindingKey: options.bindingKey,
+    expectedDecision,
     payload: options.resolvedInputs,
     envelope: options.envelope,
+    nowMs: options.nowMs,
   })
 }
 

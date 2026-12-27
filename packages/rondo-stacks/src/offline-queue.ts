@@ -17,6 +17,7 @@ import type { OrchestrationPayload } from '@tamesystems/rondo-host'
 
 import { WriterMayBeLiveError, type StackRuntimeEnv } from './bulk-recovery.ts'
 import { classifyThrown, isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
+import { acquireDurableScopeAdmissionLock } from './durable-domain.ts'
 import { isDurableWriteIntent, type DurableWriteIntent } from './durable-write-capability.ts'
 import {
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
@@ -31,6 +32,7 @@ import {
   createStackMutationJournalStore,
   createUniqueToken,
   deleteJournalIndexRecord,
+  findBlockingScopeClaimAsync,
   getJournalIndexRecord,
   listJournalIndexRecords,
   putJournalIndexRecord,
@@ -927,6 +929,35 @@ export interface FlushOfflineQueueOptions {
     | undefined
 }
 
+function buildCrossScopeOfflineConflict(
+  crossBlocking: JournalRecord<unknown, unknown>,
+  pendingEntry: ProjectedOfflineItem,
+) {
+  const msg = `Another tab or earlier action has an unresolved ${crossBlocking.status} claim ("${crossBlocking.scopeKey}") in this Stack. Refresh and reconcile before syncing offline entries.`
+  const conflict = new AttemptConflictError(msg, {
+    scopeKey: crossBlocking.scopeKey,
+    existingAttemptId: crossBlocking.attemptId,
+    existingStatus: crossBlocking.status,
+    actualRevision: crossBlocking.revision,
+  })
+  return {
+    effectResult: {
+      kind: 'conflict' as const,
+      message: msg,
+      blockingToken: {
+        scopeKey: crossBlocking.scopeKey,
+        attemptId: crossBlocking.attemptId,
+        revision: crossBlocking.revision,
+      },
+      error: conflict,
+    },
+    pendingEntry,
+    claimedToken: null,
+    discardedBeforeSend: false as const,
+    envelopeMismatch: false,
+  }
+}
+
 async function dispatchQueuedHeadEntry(options: {
   readonly specId: EffectScopeInput
   readonly head: ProjectedOfflineItem
@@ -962,86 +993,107 @@ async function dispatchQueuedHeadEntry(options: {
   const claimPayload: OfflineQueueEntry =
     resolvedIntent !== undefined ? { ...head.entry, intent: resolvedIntent } : head.entry
 
-  const effectResult = await runChildEffect<OfflineQueueEntry, unknown>({
-    store,
-    scopeKey,
-    attemptPrefix: 'oq',
-    attemptId: createUniqueToken('oq-att'),
-    payload: claimPayload,
-    admit: beforeSend,
-    allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
-    runEffect: runRetainedEffect,
-    clock: env.now,
-    createId: () => createUniqueToken('oq-rev'),
-    isRejectedError: isThrownNotSentRejection,
-    dispatch: async (attempt): Promise<DispatchResult<unknown>> => {
-      claimedToken = {
-        scopeKey: attempt.scopeKey,
-        attemptId: attempt.attemptId,
-        revision: attempt.revision,
-      }
-      try {
-        const verified = await verifyAndMarkEntryPending(
-          specId,
-          head.entry.id,
-          peekedItemRev,
-          claimedToken,
-          store,
-          env,
-          verifyEnvelope,
-        )
-        if (!verified.ok) {
-          discardedBeforeSend = verified.discarded
-          if (verified.discarded === false) {
-            envelopeMismatch = true
+  const admissionLease = await acquireDurableScopeAdmissionLock(store, env, specId)
+  let leaseReleased = false
+  const releaseAdmission = () => {
+    if (!leaseReleased) {
+      leaseReleased = true
+      admissionLease.release()
+    }
+  }
+  try {
+    const crossBlocking = await findBlockingScopeClaimAsync(store, specId, scopeKey)
+    if (crossBlocking !== undefined) {
+      releaseAdmission()
+      return buildCrossScopeOfflineConflict(crossBlocking, pendingEntry)
+    }
+
+    const effectResult = await runChildEffect<OfflineQueueEntry, unknown>({
+      store,
+      scopeKey,
+      attemptPrefix: 'oq',
+      attemptId: createUniqueToken('oq-att'),
+      payload: claimPayload,
+      admit: () => {
+        releaseAdmission()
+        return beforeSend !== undefined ? beforeSend() : true
+      },
+      allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
+      runEffect: runRetainedEffect,
+      clock: env.now,
+      createId: () => createUniqueToken('oq-rev'),
+      isRejectedError: isThrownNotSentRejection,
+      dispatch: async (attempt): Promise<DispatchResult<unknown>> => {
+        claimedToken = {
+          scopeKey: attempt.scopeKey,
+          attemptId: attempt.attemptId,
+          revision: attempt.revision,
+        }
+        try {
+          const verified = await verifyAndMarkEntryPending(
+            specId,
+            head.entry.id,
+            peekedItemRev,
+            claimedToken,
+            store,
+            env,
+            verifyEnvelope,
+          )
+          if (!verified.ok) {
+            discardedBeforeSend = verified.discarded
+            if (verified.discarded === false) {
+              envelopeMismatch = true
+            }
+            return {
+              outcome: 'rejected',
+              dispatch: 'not-sent',
+              message: verified.reason,
+            }
           }
+          pendingEntry = verified.entry
+        } catch (writeErr: unknown) {
           return {
             outcome: 'rejected',
             dispatch: 'not-sent',
-            message: verified.reason,
+            error: writeErr,
+            message: writeErr instanceof Error ? writeErr.message : String(writeErr),
           }
         }
-        pendingEntry = verified.entry
-      } catch (writeErr: unknown) {
-        return {
-          outcome: 'rejected',
-          dispatch: 'not-sent',
-          error: writeErr,
-          message: writeErr instanceof Error ? writeErr.message : String(writeErr),
-        }
-      }
-      const authority = checkClaimedAttemptAuthority(attempt)
-      if (!authority.ok) {
-        return {
-          outcome: 'rejected',
-          dispatch: 'not-sent',
-          error: authority.cause,
-          message: authority.detail,
-        }
-      }
-      try {
-        const res = await execute(pendingEntry.entry, attempt)
-        return classifyOfflineExecuteResult(res)
-      } catch (caught: unknown) {
-        const thrown = classifyThrown(caught)
-        if (thrown.outcome === 'rejected') {
+        const authority = checkClaimedAttemptAuthority(attempt)
+        if (!authority.ok) {
           return {
             outcome: 'rejected',
             dispatch: 'not-sent',
+            error: authority.cause,
+            message: authority.detail,
+          }
+        }
+        try {
+          const res = await execute(pendingEntry.entry, attempt)
+          return classifyOfflineExecuteResult(res)
+        } catch (caught: unknown) {
+          const thrown = classifyThrown(caught)
+          if (thrown.outcome === 'rejected') {
+            return {
+              outcome: 'rejected',
+              dispatch: 'not-sent',
+              error: caught,
+              message: thrown.message,
+            }
+          }
+          return {
+            outcome: 'uncertain',
             error: caught,
             message: thrown.message,
           }
         }
-        return {
-          outcome: 'uncertain',
-          error: caught,
-          message: thrown.message,
-        }
-      }
-    },
-  })
+      },
+    })
 
-  return { effectResult, pendingEntry, claimedToken, discardedBeforeSend, envelopeMismatch }
+    return { effectResult, pendingEntry, claimedToken, discardedBeforeSend, envelopeMismatch }
+  } finally {
+    releaseAdmission()
+  }
 }
 
 async function settleConfirmedOrRejectedOfflineEntry(options: {

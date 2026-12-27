@@ -251,13 +251,23 @@ export function verifySubpathForgottenExports(
   rootReportMarkdown: string,
   subpathReportMarkdown: string,
   subpathLabel: string,
+  parentDomainReportMarkdown = '',
 ): readonly string[] {
-  const rootExports = extractExportedSymbolNames(rootReportMarkdown)
+  const allowedExports = new Set<string>(extractExportedSymbolNames(rootReportMarkdown))
+  if (parentDomainReportMarkdown !== '') {
+    for (const sym of extractExportedSymbolNames(parentDomainReportMarkdown)) {
+      allowedExports.add(sym)
+    }
+  }
   const failures: string[] = []
   for (const symbol of extractForgottenExportWarnings(subpathReportMarkdown)) {
-    if (!rootExports.has(symbol)) {
+    if (!allowedExports.has(symbol)) {
+      const scopeDesc =
+        parentDomainReportMarkdown !== ''
+          ? 'the package root or parent subpath'
+          : 'the package root'
       failures.push(
-        `${subpathLabel}: ae-forgotten-export symbol "${symbol}" is NOT exported from the package root; export it or fix the leak`,
+        `${subpathLabel}: ae-forgotten-export symbol "${symbol}" is NOT exported from ${scopeDesc}; export it or fix the leak`,
       )
     }
   }
@@ -293,11 +303,7 @@ export function runPackageApiReports(
 ): ApiReportRunResult {
   const manifestPath = join(packageFolder, 'package.json')
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as EcosystemPackageManifest
-  // The cohesive `@tamesystems/jde` umbrella re-exports already-audited underlying packages;
-  // audit its root `.` surface here while `verify-tarballs.ts` verifies all umbrella subpaths.
-  const entries = discoverTypedExportEntries(manifest).filter((entry) =>
-    manifest.name === '@tamesystems/jde' ? entry.isRoot : true,
-  )
+  const entries = discoverTypedExportEntries(manifest)
   const reportFolder = join(packageFolder, 'etc')
   const packagesRoot = resolve(packageFolder, '..')
   const workspacePaths = collectWorkspaceDtsPaths(packagesRoot)
@@ -308,6 +314,7 @@ export function runPackageApiReports(
   try {
     mkdirSync(reportFolder, { recursive: true })
     let rootReportMarkdown = ''
+    const reportBySubpath = new Map<string, string>()
 
     for (const entry of entries) {
       const dtsPath = resolve(packageFolder, entry.typesPath)
@@ -352,15 +359,20 @@ export function runPackageApiReports(
       const reportText = existsSync(producedReportPath)
         ? readFileSync(producedReportPath, 'utf8')
         : ''
+      reportBySubpath.set(entry.subpath, reportText)
 
       if (entry.isRoot) {
         rootReportMarkdown = reportText
       } else if (rootReportMarkdown !== '') {
+        const parts = entry.subpath.split('/')
+        const parentSubpath = parts.length > 2 ? `${parts[0]}/${parts[1]}` : ''
+        const parentReport = parentSubpath !== '' ? (reportBySubpath.get(parentSubpath) ?? '') : ''
         failures.push(
           ...verifySubpathForgottenExports(
             rootReportMarkdown,
             reportText,
             `${manifest.name} (${entry.subpath})`,
+            parentReport,
           ),
         )
       }

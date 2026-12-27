@@ -25,7 +25,12 @@ import {
   type Git,
 } from '../packages/rondo-packager/src/index.ts'
 import { createInvocationReceiptPath, getReleaseSteps, type CheckStep } from './check-registry.ts'
-import { parseGuaranteeEvidenceEntries } from './release-admission.ts'
+import {
+  admitReleaseByDigest,
+  buildQualificationStatement,
+  parseGuaranteeEvidenceEntries,
+  type QualificationGateReceipt,
+} from './release-admission.ts'
 
 // `pnpm release` shows where things stand. `pnpm release patch|minor|major [--rc] [--dry-run]`
 // checks, tags, packages, and copies one release, or changes nothing. `pnpm release finish`
@@ -619,6 +624,35 @@ function copyAndAdvise(
       manifest,
       join(tools.root, 'release', 'release-evidence-manifest.json'),
     )
+    const evidencePath = join(tools.root, 'docs', 'verifiability', 'guarantee-evidence.json')
+    if (existsSync(evidencePath)) {
+      const checkSteps = steps(tools.root).checks
+      const statement = buildQualificationStatement({
+        root: tools.root,
+        version,
+        commit,
+        artifactPaths: [zip],
+        gateReceipts: checkSteps.map((step) => ({
+          id: step.id,
+          status: 'passed',
+          exitCode: 0,
+        })),
+      })
+      const admission = admitReleaseByDigest({
+        root: tools.root,
+        statement,
+        expectedCommit: commit,
+        requiredGateIds: checkSteps.map((step) => step.id),
+      })
+      if (!admission.admitted) {
+        throw new Error(`Artifact digest admission failed: ${admission.failures.join('; ')}`)
+      }
+      writeFileSync(
+        join(tools.root, 'release', 'release-qualification-statement.json'),
+        `${JSON.stringify(statement, null, 2)}\n`,
+        'utf8',
+      )
+    }
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error)
     tools.write(
@@ -678,6 +712,44 @@ function unchanged(tools: Tools, commit: string, when: string): void {
   }
 }
 
+function enforcePreTagAdmission(options: {
+  readonly root: string
+  readonly version: string
+  readonly commit: string
+  readonly checkSteps: readonly Step[]
+}): void {
+  const evidenceRel = join('docs', 'verifiability', 'guarantee-evidence.json')
+  const evidenceAbs = join(options.root, evidenceRel)
+  if (!existsSync(evidenceAbs)) {
+    throw new Error(
+      `Release admission refused before tagging: missing ${evidenceRel}. Restore verified guarantee evidence before releasing.`,
+    )
+  }
+  const gateReceipts: QualificationGateReceipt[] = options.checkSteps.map((step) => ({
+    id: step.id,
+    status: 'passed',
+    exitCode: 0,
+  }))
+  const statement = buildQualificationStatement({
+    root: options.root,
+    version: options.version,
+    commit: options.commit,
+    artifactPaths: [evidenceAbs],
+    gateReceipts,
+  })
+  const decision = admitReleaseByDigest({
+    root: options.root,
+    statement,
+    expectedCommit: options.commit,
+    requiredGateIds: options.checkSteps.map((step) => step.id),
+  })
+  if (!decision.admitted) {
+    throw new Error(
+      `Release admission refused before tagging:\n- ${decision.failures.join('\n- ')}`,
+    )
+  }
+}
+
 function makeRelease(tools: Tools, request: Request, bump: Bump): number {
   const directory = copyTarget(tools, request)
   const repository = readRepository(tools)
@@ -693,7 +765,8 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
   tools.write(
     `${request.dryRun ? 'Dry run: ' : ''}Release ${version} (from ${repository.latest}, ${count}), copied to ${directory ?? 'nowhere'}\n\n${notes.split('\n').slice(2).join('\n')}\n`,
   )
-  if (!steps(tools.root).checks.every((step) => tools.run(step))) {
+  const checkSteps = steps(tools.root).checks
+  if (!checkSteps.every((step) => tools.run(step))) {
     throw new Error('Nothing was released. Fix the checks above, commit, and run it again.')
   }
   if (request.dryRun) {
@@ -707,6 +780,13 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
       `Nothing was released: ${error instanceof Error ? error.message : String(error)}`,
     )
   }
+  // GC-16.1 (SOL-18): Enforce SLSA/in-toto digest admission BEFORE creating the git tag.
+  enforcePreTagAdmission({
+    root: tools.root,
+    version,
+    commit: repository.commit,
+    checkSteps,
+  })
   tools.must(['tag', '-a', tag, '--cleanup=verbatim', '-m', notes, repository.commit])
   // Until the zip is saved, a failure takes the tag back; after, the release stands.
   let zip: string

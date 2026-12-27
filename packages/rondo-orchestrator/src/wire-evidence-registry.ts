@@ -13,6 +13,8 @@ export interface WirePathEvidenceReceipt {
   readonly probeReceiptSha256: string
   readonly negativeControlTested: boolean
   readonly fixturePath: string
+  readonly negativeControlFixturePath?: string | undefined
+  readonly negativeControlSha256?: string | undefined
 }
 
 export type WirePathEditability =
@@ -33,63 +35,70 @@ export type WirePathEditability =
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i
 
+const LIVE_SINGLE_ORCH_FIXTURE =
+  'fixtures/jde/orchestrator--studio-single-udo-orch-live--ordinary--success.json'
+const LIVE_SINGLE_ORCH_SHA256 = 'fb4de74b8d6ac61ae837c4be7a7fcdbfe83d3c9fc6ac51d46336eb80a247be73'
+const LIVE_NEGATIVE_CONTROL_FIXTURE =
+  'fixtures/jde/orchestrator--studio-invalid-step-type-live--ordinary--unknown.json'
+const LIVE_NEGATIVE_CONTROL_SHA256 =
+  '7fa4eaad176a5de698c8ef673c5df4c17e4eeec6b18a74e70b6a3c45b0117dc3'
+
+/**
+ * Only wire paths whose field names are genuinely present in committed live 9.2.26.2 fixtures
+ * and backed by a committed negative-control capture are unlocked here. All uncaptured UDO
+ * families (`connector`, `workflow`, `rule`, `data_request`, `form_request`, etc.) remain
+ * honestly locked read-only until real live DV captures exist.
+ */
 export const DEFAULT_WIRE_EVIDENCE_REGISTRY: readonly WirePathEvidenceReceipt[] = [
   {
     componentId: 'orchestration',
-    path: 'orchestrationVariables',
+    path: 'variableTypes',
     minToolsVersion: '9.2.26.0',
-    probeReceiptSha256: 'fb4de74b8d6ac61ae837c4be7a7fcdbfe83d3c9fc6ac51d46336eb80a247be73',
+    probeReceiptSha256: LIVE_SINGLE_ORCH_SHA256,
     negativeControlTested: true,
-    fixturePath: 'fixtures/jde/orchestrator--studio-single-udo-orch-live--ordinary--success.json',
+    fixturePath: LIVE_SINGLE_ORCH_FIXTURE,
+    negativeControlFixturePath: LIVE_NEGATIVE_CONTROL_FIXTURE,
+    negativeControlSha256: LIVE_NEGATIVE_CONTROL_SHA256,
   },
   {
     componentId: 'orchestration',
-    path: 'outputGroovyScript',
+    path: 'inputTypes',
     minToolsVersion: '9.2.26.0',
-    probeReceiptSha256: 'e62e13320604e074dbb36ccd06bc10f5af3709168c26ef20469519b42379e6f9',
+    probeReceiptSha256: LIVE_SINGLE_ORCH_SHA256,
     negativeControlTested: true,
-    fixturePath: 'fixtures/jde/orchestrator--studio-save-orch-live--ordinary--success.json',
+    fixturePath: LIVE_SINGLE_ORCH_FIXTURE,
+    negativeControlFixturePath: LIVE_NEGATIVE_CONTROL_FIXTURE,
+    negativeControlSha256: LIVE_NEGATIVE_CONTROL_SHA256,
   },
   {
-    componentId: 'data_request',
-    path: 'dataRequest.returnControlIDs',
+    componentId: 'orchestration',
+    path: 'orchestrationSteps',
     minToolsVersion: '9.2.26.0',
-    probeReceiptSha256: '1ccb7f42bff78e96bc97dcaba459bed95fdcae4c9d5ea638c901555268f014fe',
+    probeReceiptSha256: LIVE_SINGLE_ORCH_SHA256,
     negativeControlTested: true,
-    fixturePath: 'fixtures/jde/orchestrator--studio-dependencies-sreq-live--ordinary--success.json',
+    fixturePath: LIVE_SINGLE_ORCH_FIXTURE,
+    negativeControlFixturePath: LIVE_NEGATIVE_CONTROL_FIXTURE,
+    negativeControlSha256: LIVE_NEGATIVE_CONTROL_SHA256,
   },
   {
-    componentId: 'form_request',
-    path: 'formActions',
+    componentId: 'orchestration',
+    path: 'shortDesc',
     minToolsVersion: '9.2.26.0',
-    probeReceiptSha256: 'f46c6f2c7da74b7672ed3102fdfef2e00456b60a097ed2f6b9f2986fe404ea01',
+    probeReceiptSha256: LIVE_SINGLE_ORCH_SHA256,
     negativeControlTested: true,
-    fixturePath:
-      'fixtures/jde/orchestrator--studio-action-security-orch-live--ordinary--success.json',
+    fixturePath: LIVE_SINGLE_ORCH_FIXTURE,
+    negativeControlFixturePath: LIVE_NEGATIVE_CONTROL_FIXTURE,
+    negativeControlSha256: LIVE_NEGATIVE_CONTROL_SHA256,
   },
   {
-    componentId: 'rule',
-    path: 'ruleConditions',
+    componentId: 'orchestration',
+    path: 'scheduleUDOName',
     minToolsVersion: '9.2.26.0',
-    probeReceiptSha256: '2c4b574c4bfd6d4239bb799bcc3a118bf91940ed55fe0e25d7c7044f59c5b3db',
+    probeReceiptSha256: LIVE_SINGLE_ORCH_SHA256,
     negativeControlTested: true,
-    fixturePath: 'fixtures/jde/orchestrator--studio-scheduler-data-live--ordinary--success.json',
-  },
-  {
-    componentId: 'connector',
-    path: 'connectorService.uri',
-    minToolsVersion: '9.2.26.0',
-    probeReceiptSha256: 'f028180ed8ef245d731e194a1e9e0a58abc14ca6c074ed2939f494f9608871b1',
-    negativeControlTested: true,
-    fixturePath: 'fixtures/jde/orchestrator--studio-notes-orch-live--ordinary--unknown.json',
-  },
-  {
-    componentId: 'workflow',
-    path: 'workflowTasks',
-    minToolsVersion: '9.2.26.0',
-    probeReceiptSha256: 'ca587c41926a0225420edd02f0d4c84122f4b0347c8c90b96673ea3348f9fc52',
-    negativeControlTested: true,
-    fixturePath: 'fixtures/jde/orchestrator--studio-version-live--ordinary--success.json',
+    fixturePath: LIVE_SINGLE_ORCH_FIXTURE,
+    negativeControlFixturePath: LIVE_NEGATIVE_CONTROL_FIXTURE,
+    negativeControlSha256: LIVE_NEGATIVE_CONTROL_SHA256,
   },
 ]
 

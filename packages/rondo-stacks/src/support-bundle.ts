@@ -1,7 +1,12 @@
 import { isSensitiveFieldKey, REDACTED_VALUE } from '@tamesystems/jde-wire'
 import type { EnterpriseUser } from '@tamesystems/rondo-host'
 
-import { createSecretBox, serializeSafe, unboxSecret, type SecretBox } from './secret-box.ts'
+import {
+  createSecretBox,
+  serializeSafe,
+  type SecretBox,
+  type SerializeSafeOptions,
+} from './secret-box.ts'
 import type { StackSpec } from './spec.ts'
 import type { ActivityLogEntry, ExecutionNotice } from './stack-session.ts'
 
@@ -53,7 +58,7 @@ export function collectRuntimeSecretBoxes(
 
 function summarizeActiveFilters(
   filters: Readonly<Record<string, unknown>> | undefined,
-  knownSecrets?: readonly string[],
+  safeOpts: SerializeSafeOptions,
 ): string {
   if (filters === undefined) {
     return 'None'
@@ -77,7 +82,7 @@ function summarizeActiveFilters(
       if (isSensitiveFieldKey(key)) {
         return `${key}=${JSON.stringify(REDACTED_VALUE)}`
       }
-      const redacted = serializeSafe(val, { knownSecrets })
+      const redacted = serializeSafe(val, safeOpts)
       return `${key}=${JSON.stringify(redacted)}`
     })
     .join(', ')
@@ -86,11 +91,13 @@ function summarizeActiveFilters(
 /** Generates a paste-ready ServiceNow / Jira diagnostic report from the live Stack session. */
 export function buildSupportBundle(options: SupportBundleOptions): string {
   const { spec, user, activeCardId, activity, notice, activeFilters } = options
-  const unboxed = (options.boxedSecrets ?? []).map((box) => unboxSecret(box, 'ais-auth-header'))
-  const knownSecrets = [...(options.knownSecrets ?? []), ...unboxed]
+  const safeOpts: SerializeSafeOptions = {
+    knownSecrets: options.knownSecrets,
+    boxedSecrets: options.boxedSecrets,
+  }
   const activeCard = spec.cards.find((c) => c.id === activeCardId)
   const ts = options.timestamp ?? new Date().toISOString()
-  const scrub = (text: string) => String(serializeSafe(text, { knownSecrets }))
+  const scrub = (text: string) => String(serializeSafe(text, safeOpts))
   const lines: string[] = [
     `# E1 Stack Support Bundle — ${scrub(spec.meta.title)}`,
     '',
@@ -98,7 +105,7 @@ export function buildSupportBundle(options: SupportBundleOptions): string {
     `- **Stack ID:** \`${scrub(spec.meta.id)}\` (v${spec.version})`,
     `- **Active Card:** ${scrub(activeCard?.title ?? activeCardId)} (\`${scrub(activeCardId)}\`)`,
     `- **JDE User:** ${user.userId ? scrub(user.userId) : '(unknown)'} · **Environment:** ${user.environment ? scrub(user.environment) : '(unknown)'}`,
-    `- **Active Filters:** ${summarizeActiveFilters(activeFilters, knownSecrets)}`,
+    `- **Active Filters:** ${summarizeActiveFilters(activeFilters, safeOpts)}`,
   ]
   if (notice !== undefined) {
     lines.push(

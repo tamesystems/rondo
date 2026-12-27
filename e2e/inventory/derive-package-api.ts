@@ -9,7 +9,6 @@ import { join, resolve } from 'node:path'
 
 const ECOSYSTEM_PREFIXES = ['jde-', 'floor-'] as const
 const ECOSYSTEM_EXACT: ReadonlySet<string> = new Set(['durable-effects', 'jde'])
-const UMBRELLA_ROOT_ONLY_PACKAGES: ReadonlySet<string> = new Set(['@tamesystems/jde'])
 
 const FENCED_TS_RE = /```ts\r?\n([\s\S]*?)```/g
 const STANDARD_EXPORT_RE =
@@ -260,10 +259,7 @@ export function discoverPackageExportEntries(
   if (allEntries.length === 0) {
     throw new PackageApiShapeError(`${pkgName}: publishConfig.exports yielded zero typed entries.`)
   }
-  const audited = UMBRELLA_ROOT_ONLY_PACKAGES.has(pkgName)
-    ? allEntries.filter((entry) => entry.isRoot)
-    : allEntries
-  const sorted = audited.toSorted((a, b) => compareCodePoints(a.specifier, b.specifier))
+  const sorted = allEntries.toSorted((a, b) => compareCodePoints(a.specifier, b.specifier))
   return { packageName: pkgName, entries: sorted }
 }
 

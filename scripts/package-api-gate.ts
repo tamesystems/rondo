@@ -1273,7 +1273,7 @@ function buildIsolatedRunnerSource(
     '    const mod = await import(pathToFileURL(suite.copied).href)',
     '    let list',
     "    if (typeof mod.default === 'function') {",
-    '      list = await mod.default({ definePackageWitness })',
+    '      list = await mod.default({ definePackageWitness, importPackage })',
     '    } else if (Array.isArray(mod.default)) {',
     '      list = mod.default',
     '    } else if (Array.isArray(mod.witnesses)) {',

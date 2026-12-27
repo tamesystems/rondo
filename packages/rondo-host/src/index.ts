@@ -46,6 +46,8 @@ export {
   type StackTrustManifest,
   type TrustManifestBootReadResult,
   type TrustManifestInput,
+  type TrustManifestKeyLifecycleEntry,
+  type TrustManifestKeyState,
   type TrustManifestParseResult,
 } from './trust-manifest.ts'
 

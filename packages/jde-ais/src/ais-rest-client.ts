@@ -1,5 +1,6 @@
 import {
   buildAisOrchestrationUrl,
+  createSecretString,
   isSensitiveFieldKey,
   JdeError,
   mapAisServiceUrl,
@@ -7,6 +8,7 @@ import {
   redactInlineSecrets,
   type AisOrchestrationVersion,
   type ParseAisEndpointOptions,
+  type SecretString,
 } from '@tamesystems/jde-wire'
 
 import type { AisTokenSession } from './ais-auth.ts'
@@ -129,14 +131,18 @@ async function resolveBearerHeader(
   return `Bearer ${token}`
 }
 
-function attachAuthFields(payload: unknown, auth: AisRestAuth): unknown {
+function attachAuthFields(
+  payload: unknown,
+  auth: AisRestAuth,
+  tokenSecret?: SecretString,
+): unknown {
   if (!isPlainRecord(payload)) {
     return payload
   }
   if (auth.mode === 'token') {
     return {
       ...payload,
-      token: auth.session.token,
+      token: tokenSecret !== undefined ? tokenSecret.exposeSecret() : auth.session.token,
       deviceName: auth.session.deviceName,
     }
   }
@@ -183,14 +189,21 @@ async function readOperationResponseText(
   return raw
 }
 
-async function readErrorSummary(response: FetchResponseLike, max?: number): Promise<string> {
+async function readErrorSummary(
+  response: FetchResponseLike,
+  max?: number,
+  knownSecrets?: readonly string[],
+): Promise<string> {
   const text =
     max === undefined
       ? await readBoundedResponseChars(response, ERROR_BODY_CHARS_MAX)
           .then((body) => body.text)
           .catch(() => '')
       : (await readOperationResponseText(response, max)).slice(0, ERROR_BODY_CHARS_MAX)
-  return redactInlineSecrets(`HTTP ${response.status} ${response.statusText ?? ''} ${text}`.trim())
+  return redactInlineSecrets(
+    `HTTP ${response.status} ${response.statusText ?? ''} ${text}`.trim(),
+    knownSecrets,
+  )
 }
 
 async function assertHttpResponseOk(
@@ -198,12 +211,13 @@ async function assertHttpResponseOk(
   authMode: AisRestAuth['mode'],
   onExpired?: (error: AisSessionExpiredError) => void,
   max?: number,
+  knownSecrets?: readonly string[],
 ): Promise<void> {
   if (response.status === 444 || (authMode === 'bearer' && response.status === 401)) {
     reportExpiry(new AisSessionExpiredError(undefined, response.status), onExpired)
   }
   if (!response.ok) {
-    const detail = await readErrorSummary(response, max)
+    const detail = await readErrorSummary(response, max, knownSecrets)
     throw response.status >= 500 ? new OutcomeUnknownError(detail) : new Error(detail)
   }
 }
@@ -214,8 +228,9 @@ async function handleHttpResponse(
   authMode: AisRestAuth['mode'],
   onExpired?: (error: AisSessionExpiredError) => void,
   responseBytesMax?: number,
+  knownSecrets?: readonly string[],
 ): Promise<unknown> {
-  await assertHttpResponseOk(response, authMode, onExpired, responseBytesMax)
+  await assertHttpResponseOk(response, authMode, onExpired, responseBytesMax, knownSecrets)
   const bounded =
     responseBytesMax === undefined
       ? undefined
@@ -329,10 +344,16 @@ function buildJsonOrGetInit(
   payload: unknown,
   headers: Record<string, string>,
   signal: AbortSignalLike,
+  tokenSecret?: SecretString,
 ): { readonly url: string; readonly init: FetchInitLike } {
   if (method === 'GET') {
-    if (auth.mode === 'token' && auth.session.token.trim() !== '') {
-      headers['jde-AIS-Auth'] = auth.session.token
+    if (auth.mode === 'token') {
+      const rawToken = (
+        tokenSecret !== undefined ? tokenSecret.exposeSecret() : auth.session.token
+      ).trim()
+      if (rawToken !== '') {
+        headers['jde-AIS-Auth'] = rawToken
+      }
     }
     return {
       url: appendQueryParams(url, buildQueryParams(payload, auth)),
@@ -345,7 +366,7 @@ function buildJsonOrGetInit(
     init: {
       method: 'POST',
       headers,
-      body: JSON.stringify(attachAuthFields(payload, auth)),
+      body: JSON.stringify(attachAuthFields(payload, auth, tokenSecret)),
       cache: 'no-store',
       credentials: 'omit',
       signal,
@@ -365,6 +386,15 @@ function createRequestExecutor(
   timeoutMs: number,
   onSessionExpired?: (error: AisSessionExpiredError) => void,
 ): RequestExecutor {
+  // Wrap AIS session tokens in an opaque SecretString container so they are only exposed
+  // at the wire AuthSink boundaries and automatically scrubbed from any echoed HTTP errors.
+  const tokenSecret: SecretString | undefined =
+    auth.mode === 'token' && auth.session.token !== ''
+      ? createSecretString(auth.session.token)
+      : undefined
+  const knownSecrets: readonly string[] | undefined =
+    tokenSecret !== undefined ? [tokenSecret.exposeSecret()] : undefined
+
   async function executeRawFetch<T>(
     label: string,
     accept: string,
@@ -417,10 +447,10 @@ function createRequestExecutor(
       buildInit,
       async (response) => {
         if (download) {
-          await assertHttpResponseOk(response, auth.mode, onSessionExpired, max)
+          await assertHttpResponseOk(response, auth.mode, onSessionExpired, max, knownSecrets)
           return readBinaryBody(response, label, max, onSessionExpired)
         }
-        return handleHttpResponse(response, label, auth.mode, onSessionExpired, max)
+        return handleHttpResponse(response, label, auth.mode, onSessionExpired, max, knownSecrets)
       },
       dispatchOptions,
     )
@@ -430,7 +460,8 @@ function createRequestExecutor(
     sendRequest(url, method, payload, label, dispatchOptions) {
       return executeFetch(
         label,
-        (headers, signal) => buildJsonOrGetInit(auth, url, method, payload, headers, signal),
+        (headers, signal) =>
+          buildJsonOrGetInit(auth, url, method, payload, headers, signal, tokenSecret),
         dispatchOptions,
         dispatchOptions?.responseType === 'binary',
       )
@@ -448,7 +479,7 @@ function createRequestExecutor(
           }))
           const built = buildMultipartPayload(
             payloadField,
-            JSON.stringify(attachAuthFields(payload, auth)),
+            JSON.stringify(attachAuthFields(payload, auth, tokenSecret)),
             mapped,
           )
           if (built.contentType !== undefined) {
