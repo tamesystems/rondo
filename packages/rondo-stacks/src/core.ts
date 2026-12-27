@@ -664,6 +664,18 @@ export {
   type InspectorTier,
 } from './inspector-descriptors.ts'
 export {
+  CORE_JDE_ORCHESTRATION_CONTRACTS,
+  generateSetupKitContractManifest,
+  getJdeOrchestrationContract,
+  validateOrchestrationContractPayload,
+  type ContractPayloadValidationResult,
+  type JdeContractConfirmationRule,
+  type JdeContractFieldSpec,
+  type JdeContractFieldType,
+  type JdeOrchestrationContract,
+  type SetupKitContractManifestEntry,
+} from './jde-contract-registry.ts'
+export {
   addExactDecimals,
   assembleVerifiedBase64PdfChunks,
   compareExactDecimals,

@@ -1,3 +1,8 @@
+import { isWirePathEditable as isStaticSchemaWirePathEditable } from '@tamesystems/jde-orchestrator'
+import type { StudioComponentId } from '@tamesystems/jde-orchestrator/studio'
+
+import { isWirePathEditable as isEvidenceWirePathEditable } from './wire-evidence-registry.ts'
+
 export {
   MASKED_SERVER_SECRET_LABEL,
   ORCHESTRATION_INPUT_TYPES,
@@ -21,7 +26,6 @@ export {
   getStepKindSpec,
   isMaskedServerSecret,
   isValidNativeWireStepType,
-  isWirePathEditable,
   isWirePathKnown,
   isWirePathVerified,
   lintOrchestrationDocument,
@@ -66,3 +70,19 @@ export {
   type WireTreeDiffEntry,
   type WireTreeDiffKind,
 } from '@tamesystems/jde-orchestrator'
+
+/**
+ * Unified wire-path editability gate: when `toolsVersion` is supplied, enforces the Tools-versioned
+ * `DEFAULT_WIRE_EVIDENCE_REGISTRY` fail-closed (unknown/unsupported Tools versions or uncaptured
+ * paths stay read-only); when omitted (legacy static schema queries), falls back to schema check.
+ */
+export function isWirePathEditable(
+  componentId: StudioComponentId,
+  path: string,
+  toolsVersion?: string,
+): boolean {
+  if (toolsVersion !== undefined) {
+    return isEvidenceWirePathEditable(componentId, path, toolsVersion).editable
+  }
+  return isStaticSchemaWirePathEditable(componentId, path)
+}

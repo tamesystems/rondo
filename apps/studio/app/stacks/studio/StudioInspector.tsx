@@ -2,6 +2,7 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
+  BEHAVIORAL_INSPECTOR_DESCRIPTORS,
   findBlockInTree,
   type ActionButtonSpec,
   type FormFieldSpec,
@@ -667,7 +668,28 @@ export function StudioInspector(handle: Handle<StudioInspectorProps>) {
             />
           ) : null}
         </div>
-        <div mix={body}>{resolved.body}</div>
+        <div mix={body}>
+          {resolved.body}
+          {tab === 'advanced' ? (
+            <section
+              aria-label="Behavioral schema descriptors"
+              data-inspector-descriptors="true"
+              data-descriptor-count={String(BEHAVIORAL_INSPECTOR_DESCRIPTORS.length)}
+              mix={descriptorSummaryBox}
+            >
+              <span mix={descriptorSummaryTitle}>
+                Schema-driven behavioral fields ({BEHAVIORAL_INSPECTOR_DESCRIPTORS.length})
+              </span>
+              <ul mix={descriptorSummaryList}>
+                {BEHAVIORAL_INSPECTOR_DESCRIPTORS.map((desc) => (
+                  <li key={desc.path} mix={descriptorSummaryItem}>
+                    <strong>{desc.label}</strong> ({desc.tier}) — <code>{desc.path}</code>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+        </div>
       </aside>
     )
   }
@@ -741,6 +763,35 @@ const actionDivider = css({
   height: '14px',
   margin: '0 3px',
   background: color.border,
+})
+
+const descriptorSummaryBox = css({
+  marginTop: '14px',
+  padding: '10px 12px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  display: 'grid',
+  gap: '6px',
+})
+
+const descriptorSummaryTitle = css({
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  color: color.textSecondary,
+})
+
+const descriptorSummaryList = css({
+  margin: 0,
+  paddingLeft: '16px',
+  display: 'grid',
+  gap: '4px',
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
+})
+
+const descriptorSummaryItem = css({
+  lineHeight: 1.35,
 })
 
 const iconActionBtn = css({

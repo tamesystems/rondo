@@ -497,6 +497,7 @@ describe('Phase 12 — Last-mile mobile wiring (offline UI, camera scan, ZPL pri
     )
     expect(await btDriver.printZpl({ label: 'Test', zpl: '^XA^FDTEST^FS^XZ', copies: 1 })).toEqual({
       acknowledged: false,
+      detail: 'Sent to printer (unconfirmed)',
     })
     expect(sendZplBluetooth).toHaveBeenCalledWith('AA:BB:CC:DD:EE:FF', '^XA^FDTEST^FS^XZ')
 

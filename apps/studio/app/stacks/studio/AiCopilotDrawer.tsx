@@ -26,6 +26,7 @@ import {
   DetailDrawer,
   font,
   Icon,
+  ModalDialog,
   muted,
   requestRender,
   SelectField,
@@ -38,6 +39,7 @@ import {
 import { redactBusinessValue } from '../causal-debug.ts'
 import type { SimulatorCallTrace } from '../RunSimulatorBar.tsx'
 import { buildSelectiveProposalSpec } from './copilot-diff.ts'
+import { modalHint, promptPre } from './visual-studio-styles.ts'
 
 export interface AiCopilotDrawerProps {
   readonly spec: StackSpec
@@ -899,6 +901,37 @@ function renderCopilotDrawerContent(options: {
           })
         : null}
     </div>
+  )
+}
+
+export function renderAiPromptModal(
+  spec: StackSpec,
+  copied: boolean,
+  onCopy: () => void,
+  onClose: () => void,
+): RemixNode {
+  const prompt = buildStackCatalogPrompt({ currentSpec: spec })
+  return (
+    <ModalDialog
+      title="AI catalog prompt"
+      onCancel={onClose}
+      footer={
+        <>
+          <Button size="sm" variant="secondary" onPress={onClose}>
+            Close
+          </Button>
+          <Button size="sm" variant="primary" onPress={onCopy}>
+            {copied ? 'Copied prompt' : 'Copy prompt'}
+          </Button>
+        </>
+      }
+    >
+      <p mix={[muted, modalHint]}>
+        Paste this prompt into an AI assistant to generate a ready-to-import app definition for your
+        JD Edwards orchestrations.
+      </p>
+      <pre mix={promptPre}>{prompt}</pre>
+    </ModalDialog>
   )
 }
 

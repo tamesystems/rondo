@@ -1,6 +1,15 @@
 import { assertNever, jdeEquals, type EnterpriseUser } from '@tamesystems/rondo-host'
 
 import { classifyTemplateToken, TEMPLATE_TOKEN_RE } from './binding-refs.ts'
+import {
+  addExactDecimals,
+  formatExactDecimal,
+  multiplyExactDecimals,
+  parseExactDecimal,
+  subExactDecimals,
+  sumExactDecimals,
+  type ExactDecimal,
+} from './exact-field-codec.ts'
 import type { HostOperatingContext } from './host-controller.ts'
 import type { TagQuality, TagSnapshot } from './ignition-tags.ts'
 import type { BindingExpr, PredicateExpr, TagBindingSpec, TodayExprSpec } from './spec.ts'
@@ -197,6 +206,51 @@ function evaluateDerived(name: string, ctx: EvalContext, visiting?: ReadonlySet<
   return evaluateExprInternal(def, ctx, nextVisiting)
 }
 
+function finiteExactNumber(res: ExactDecimal): number | undefined {
+  const num = Number(formatExactDecimal(res))
+  if (!Number.isFinite(num)) {
+    return undefined
+  }
+  return Object.is(num, -0) ? 0 : num
+}
+
+function tryExactMath(
+  op: 'add' | 'sub' | 'mul',
+  leftRaw: unknown,
+  rightRaw: unknown,
+): number | undefined {
+  const a = parseExactDecimal(leftRaw, { allowCurrencyAndCommas: true })
+  const b = parseExactDecimal(rightRaw, { allowCurrencyAndCommas: true })
+  if (a.kind !== 'valid' || b.kind !== 'valid') {
+    return undefined
+  }
+  let res: ExactDecimal
+  if (op === 'add') {
+    res = addExactDecimals(a.value, b.value)
+  } else if (op === 'sub') {
+    res = subExactDecimals(a.value, b.value)
+  } else {
+    res = multiplyExactDecimals(a.value, b.value)
+  }
+  return finiteExactNumber(res)
+}
+
+function tryExactSumRows(
+  rows: readonly Readonly<Record<string, unknown>>[],
+  field: string,
+): number | undefined {
+  const exactValues: ExactDecimal[] = []
+  for (const row of rows) {
+    const parsed = parseExactDecimal(readPath(row, field), { allowCurrencyAndCommas: true })
+    if (parsed.kind === 'valid') {
+      exactValues.push(parsed.value)
+    } else if (parsed.kind === 'invalid') {
+      return undefined
+    }
+  }
+  return finiteExactNumber(sumExactDecimals(exactValues))
+}
+
 function evaluateMathExpr(
   math: {
     readonly op: 'add' | 'sub' | 'mul' | 'div'
@@ -206,12 +260,16 @@ function evaluateMathExpr(
   ctx: EvalContext,
   visiting?: ReadonlySet<string>,
 ): number | null {
-  const left = parseDecimal(evaluateExprInternal(math.left, ctx, visiting), {
-    allowCurrencyAndCommas: true,
-  })
-  const right = parseDecimal(evaluateExprInternal(math.right, ctx, visiting), {
-    allowCurrencyAndCommas: true,
-  })
+  const leftVal = evaluateExprInternal(math.left, ctx, visiting)
+  const rightVal = evaluateExprInternal(math.right, ctx, visiting)
+  if (math.op !== 'div') {
+    const exact = tryExactMath(math.op, leftVal, rightVal)
+    if (exact !== undefined) {
+      return exact
+    }
+  }
+  const left = parseDecimal(leftVal, { allowCurrencyAndCommas: true })
+  const right = parseDecimal(rightVal, { allowCurrencyAndCommas: true })
   if (left.kind !== 'number' || right.kind !== 'number') {
     return null
   }
@@ -255,6 +313,10 @@ function evaluateCollectionExpr(
       where !== undefined
         ? rows.filter((row) => evaluatePredicate(where, { ...ctx, item: row }))
         : rows
+    const exactSum = tryExactSumRows(matched, expr.$sum.field)
+    if (exactSum !== undefined) {
+      return exactSum
+    }
     return aggregate(matched, 'sum', (row) => readPath(row, expr.$sum.field), {
       allowCurrencyAndCommas: true,
     })

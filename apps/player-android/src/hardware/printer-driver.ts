@@ -1,6 +1,7 @@
 import { NativeModules, PermissionsAndroid, Platform } from 'react-native'
 
 import type { LabelPrinterDriver } from '@tamesystems/floor-io/zpl'
+import { classifyThermalPrintDelivery } from '@tamesystems/rondo-stacks/core'
 import {
   createNativeLabelPrinterDriver,
   DEFAULT_ZPL_TCP_PORT,
@@ -150,7 +151,7 @@ export function createAndroidLabelPrinterDriver(
     readonly timeoutMs?: number | undefined
   },
 ): LabelPrinterDriver {
-  return createNativeLabelPrinterDriver(getSettings, {
+  const baseDriver = createNativeLabelPrinterDriver(getSettings, {
     bluetoothIdentifierKind: bluetoothIdentifierKind(),
     getNativeModule: () => readNativePrinterModule(options?.nativeModule),
     timeoutMs: options?.timeoutMs,
@@ -159,4 +160,19 @@ export function createAndroidLabelPrinterDriver(
     unavailableModuleMessage:
       'Native E1LabelPrinter module is unavailable on this runtime. Build the Android native binary via expo prebuild or EAS.',
   })
+  return {
+    async printZpl(request) {
+      const receipt = await baseDriver.printZpl(request)
+      const settings = getSettings()
+      const verdict = classifyThermalPrintDelivery({
+        transport: settings?.transport === 'bluetooth' ? 'bluetooth-spp' : 'tcp-9100',
+        bytesSent: true,
+        hostVerifyHvConfirmed: receipt.acknowledged,
+      })
+      return {
+        acknowledged: verdict.confirmed,
+        detail: receipt.detail ?? verdict.displayLabel,
+      }
+    },
+  }
 }

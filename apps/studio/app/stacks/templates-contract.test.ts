@@ -9,6 +9,7 @@ import {
 import {
   classifyJdeMutationOutcome,
   compileExecutablePlanAsync,
+  getJdeOrchestrationContract,
   hasLintErrors,
   isCompiledExecutablePlan,
   lintStackSpecForPublish,
@@ -29,8 +30,8 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('Studio template & mock JDE contract guard', () => {
-  it('parses all 23 shipped templates through the total StackSpec validator', () => {
-    expect(STACK_TEMPLATES).toHaveLength(23)
+  it('parses all 29 shipped templates through the total StackSpec validator', () => {
+    expect(STACK_TEMPLATES).toHaveLength(29)
     for (const template of STACK_TEMPLATES) {
       const spec = template.build(new Set())
       const parsed = parseStackSpec(spec)
@@ -67,7 +68,7 @@ describe('Studio template & mock JDE contract guard', () => {
     expect(failures, failures.join('\n\n')).toEqual([])
   })
 
-  it('GC-9.3: every mutation binding across all 23 shipped templates rejects bare SUCCESS and rowsUpdated: 0 to unknown and confirms on offline mock proof', async () => {
+  it('GC-9.3: every mutation binding across all 29 shipped templates rejects bare SUCCESS and rowsUpdated: 0 to unknown and confirms on offline mock proof', async () => {
     const e1 = createOfflineEnterpriseOne('CONTRACT_USER')
     let mutationCount = 0
     for (const template of STACK_TEMPLATES) {
@@ -99,7 +100,24 @@ describe('Studio template & mock JDE contract guard', () => {
           zeroRows.status,
           `Template "${template.id}" mutation "${key}" must NOT confirm rowsUpdated: 0`,
         ).toBe('unknown')
-        const mockReply = await e1.client.invoke(binding.name, { inputs: [] })
+        const contract = getJdeOrchestrationContract(binding.name)
+        const sampleByType: Record<string, unknown> = {
+          number: 1,
+          boolean: true,
+          array: [],
+          decimal: '1.00',
+          date: '2026-01-15',
+          string: 'SAMPLE-1001',
+        }
+        const samplePayload: Record<string, unknown> =
+          contract === undefined
+            ? { inputs: [] }
+            : Object.fromEntries(
+                contract.inputs
+                  .filter((f) => f.required)
+                  .map((f) => [f.name, sampleByType[f.type] ?? 'SAMPLE-1001']),
+              )
+        const mockReply = await e1.client.invoke(binding.name, samplePayload)
         const mockOutcome = classifyJdeMutationOutcome(
           mockReply,
           false,
@@ -111,7 +129,7 @@ describe('Studio template & mock JDE contract guard', () => {
         ).toBe('success')
       }
     }
-    expect(mutationCount).toBeGreaterThanOrEqual(28)
+    expect(mutationCount).toBeGreaterThanOrEqual(33)
   })
 
   it('every dataService template returns non-empty matching rows in Offline Sandbox and wires queryConditions', async () => {

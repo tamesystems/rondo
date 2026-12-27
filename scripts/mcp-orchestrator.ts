@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import {
   analyzeJdeGroovyScript,
   analyzeOrchestrationGraph,
+  applyOverlayPolicyToComparison,
   compareEnvironmentChain,
   compareEnvironmentClosure,
   createUnderstandEngine,
@@ -16,6 +17,7 @@ import {
   verifyOrchestratorWorkspace,
   type GitUdoRecord,
   type LogicExtensionDoc,
+  type OverlayPolicy,
   type StudioReadClient,
   type StudioUdoType,
 } from '../packages/rondo-orchestrator/src/core.ts'
@@ -51,6 +53,16 @@ export interface OrchestratorMcpResponse {
   readonly id: string | number | null
   readonly result?: unknown
   readonly error?: { readonly code: number; readonly message: string } | undefined
+}
+
+function resolveOptionalOverlay(
+  comparison: Awaited<ReturnType<typeof compareEnvironmentClosure>>,
+  rawPolicy: unknown,
+) {
+  if (typeof rawPolicy !== 'object' || rawPolicy === null) {
+    return undefined
+  }
+  return applyOverlayPolicyToComparison(comparison, rawPolicy as OverlayPolicy)
 }
 
 const SAMPLE_PROPERTY = {
@@ -541,9 +553,11 @@ const STUDIO_TOOLS: Readonly<Record<string, (call: StudioCall) => Promise<Studio
         maxDepth,
         strictReadiness,
       })
+      const overlay = resolveOptionalOverlay(comparison, args['overlayPolicy'])
       return {
         payload: {
           ...comparison,
+          ...(overlay !== undefined ? { overlay } : {}),
           cncReportMarkdown: formatCncCompareReportMarkdown(comparison),
           targetConnection: target.connection,
         },

@@ -27,7 +27,14 @@ import {
   type TagWriteResult,
 } from '@tamesystems/rondo-stacks/core'
 
-// Ignition Perspective runtime environment:
+import {
+  createStationFenceCoordinator,
+  verifyGatewayTagSnapshot,
+  type HeartbeatSample,
+  type ServerSnapshotGuardResult,
+  type ServerTagReading,
+  type StationFenceCoordinator,
+} from './gateway-cps-coordinator.ts'
 // - `createPerspectiveTagBridge`: adapts Designer `props.tagInputs` + `writeTag` delegate into `StackTagBridge`
 // - `createIgnitionRuntimeEnv`: wires strict Gateway SQLite CAS + native prefix `list`
 //   (`/data/e1-stacks/checkpoints/*`) and operation-bound server-fenced Gateway lock leases.
@@ -47,18 +54,24 @@ export type PerspectiveTagInputMap = Readonly<
 
 export interface PerspectiveTagBridge extends StackTagBridge {
   syncInputs(inputs: PerspectiveTagInputMap | undefined): void
+  verifySnapshot(options: {
+    readonly previousHeartbeat: HeartbeatSample | undefined
+    readonly currentHeartbeat: HeartbeatSample
+    readonly maxHeartbeatAgeMs: number
+    readonly nowMs: number
+    readonly serverTags: Readonly<Record<string, ServerTagReading>>
+  }): ServerSnapshotGuardResult
 }
 
-export interface IgnitionRuntimeEnv extends StackRuntimeEnv {}
+export interface IgnitionRuntimeEnv extends StackRuntimeEnv {
+  readonly stationFence?: StationFenceCoordinator | undefined
+}
 
 export type IgnitionTrustConfigResult =
   | { readonly status: 'absent' }
   | {
       readonly status: 'ok'
-      readonly verifyOptions: {
-        readonly publicKeys: Readonly<Record<string, string>>
-        readonly allowedEnvironments: readonly string[]
-      }
+      readonly verifyOptions: ReturnType<typeof trustManifestToVerifyOptions>
     }
   | { readonly status: 'invalid'; readonly error: string }
 
@@ -287,6 +300,16 @@ export function createPerspectiveTagBridge(
       for (const listener of Array.from(listeners)) {
         listener()
       }
+    },
+    verifySnapshot(verifyOpts) {
+      const browserTagInputs: Record<string, unknown> = {}
+      for (const [k, entry] of Object.entries(snapshot)) {
+        browserTagInputs[k] = entry.value
+      }
+      return verifyGatewayTagSnapshot({
+        ...verifyOpts,
+        browserTagInputs,
+      })
     },
     async writeTag(tagKey: string, value: unknown): Promise<TagWriteResult> {
       if (onWriteTag === undefined) {
@@ -1195,6 +1218,7 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): Ig
     lockPrefix: IGNITION_LOCK_PREFIX,
     durability: 'strict',
   })
+  const stationFence = createStationFenceCoordinator(options.stationKey)
   return {
     ...base,
     targetIdentity,
@@ -1203,5 +1227,6 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): Ig
     journalStore: gatewayJournalStore,
     tagBridge: options.tagBridge,
     isGatewayConnected: options.isGatewayConnected,
+    stationFence,
   }
 }

@@ -14,6 +14,7 @@ import {
   compileMediaObjectUploadIntent,
   createFleetTelemetryCollector,
   createPreparedDispatchUnit,
+  createSingleFlightAuthCoordinator,
   createStackHostController,
   createWatchlistAlertMonitor,
   dispatchPreparedMutation,
@@ -1123,6 +1124,7 @@ function useAndroidHostLifecycle(options: {
   ) => void
 }) {
   const hostControllerRef = useRef<StackHostController | undefined>(undefined)
+  const authCoordinatorRef = useRef(createSingleFlightAuthCoordinator())
   const [operatingContext, setOperatingContext] = useState<HostOperatingContext>(
     options.initialOperatingContext ?? {},
   )
@@ -1161,12 +1163,15 @@ function useAndroidHostLifecycle(options: {
     setReauthBusy(true)
     setReauthError(undefined)
     try {
-      const renewed = await task()
-      const prevEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
-      hostControllerRef.current?.completeReauth(renewed.enterpriseOne)
-      const nextEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
-      options.onSessionRenewed(renewed.enterpriseOne, renewed.session, nextEpoch !== prevEpoch)
-      setReauthReason(undefined)
+      await authCoordinatorRef.current.handleHttp444(async () => {
+        const renewed = await task()
+        const prevEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
+        hostControllerRef.current?.completeReauth(renewed.enterpriseOne)
+        const nextEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
+        options.onSessionRenewed(renewed.enterpriseOne, renewed.session, nextEpoch !== prevEpoch)
+        setReauthReason(undefined)
+        return true
+      })
     } catch (caught: unknown) {
       setReauthError(caught instanceof Error ? caught.message : 'Unable to renew session.')
     } finally {

@@ -12,7 +12,9 @@ import {
 import type { JdeOutcomeStatus } from './classify.ts'
 import { compileUbeSubmitIntent, executeIntent } from './durable-write-capability.ts'
 import type { SessionExecutionEnvelope } from './execution-envelope.ts'
+import { assembleVerifiedBase64PdfChunks, type Base64PdfChunk } from './exact-field-codec.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
+import { invokeQuery } from './invoke-binding.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 
 // Internal UBE (Batch Application) submission, bounded status polling, and isolated PDF download controller.
@@ -336,6 +338,8 @@ export async function fetchSessionUbePdf(
     readonly executionServer: string
     readonly reportName?: string | undefined
     readonly reportVersion?: string | undefined
+    /** Optional Classic Page chunked base64 PDF orchestration fallback when JSON proxy rejects binary. */
+    readonly chunkedPdfOrchestration?: string | undefined
   },
 ): Promise<UbePdfDownloadResult | undefined> {
   const e1 = host.getEnterpriseOne()
@@ -355,6 +359,68 @@ function formatUbePdfError(caught: unknown): string {
   return msg
 }
 
+async function fetchChunkedClassicPagePdf(
+  host: SessionControllerHost,
+  orchestration: string,
+  request: {
+    readonly jobNumber: string
+    readonly executionServer: string
+    readonly reportName?: string | undefined
+    readonly reportVersion?: string | undefined
+  },
+): Promise<UbePdfFetchOutcome> {
+  const e1 = host.getEnterpriseOne()
+  if (e1 === undefined) {
+    return { ok: false, error: 'EnterpriseOne session is unavailable for chunked PDF download.' }
+  }
+  const invoked = await invokeQuery(
+    e1,
+    {
+      name: orchestration,
+      label: 'Download chunked PDF',
+      mode: 'query',
+      inputFormat: 'generic',
+    },
+    {
+      jobNumber: request.jobNumber,
+      executionServer: request.executionServer,
+      ...(request.reportName !== undefined ? { reportName: request.reportName } : {}),
+      ...(request.reportVersion !== undefined ? { reportVersion: request.reportVersion } : {}),
+    },
+  )
+  if (invoked.kind !== 'replied') {
+    return {
+      ok: false,
+      error: invoked.thrown.message,
+    }
+  }
+  const reply = invoked.reply as {
+    readonly chunks?: readonly Base64PdfChunk[] | undefined
+    readonly sha256Hex?: string | undefined
+    readonly fileName?: string | undefined
+  }
+  if (!Array.isArray(reply?.chunks) || typeof reply.sha256Hex !== 'string') {
+    return {
+      ok: false,
+      error: 'Chunked PDF orchestration reply is missing verified chunks or sha256Hex.',
+    }
+  }
+  const assembled = await assembleVerifiedBase64PdfChunks({
+    chunks: reply.chunks,
+    expectedSha256Hex: reply.sha256Hex,
+  })
+  if (!assembled.ok) {
+    return { ok: false, error: assembled.message }
+  }
+  const fallbackName = `${request.reportName ?? 'UBE'}_${request.jobNumber}.pdf`
+  return {
+    ok: true,
+    fileName:
+      typeof reply.fileName === 'string' && reply.fileName.trim() ? reply.fileName : fallbackName,
+    dataUri: assembled.dataUri,
+  }
+}
+
 export async function downloadSessionUbePdf(
   host: SessionControllerHost,
   request: Parameters<typeof fetchSessionUbePdf>[1],
@@ -370,6 +436,10 @@ export async function downloadSessionUbePdf(
     }
     return { ok: true, fileName: fetched.fileName, dataUri: fetched.dataUri }
   } catch (caught: unknown) {
+    const msg = formatUbeStageError(caught)
+    if (CLASSIC_PAGE_JSON_PROXY_RE.test(msg) && request.chunkedPdfOrchestration?.trim()) {
+      return fetchChunkedClassicPagePdf(host, request.chunkedPdfOrchestration.trim(), request)
+    }
     return { ok: false, error: formatUbePdfError(caught) }
   }
 }

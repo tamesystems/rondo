@@ -18,7 +18,11 @@ import {
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
 
-import { markOfflineMockEnterpriseOne } from '@tamesystems/rondo-stacks'
+import {
+  getJdeOrchestrationContract,
+  markOfflineMockEnterpriseOne,
+  validateOrchestrationContractPayload,
+} from '@tamesystems/rondo-stacks'
 
 const SAMPLE_DISCOVER_REPLY = {
   orchestrations: [
@@ -455,6 +459,54 @@ const STATIC_DEMO_REPLIES: Readonly<Record<string, unknown>> = {
   },
 }
 
+function extractMockInputRecord(payload: unknown): Record<string, unknown> {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    return {}
+  }
+  const rec = payload as Record<string, unknown>
+  if (Array.isArray(rec['inputs'])) {
+    const out: Record<string, unknown> = {}
+    for (const item of rec['inputs']) {
+      if (typeof item === 'object' && item !== null && 'name' in item) {
+        const entry = item as { readonly name?: unknown; readonly value?: unknown }
+        if (typeof entry.name === 'string' && entry.name.trim() !== '') {
+          out[entry.name] = entry.value
+        }
+      }
+    }
+    return out
+  }
+  return rec
+}
+
+function buildContractMockReply(orchestration: string, payload: unknown): unknown {
+  const contract = getJdeOrchestrationContract(orchestration)
+  if (contract === undefined) {
+    return undefined
+  }
+  const inputRec = extractMockInputRecord(payload)
+  const validation = validateOrchestrationContractPayload(orchestration, inputRec)
+  if (!validation.ok) {
+    return {
+      status: 'ERROR',
+      message: validation.errors.join(' '),
+    }
+  }
+  if (contract.mode === 'query') {
+    const rows: Record<string, unknown>[] = []
+    return { rows, rowset: rows, jde__status: 'SUCCESS' }
+  }
+  const out: Record<string, unknown> = {
+    jde__status: 'SUCCESS',
+    rowsUpdated: 1,
+    affectedRows: 1,
+  }
+  for (const key of contract.confirmationEvidence?.requiredKeys ?? []) {
+    out[key] = `MOCK-${orchestration.slice(-6)}-001`
+  }
+  return out
+}
+
 function mockInvoke(orchestration: string, payload: unknown, strictUnknown = false): unknown {
   const serialized = JSON.stringify(payload ?? {})
   if (serialized.includes('FAIL')) {
@@ -462,6 +514,10 @@ function mockInvoke(orchestration: string, payload: unknown, strictUnknown = fal
   }
   if (serialized.includes('WARN')) {
     return { status: 'WARNING', message: 'Simulated EnterpriseOne Continue on Error warning.' }
+  }
+  const contractReply = buildContractMockReply(orchestration, payload)
+  if (contractReply !== undefined) {
+    return contractReply
   }
   const directReply =
     MOCK_TEMPLATE_QUERY_REPLIES[orchestration] ??

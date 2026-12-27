@@ -33,8 +33,6 @@ import {
   pickerIconWrap,
   pickerOptTitle,
   pickerOptDesc,
-  modalHint,
-  promptPre,
   livePreviewStrip,
   livePreviewLabel,
   livePreviewControls,
@@ -67,6 +65,8 @@ import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
   fetchJargonLabels,
+  type AiCopilotProvider,
+  type DiscoveredOrchestration,
   type EnterpriseOne,
   type OrchestrationClient,
 } from '@tamesystems/rondo-host'
@@ -110,7 +110,6 @@ import {
   color,
   Icon,
   ModalDialog,
-  muted,
   observeResize,
   requestRender,
   SegmentedControl,
@@ -124,7 +123,7 @@ import {
   AddOrchestrationModal,
   applyDetectedOrchestrationToSpec,
 } from './AddOrchestrationModal.tsx'
-import { AiCopilotDrawer } from './AiCopilotDrawer.tsx'
+import { AiCopilotDrawer, renderAiPromptModal } from './AiCopilotDrawer.tsx'
 import {
   BLOCK_CATALOG,
   BLOCK_CATEGORIES,
@@ -229,6 +228,8 @@ interface VisualStudioProps {
   readonly initialPanel?: StudioInitialPanel | undefined
   readonly initialFocusMode?: boolean | undefined
   readonly lastFailedTrace?: SimulatorCallTrace | undefined
+  readonly allowedProviders?: readonly AiCopilotProvider[] | undefined
+  readonly discoveredOrchestrations?: readonly DiscoveredOrchestration[] | undefined
   readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly onChange: (spec: StackSpec) => void
   readonly stackActions?: StackLifecycleActions | undefined
@@ -347,37 +348,6 @@ function renderBlockPicker(
           )
         })}
       </div>
-    </ModalDialog>
-  )
-}
-
-function renderAiPromptModal(
-  spec: StackSpec,
-  copied: boolean,
-  onCopy: () => void,
-  onClose: () => void,
-): RemixNode {
-  const prompt = buildStackCatalogPrompt({ currentSpec: spec })
-  return (
-    <ModalDialog
-      title="AI catalog prompt"
-      onCancel={onClose}
-      footer={
-        <>
-          <Button size="sm" variant="secondary" onPress={onClose}>
-            Close
-          </Button>
-          <Button size="sm" variant="primary" onPress={onCopy}>
-            {copied ? 'Copied prompt' : 'Copy prompt'}
-          </Button>
-        </>
-      }
-    >
-      <p mix={[muted, modalHint]}>
-        Paste this prompt into an AI assistant to generate a ready-to-import app definition for your
-        JD Edwards orchestrations.
-      </p>
-      <pre mix={promptPre}>{prompt}</pre>
     </ModalDialog>
   )
 }
@@ -2877,6 +2847,8 @@ function renderAiStudioOverlays(
   lastFailedTrace: SimulatorCallTrace | undefined,
   onCommitSpec: (next: StackSpec) => void,
   onRender: () => void,
+  allowedProviders?: readonly AiCopilotProvider[],
+  discoveredOrchestrations?: readonly DiscoveredOrchestration[],
 ): RemixNode {
   const overlay = st.activeOverlay
   if (overlay.kind === 'aiPrompt') {
@@ -2918,6 +2890,8 @@ function renderAiStudioOverlays(
         spec={spec}
         selection={st.selection}
         lastFailedTrace={lastFailedTrace}
+        allowedProviders={allowedProviders}
+        discoveredOrchestrations={discoveredOrchestrations}
         ghostPreviewActive={
           st.copilotGhostPreview !== undefined &&
           isSameDocumentRevision(
@@ -3066,6 +3040,8 @@ function renderStudioOverlays(options: {
   readonly enterpriseOne: EnterpriseOne
   readonly metadataFacade: StudioJdeMetadataFacade
   readonly lastFailedTrace?: SimulatorCallTrace | undefined
+  readonly allowedProviders?: readonly AiCopilotProvider[] | undefined
+  readonly discoveredOrchestrations?: readonly DiscoveredOrchestration[] | undefined
   readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly onSelect: (next: StackSelection) => void
   readonly onPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
@@ -3137,6 +3113,8 @@ function renderStudioOverlays(options: {
         options.lastFailedTrace,
         options.onCommitSpec,
         options.onRender,
+        options.allowedProviders,
+        options.discoveredOrchestrations,
       )}
       {overlay.kind === 'snapshots' ? (
         <SnapshotsModal
@@ -4281,6 +4259,8 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           enterpriseOne,
           metadataFacade: activeMetadataFacade,
           lastFailedTrace: handle.props.lastFailedTrace,
+          allowedProviders: handle.props.allowedProviders,
+          discoveredOrchestrations: handle.props.discoveredOrchestrations,
           onOpenInOrchestrator: handle.props.onOpenInOrchestrator,
           onSelect: setSelection,
           onPatch: applyPatch,

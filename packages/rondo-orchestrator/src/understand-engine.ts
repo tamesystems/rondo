@@ -21,6 +21,7 @@ import {
   buildCatalogReverseDependencyIndex,
   extractJdeFootprint,
   type CatalogCaller,
+  type CatalogReverseDependencyIndex,
   type JdeObjectTouchpoint,
 } from './explorer.ts'
 import {
@@ -161,6 +162,7 @@ export interface UnderstandEngineOptions {
 
 export interface UnderstandEngine {
   readUdoIsolated(target: UnderstandTarget): Promise<IsolatedUdoReadResult>
+  scanReverseDependencyIndex(): Promise<CatalogReverseDependencyIndex>
   callers(target: UnderstandTarget): Promise<UnderstandCallersResult>
   footprint(target: UnderstandTarget): Promise<UnderstandFootprintResult>
   impact(
@@ -645,6 +647,7 @@ export function createUnderstandEngine(
 
   return {
     readUdoIsolated: (target) => loadUdoWithPermissionIsolation(client, target),
+    scanReverseDependencyIndex: () => buildCatalogReverseDependencyIndex(client),
     callers,
     footprint,
     impact,

@@ -1,6 +1,7 @@
 import { createUniqueId, type StackSpec } from '@tamesystems/rondo-stacks'
 import type { IconName } from '@tamesystems/rondo-ui'
 
+import { CORE_JDE_WORKFLOW_TEMPLATES } from './core-jde-workflows.ts'
 import {
   buildHandheldCycleCountStack,
   buildHandheldItemInquiryStack,
@@ -1354,6 +1355,17 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
       'Live CafeOne P48013 parent-row listener with reactive impacted F4211 sales orders and tiered CSR hold/sync decisions.',
     build: buildSupplyChainCafeOneStack,
   },
+  ...CORE_JDE_WORKFLOW_TEMPLATES.map((tpl): StackTemplateOption => ({
+    id: tpl.meta.id,
+    title: tpl.meta.title,
+    category: 'Core JDE workflows',
+    icon: 'checkCircle',
+    description: tpl.meta.subtitle ?? tpl.meta.description ?? tpl.meta.title,
+    build: (existingIds) => ({
+      ...tpl,
+      meta: { ...tpl.meta, id: nextId(tpl.meta.id, existingIds) },
+    }),
+  })),
 ]
 
 function buildHandheldTransferFormBlock(): StackSpec['cards'][number]['blocks'][number] {

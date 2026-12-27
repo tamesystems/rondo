@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { generateSetupKitContractManifest } from '../packages/rondo-contracts/src/jde-contract-registry.ts'
 import { createZip, type ZipEntry } from '../packages/rondo-packager/src/zip.ts'
 
 export interface JdeSetupKitOptions {
@@ -1070,6 +1071,16 @@ export function buildJdeSetupKitFiles(options: JdeSetupKitOptions): Record<strin
     }),
   ]
 
+  files['contracts/jde-contract-manifest.json'] = `${JSON.stringify(
+    {
+      schema: 'rondo-jde-contracts-v1',
+      version: options.version,
+      contracts: generateSetupKitContractManifest(),
+    },
+    null,
+    2,
+  )}\n`
+
   files['omw-project.manifest.json'] = `${JSON.stringify(
     {
       schema: 'rondo-omw-kit-v1',
@@ -1078,6 +1089,8 @@ export function buildJdeSetupKitFiles(options: JdeSetupKitOptions): Record<strin
       version: options.version,
       initialEnvironment: environment,
       toolsMinimum: '9.2.26',
+      contractManifestPath: 'contracts/jde-contract-manifest.json',
+      contractManifestSha256: sha256Hex(files['contracts/jde-contract-manifest.json']),
       objects: objectEntries,
     },
     null,

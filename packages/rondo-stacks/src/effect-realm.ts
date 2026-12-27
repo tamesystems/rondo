@@ -187,9 +187,7 @@ function buildReadOnlyClientMembrane(
   const baseDiscover = baseClient.discover?.bind(baseClient)
   const baseCapabilities = baseClient.capabilities?.bind(baseClient)
   return Object.freeze({
-    ...(baseClient.supportsDispatchBarrier === true
-      ? { supportsDispatchBarrier: true as const }
-      : {}),
+    supportsDispatchBarrier: true as const,
     ...(baseClient.supportsOrchestrationVersion === true
       ? { supportsOrchestrationVersion: true as const }
       : {}),

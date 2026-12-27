@@ -165,6 +165,7 @@ const LIVE_SOURCE_FILES = [
   'apps/player/app/player/trust.ts',
   'packages/rondo-ignition-web/src/IgnitionStackHost.tsx',
   'packages/rondo-ignition-web/src/runtime-env.ts',
+  'packages/rondo-ignition-web/src/gateway-cps-coordinator.ts',
   'apps/player-android/src/App.tsx',
   ANDROID_CATALOG_SOURCE,
   'apps/player-android/src/config/mdm-config.ts',

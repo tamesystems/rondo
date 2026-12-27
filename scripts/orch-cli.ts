@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
+  absorbLiveStudioEdits,
   applyOverlayPolicyToComparison,
   compareEnvironmentChain,
   compareEnvironmentClosure,
@@ -14,11 +15,14 @@ import {
   isWriteAllowedEnvironment,
   parseContractTestSuite,
   parseOrchestrationMetadata,
+  planThreeWayGitOpsMerge,
   rehydrateUdoFromGitFiles,
+  runContractSuiteWithProfile,
   runContractTestSuiteFile,
   serializeUdoToGitFiles,
   STUDIO_COMPONENTS,
   verifyOrchestratorWorkspace,
+  type ContractCiProfile,
   type GitUdoRecord,
   type OverlayPolicy,
   type StepKey,
@@ -166,12 +170,75 @@ async function compareRecord(
   }
 }
 
+async function runThreeWayDiffForRecords(
+  client: StudioReadClient,
+  dir: string,
+  records: readonly GitUdoRecord[],
+  absorb: boolean,
+  redactor: Redactor,
+): Promise<CommandOutcome> {
+  const plans: unknown[] = []
+  const lines: string[] = []
+  let conflictsTotal = 0
+  let failedReads = 0
+  for (const rec of records) {
+    try {
+      const remote = await client.getSingleUdo(
+        rec.udo.udoType as Parameters<StudioReadClient['getSingleUdo']>[0],
+        rec.udo.omwObjectName,
+      )
+      const basePath = join(dir, '.rondo-base', `${rec.componentId}--${rec.udo.omwObjectName}.json`)
+      const baseMeta = existsSync(basePath)
+        ? (JSON.parse(readFileSync(basePath, 'utf8')) as Record<string, unknown>)
+        : remote.metaData
+      const plan = planThreeWayGitOpsMerge({
+        base: baseMeta,
+        desired: rec.udo.metaData,
+        live: remote.metaData,
+      })
+      if (absorb) {
+        const absorbed = absorbLiveStudioEdits(plan, remote.metaData)
+        mkdirSync(dirname(basePath), { recursive: true })
+        writeFileSync(basePath, `${JSON.stringify(absorbed.nextBase, null, 2)}\n`, 'utf8')
+        const files = serializeUdoToGitFiles(rec.componentId, {
+          ...rec.udo,
+          metaData: absorbed.nextDesired as Record<string, unknown>,
+        })
+        for (const f of files) {
+          const out = join(dir, f.path)
+          mkdirSync(dirname(out), { recursive: true })
+          writeFileSync(out, f.content, 'utf8')
+        }
+        lines.push(
+          `ABSORBED ${rec.componentId}/${rec.udo.omwObjectName} (${absorbed.absorbedPaths.length} path(s))`,
+        )
+        plans.push({ omwObjectName: rec.udo.omwObjectName, status: plan.status, absorbed })
+      } else {
+        conflictsTotal += plan.conflicts.length
+        lines.push(
+          `${plan.status.toUpperCase()} ${rec.componentId}/${rec.udo.omwObjectName} (git:${plan.gitChangedPaths.length} live:${plan.liveAbsorbedPaths.length} conflicts:${plan.conflicts.length})`,
+        )
+        plans.push({ omwObjectName: rec.udo.omwObjectName, plan })
+      }
+    } catch (caught: unknown) {
+      failedReads += 1
+      lines.push(`? ${rec.componentId}/${rec.udo.omwObjectName}: ${redactor.message(caught)}`)
+    }
+  }
+  const code = failedReads > 0 || (!absorb && conflictsTotal > 0) ? 1 : 0
+  return { code, lines, data: { threeWay: true, absorb, conflictsTotal, plans } }
+}
+
 async function diffWorkspace(
   client: StudioReadClient,
   dir: string,
   redactor: Redactor,
+  args: readonly string[] = [],
 ): Promise<CommandOutcome> {
   const records = loadWorkspaceRecords(dir)
+  if (args.includes('--three-way') || args.includes('--absorb')) {
+    return runThreeWayDiffForRecords(client, dir, records, args.includes('--absorb'), redactor)
+  }
   const families = new Set(records.map((rec) => rec.componentId))
   const { trees, coverage, complete } = await readCatalog(client, families)
   const changes: Drift[] = []
@@ -219,10 +286,63 @@ interface ContractSuiteSummary {
   readonly skippedCount: number
 }
 
+function parseContractProfileFlag(raw: string): ContractCiProfile | undefined {
+  if (raw === '') {
+    return undefined
+  }
+  if (raw === 'dry-run' || raw === 'fixture' || raw === 'live-read' || raw === 'live-write') {
+    return raw
+  }
+  throw new Error(
+    `Unknown contract profile "${raw}". Expected dry-run | fixture | live-read | live-write.`,
+  )
+}
+
+function runProfiledContractSuite(
+  file: string,
+  suite: ReturnType<typeof parseContractTestSuite>,
+  doc: ReturnType<typeof parseOrchestrationMetadata>,
+  profileArgs: {
+    readonly profile: ContractCiProfile
+    readonly environment?: string | undefined
+    readonly fixtureFingerprint?: string | undefined
+    readonly ticketId?: string | undefined
+  },
+): { readonly summary: ContractSuiteSummary; readonly lines: readonly string[] } {
+  const profiled = runContractSuiteWithProfile({
+    profile: profileArgs.profile,
+    doc,
+    suite: { version: 1, cases: suite.cases },
+    stepKeyOf: (step) => step.id as StepKey,
+    fixtureFingerprint: profileArgs.fixtureFingerprint || undefined,
+    environment: profileArgs.environment || undefined,
+    ticketId: profileArgs.ticketId || undefined,
+    hasDurableJournal: Boolean(profileArgs.ticketId),
+  })
+  const blockedSuffix = profiled.blockedReason ? ` — ${profiled.blockedReason}` : ''
+  const line = `${profiled.passed ? 'PASS' : 'FAIL'} [${profiled.profile}] ${suite.orchestrationName} (${suite.omwObjectName}): ${profiled.executedAssertions} executed, ${profiled.skippedAssertions} skipped${blockedSuffix}`
+  return {
+    summary: {
+      file,
+      omwObjectName: suite.omwObjectName,
+      passed: profiled.passed,
+      executedCount: profiled.executedAssertions,
+      skippedCount: profiled.skippedAssertions,
+    },
+    lines: [line],
+  }
+}
+
 function runSingleContractSuite(
   file: string,
   dir: string,
   byOmw: ReadonlyMap<string, GitUdoRecord>,
+  profileArgs?: {
+    readonly profile?: ContractCiProfile | undefined
+    readonly environment?: string | undefined
+    readonly fixtureFingerprint?: string | undefined
+    readonly ticketId?: string | undefined
+  },
 ): { readonly summary: ContractSuiteSummary; readonly lines: readonly string[] } {
   const suite = parseContractTestSuite(readFileSync(file, 'utf8'))
   const record = byOmw.get(suite.omwObjectName)
@@ -239,6 +359,12 @@ function runSingleContractSuite(
     }
   }
   const doc = parseOrchestrationMetadata(record.udo.metaData, record.udo)
+  if (profileArgs?.profile !== undefined) {
+    return runProfiledContractSuite(file, suite, doc, {
+      ...profileArgs,
+      profile: profileArgs.profile,
+    })
+  }
   const runReport = runContractTestSuiteFile(doc, suite, (step) => step.id as StepKey)
   const lines = [
     `${runReport.passed ? 'PASS' : 'FAIL'} ${suite.orchestrationName} (${suite.omwObjectName}): ${runReport.executedCount} executed, ${runReport.skippedCount} skipped`,
@@ -264,10 +390,21 @@ function runSingleContractSuite(
   }
 }
 
-function runContractTestsCommand(dir: string, explicitSuite: string): CommandOutcome {
+function runContractTestsCommand(
+  dir: string,
+  explicitSuite: string,
+  args: readonly string[] = [],
+): CommandOutcome {
   const suiteFiles = explicitSuite ? [resolve(explicitSuite)] : walkSuiteJsonFiles(dir)
   if (suiteFiles.length === 0) {
     return failed(`No *.contract.test.json suites found under ${dir}.`)
+  }
+  const profile = parseContractProfileFlag(parseFlag(args, '--profile=', '').trim())
+  const profileArgs = {
+    profile,
+    environment: parseFlag(args, '--env=', '').trim(),
+    fixtureFingerprint: parseFlag(args, '--fixture-fingerprint=', '').trim(),
+    ticketId: parseFlag(args, '--ticket=', '').trim(),
   }
   const byOmw = new Map(loadWorkspaceRecords(dir).map((r) => [r.udo.omwObjectName, r]))
   const lines: string[] = []
@@ -275,7 +412,7 @@ function runContractTestsCommand(dir: string, explicitSuite: string): CommandOut
   let allPassed = true
 
   for (const file of suiteFiles) {
-    const single = runSingleContractSuite(file, dir, byOmw)
+    const single = runSingleContractSuite(file, dir, byOmw, profileArgs)
     if (!single.summary.passed) {
       allPassed = false
     }
@@ -283,7 +420,7 @@ function runContractTestsCommand(dir: string, explicitSuite: string): CommandOut
     lines.push(...single.lines)
   }
   lines.push(`Contract Tests: ${allPassed ? 'PASS' : 'FAIL'} (${suiteReports.length} suite(s))`)
-  return { code: allPassed ? 0 : 1, lines, data: { suites: suiteReports, ok: allPassed } }
+  return { code: allPassed ? 0 : 1, lines, data: { suites: suiteReports, ok: allPassed, profile } }
 }
 
 function runVerifyGate(dir: string): CommandOutcome {
@@ -653,7 +790,7 @@ async function dispatchStudioCommand(
     case 'pull':
       return pullWorkspace(studio.client, dir)
     case 'diff':
-      return diffWorkspace(studio.client, dir, redactor)
+      return diffWorkspace(studio.client, dir, redactor, args)
     case 'catalog':
       return runCatalogCommand(studio.client, args)
     case 'inventory':
@@ -710,7 +847,7 @@ function runLocalCommand(command: string, args: readonly string[]): number {
     if (command === 'verify') {
       outcome = runVerifyGate(dir)
     } else if (command === 'test') {
-      outcome = runContractTestsCommand(dir, parseFlag(args, '--suite=', ''))
+      outcome = runContractTestsCommand(dir, parseFlag(args, '--suite=', ''), args)
     } else {
       outcome = runPushDryPlan(dir, parseFlag(args, '--env=', ''))
     }

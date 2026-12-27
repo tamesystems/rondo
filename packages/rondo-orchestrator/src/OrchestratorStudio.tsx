@@ -160,7 +160,6 @@ import {
 } from './end-extra-sections.tsx'
 import { deploymentScopeKey } from './effects.ts'
 import {
-  buildCatalogReverseDependencyIndex,
   buildDeploymentGraphSnapshot,
   extractJdeFootprint,
   filterCatalogFaceted,
@@ -174,6 +173,7 @@ import {
   type JdeObjectTouchpoint,
   type ResolvedComponentLookup,
 } from './explorer.ts'
+import { createUnderstandEngine } from './understand-engine.ts'
 import type { CanvasWorkObserver } from './canvas-work.ts'
 import { canvasAttentionLines, FlowCanvas, readOnlyStepKeys } from './FlowCanvas.tsx'
 import { buildFlowTree, flowTreeLane, type Slot } from './flow-tree.ts'
@@ -3067,7 +3067,9 @@ function scanEstateReverseCallers(
   const sessionId = st.sessionId
   st.reverseDepIndexLoading = true
   onRender()
-  void buildCatalogReverseDependencyIndex(catalogReader(st, client))
+  const eng = createUnderstandEngine(catalogReader(st, client), { environment: client.environment })
+  void eng
+    .scanReverseDependencyIndex()
     .then((index) => {
       if (st.sessionId === sessionId && st.isAlive()) {
         st.reverseDepIndex = index
@@ -3081,13 +3083,6 @@ function scanEstateReverseCallers(
     })
 }
 
-function estateScanButtonLabel(st: StudioWorkbenchState): string {
-  if (st.reverseDepIndexLoading) {
-    return 'Scanning estate callers…'
-  }
-  return st.reverseDepIndex ? 'Refresh estate callers' : 'Scan estate callers'
-}
-
 function renderEstateCallerStrip(
   st: StudioWorkbenchState,
   client: StudioReadClient,
@@ -3097,6 +3092,10 @@ function renderEstateCallerStrip(
   const isPartial =
     idx !== undefined &&
     (idx.incompleteFamilies.length > 0 || idx.incompleteDependencies.length > 0)
+  let scanLabel = st.reverseDepIndex ? 'Refresh estate callers' : 'Scan estate callers'
+  if (st.reverseDepIndexLoading) {
+    scanLabel = 'Scanning estate callers…'
+  }
   return (
     <div mix={inlineDrawerStrip}>
       <Button
@@ -3105,7 +3104,7 @@ function renderEstateCallerStrip(
         disabled={st.reverseDepIndexLoading === true}
         onPress={() => scanEstateReverseCallers(st, client, onRender)}
       >
-        {estateScanButtonLabel(st)}
+        {scanLabel}
       </Button>
       {isPartial ? (
         <span mix={mutedSmall}>

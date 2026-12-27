@@ -233,7 +233,45 @@ export function planThreeWayGitOpsMerge(options: PlanThreeWayGitOpsOptions): Thr
   }
 }
 
-/** Explicit `--absorb` resolution pulling live Oracle Studio edits into the Git desired document. */
+function applyConflictResolutionFromLive(
+  merged: Record<string, unknown>,
+  conflicts: readonly ThreeWayMergeConflict[],
+): Record<string, unknown> {
+  const next: Record<string, unknown> = structuredClone(merged)
+  for (const conflict of conflicts) {
+    const segs = conflict.path.split('.').filter(Boolean)
+    if (segs.length === 0) {
+      continue
+    }
+    let cursor: Record<string, unknown> = next
+    for (let i = 0; i < segs.length - 1; i += 1) {
+      const seg = segs[i]
+      if (seg === undefined) {
+        continue
+      }
+      const child = cursor[seg]
+      if (!isPlainRecord(child)) {
+        cursor[seg] = {}
+      }
+      cursor = cursor[seg] as Record<string, unknown>
+    }
+    const leaf = segs.at(-1)
+    if (leaf === undefined) {
+      continue
+    }
+    if (conflict.live === undefined) {
+      delete cursor[leaf]
+    } else {
+      cursor[leaf] = structuredClone(conflict.live)
+    }
+  }
+  return next
+}
+
+/**
+ * Explicit `--absorb` resolution pulling live Oracle Studio edits into the Git desired document
+ * while preserving non-conflicting Git edits.
+ */
 export function absorbLiveStudioEdits(
   plan: ThreeWayGitOpsPlan,
   live: Readonly<Record<string, unknown>>,
@@ -242,9 +280,13 @@ export function absorbLiveStudioEdits(
   readonly nextDesired: Readonly<Record<string, unknown>>
   readonly absorbedPaths: readonly string[]
 } {
+  const nextDesired =
+    plan.status === 'clean'
+      ? plan.merged
+      : applyConflictResolutionFromLive(plan.merged, plan.conflicts)
   return {
     nextBase: live,
-    nextDesired: plan.status === 'clean' ? plan.merged : live,
+    nextDesired,
     absorbedPaths: [...plan.liveAbsorbedPaths, ...plan.conflicts.map((conflict) => conflict.path)],
   }
 }
