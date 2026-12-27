@@ -563,6 +563,14 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     return slice.trim().isEmpty() ? "{}" : slice.trim();
   }
 
+  private static String headerOrEmpty(HttpServletRequest req, String name) {
+    if (req == null) {
+      return "";
+    }
+    String val = req.getHeader(name);
+    return val != null ? val.trim() : "";
+  }
+
   private static E1StacksRouteCore.HttpReq toCoreRequest(
       RequestContext ctx, AisSessionVault sessionVault, boolean readBody) throws IOException {
     HttpServletRequest servletReq = ctx.getRequest();
@@ -573,10 +581,9 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
         servletReq != null && servletReq.getUserPrincipal() != null
             ? servletReq.getUserPrincipal().getName().trim()
             : (ctx.getActor() != null ? ctx.getActor().trim() : "");
-    String perspectiveToken =
-        servletReq != null ? servletReq.getHeader("X-E1-Perspective-Token") : null;
+    String perspectiveToken = headerOrEmpty(servletReq, "X-E1-Perspective-Token");
     String sessionId = "";
-    if (perspectiveToken != null && !perspectiveToken.isBlank()) {
+    if (!perspectiveToken.isEmpty()) {
       Optional<AisSessionVault.PerspectiveSessionBinding> bound =
           sessionVault != null
               ? sessionVault.resolvePerspectiveSessionToken(perspectiveToken)
@@ -603,9 +610,9 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     } else {
       authenticated = false;
     }
-    String authHeader = servletReq != null ? servletReq.getHeader("Authorization") : null;
+    String authHeader = headerOrEmpty(servletReq, "Authorization");
     String oidcBearer =
-        authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)
+        authHeader.regionMatches(true, 0, "Bearer ", 0, 7)
             ? authHeader.substring(7).trim()
             : "";
     if (oidcBearer.isEmpty() && sessionVault != null) {
@@ -613,17 +620,15 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     }
     String csrfHeader = servletReq != null ? servletReq.getHeader("X-CSRF-Token") : null;
     String expectedCsrf = readCsrfCookie(servletReq);
-    String profileHeader =
-        servletReq != null ? servletReq.getHeader("X-E1-Connection-Profile") : "";
-    String stationHeader = servletReq != null ? servletReq.getHeader("X-E1-Station-Key") : "";
-    String lockNameHeader = servletReq != null ? servletReq.getHeader("X-E1-Lock-Name") : "";
-    String lockFenceHeader = servletReq != null ? servletReq.getHeader("X-E1-Lock-Fence") : "";
-    String lockOwnerHeader = servletReq != null ? servletReq.getHeader("X-E1-Lock-Owner") : "";
-    String scopeKeyHeader = servletReq != null ? servletReq.getHeader("X-E1-Scope-Key") : "";
-    String attemptIdHeader = servletReq != null ? servletReq.getHeader("X-E1-Attempt-Id") : "";
-    String revisionHeader = servletReq != null ? servletReq.getHeader("X-E1-Revision") : "";
-    String expectedRevisionHeader =
-        servletReq != null ? servletReq.getHeader("X-E1-Expected-Revision") : "";
+    String profileHeader = headerOrEmpty(servletReq, "X-E1-Connection-Profile");
+    String stationHeader = headerOrEmpty(servletReq, "X-E1-Station-Key");
+    String lockNameHeader = headerOrEmpty(servletReq, "X-E1-Lock-Name");
+    String lockFenceHeader = headerOrEmpty(servletReq, "X-E1-Lock-Fence");
+    String lockOwnerHeader = headerOrEmpty(servletReq, "X-E1-Lock-Owner");
+    String scopeKeyHeader = headerOrEmpty(servletReq, "X-E1-Scope-Key");
+    String attemptIdHeader = headerOrEmpty(servletReq, "X-E1-Attempt-Id");
+    String revisionHeader = headerOrEmpty(servletReq, "X-E1-Revision");
+    String expectedRevisionHeader = headerOrEmpty(servletReq, "X-E1-Expected-Revision");
     String body =
         readBody && (ctx.getMethod() == HttpMethod.POST || ctx.getMethod() == HttpMethod.PUT)
             ? ctx.readBody()

@@ -895,10 +895,14 @@ function assertEditableComponentPatches(
       ) {
         throw new Error(`Refused non-editable connection wire patch at "${dotPath}".`)
       }
-    } else if (
-      (doc.toolsVersion !== undefined && !isVerifiedToolsVersion(doc.toolsVersion)) ||
-      (isWirePathKnown(doc.family, dotPath) && !isWirePathEditable(doc.family, dotPath))
-    ) {
+    } else if (doc.toolsVersion !== undefined) {
+      if (
+        !isVerifiedToolsVersion(doc.toolsVersion) ||
+        !isWirePathEditable(doc.family, dotPath, doc.toolsVersion)
+      ) {
+        throw new Error(`Refused non-editable ${doc.family} wire patch at "${dotPath}".`)
+      }
+    } else if (isWirePathKnown(doc.family, dotPath) && !isWirePathEditable(doc.family, dotPath)) {
       throw new Error(`Refused non-editable ${doc.family} wire patch at "${dotPath}".`)
     }
   }
@@ -961,7 +965,7 @@ export function isVerifiedToolsVersion(toolsVersion: string | undefined): boolea
   if (clean === '' || clean.toLowerCase() === 'unknown') {
     return false
   }
-  return /^\d+\.\d+/.test(clean)
+  return /^\d+\.\d+(?:\.\d+){0,2}(?:\s*\([^)]+\))?$/.test(clean)
 }
 
 /** Validates live Tools Release verification and patch evidence before saving a new UDO. */

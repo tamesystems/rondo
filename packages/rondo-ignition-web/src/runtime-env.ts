@@ -77,8 +77,10 @@ export type IgnitionTrustConfigResult =
 
 export interface IgnitionTrustConfigOptions {
   readonly basePath?: string | undefined
+  readonly connectionProfile?: string | undefined
   readonly stationKey?: string | undefined
   readonly csrfToken?: string | (() => string | undefined) | undefined
+  readonly perspectiveSessionToken?: string | (() => string | undefined) | undefined
   readonly fetch?: typeof fetch | undefined
 }
 
@@ -130,7 +132,15 @@ export async function loadIgnitionTrustConfig(
     res = await fetchFn(`${basePath}/trust`, {
       method: 'GET',
       credentials: 'same-origin',
-      headers: gatewayHeaders(options.stationKey ?? 'hmi-station', options.csrfToken, false),
+      headers: gatewayHeaders(
+        {
+          stationKey: options.stationKey ?? 'hmi-station',
+          connectionProfile: options.connectionProfile,
+          csrfToken: options.csrfToken,
+          perspectiveSessionToken: options.perspectiveSessionToken,
+        },
+        false,
+      ),
     })
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? caught.message : String(caught)
@@ -338,6 +348,7 @@ export interface IgnitionRuntimeEnvOptions {
   readonly connectionProfile?: string | undefined
   readonly stationKey: string
   readonly csrfToken?: string | (() => string | undefined) | undefined
+  readonly perspectiveSessionToken?: string | (() => string | undefined) | undefined
   readonly tagBridge?: StackTagBridge | undefined
   readonly isGatewayConnected?: (() => boolean) | undefined
   readonly fetch?: typeof fetch | undefined
@@ -372,22 +383,30 @@ function appendOptionalHeaders(
   }
 }
 
+interface GatewayHeaderContext {
+  readonly stationKey: string
+  readonly connectionProfile?: string | undefined
+  readonly csrfToken?: string | (() => string | undefined) | undefined
+  readonly perspectiveSessionToken?: string | (() => string | undefined) | undefined
+}
+
 function gatewayHeaders(
-  stationKey: string,
-  csrfOption: string | (() => string | undefined) | undefined,
+  ctx: GatewayHeaderContext,
   json: boolean,
   lease?: IgnitionLockLease,
   extra?: Readonly<Record<string, string | undefined>>,
 ): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    'X-E1-Station-Key': stationKey,
+    'X-E1-Connection-Profile': ctx.connectionProfile?.trim() || 'default',
+    'X-E1-Station-Key': ctx.stationKey,
   }
   if (json) {
     headers['Content-Type'] = 'application/json'
   }
   appendOptionalHeaders(headers, {
-    'X-CSRF-Token': resolveCsrf(csrfOption),
+    'X-CSRF-Token': resolveCsrf(ctx.csrfToken),
+    'X-E1-Perspective-Token': resolveCsrf(ctx.perspectiveSessionToken)?.trim(),
     ...(lease !== undefined
       ? {
           'X-E1-Lock-Name': lease.lockName,
@@ -456,8 +475,10 @@ let gatewayCasWriteSeq = 0
 
 export interface IgnitionGatewayCasKvOptions {
   readonly basePath?: string | undefined
+  readonly connectionProfile?: string | undefined
   readonly stationKey: string
   readonly csrfToken?: string | (() => string | undefined) | undefined
+  readonly perspectiveSessionToken?: string | (() => string | undefined) | undefined
   readonly fetch?: typeof fetch | undefined
 }
 
@@ -542,9 +563,7 @@ function parseCasEntries(rawEntries: unknown, prefix: string): readonly CasKvEnt
 }
 
 async function executeGatewayCasDelete(
-  options: {
-    readonly stationKey: string
-    readonly csrfToken: string | (() => string | undefined) | undefined
+  options: GatewayHeaderContext & {
     readonly fetchFn: typeof fetch
   },
   endpointUrl: string,
@@ -562,7 +581,7 @@ async function executeGatewayCasDelete(
   const res = await options.fetchFn(delUrl, {
     method: 'DELETE',
     credentials: 'same-origin',
-    headers: gatewayHeaders(options.stationKey, options.csrfToken, false, lease, {
+    headers: gatewayHeaders(options, false, lease, {
       'X-E1-Expected-Revision': expectedRevision,
       'X-E1-Scope-Key': key,
     }),
@@ -574,9 +593,7 @@ async function executeGatewayCasDelete(
 }
 
 async function executeGatewayCasPut(
-  options: {
-    readonly stationKey: string
-    readonly csrfToken: string | (() => string | undefined) | undefined
+  options: GatewayHeaderContext & {
     readonly fetchFn: typeof fetch
   },
   endpointUrl: string,
@@ -598,7 +615,7 @@ async function executeGatewayCasPut(
   const res = await options.fetchFn(endpointUrl, {
     method: 'PUT',
     credentials: 'same-origin',
-    headers: gatewayHeaders(options.stationKey, options.csrfToken, true, lease, {
+    headers: gatewayHeaders(options, true, lease, {
       'X-E1-Expected-Revision': expectedRevision ?? undefined,
       'X-E1-Revision': nextRevision,
       'X-E1-Scope-Key': key,
@@ -633,7 +650,13 @@ async function executeGatewayCasPut(
 export function createIgnitionGatewayCasKv(options: IgnitionGatewayCasKvOptions): CasKv {
   const basePath = normalizePath(options.basePath)
   const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis)
-  const reqOpts = { stationKey: options.stationKey, csrfToken: options.csrfToken, fetchFn }
+  const reqOpts = {
+    stationKey: options.stationKey,
+    connectionProfile: options.connectionProfile,
+    csrfToken: options.csrfToken,
+    perspectiveSessionToken: options.perspectiveSessionToken,
+    fetchFn,
+  }
   const endpointFor = (key: string) =>
     `${basePath}/checkpoints/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(key)}`
   const listEndpointFor = (prefix: string) =>
@@ -644,7 +667,7 @@ export function createIgnitionGatewayCasKv(options: IgnitionGatewayCasKvOptions)
       const res = await fetchFn(endpointFor(key), {
         method: 'GET',
         credentials: 'same-origin',
-        headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
+        headers: gatewayHeaders(reqOpts, false),
       })
       if (res.status === 404) {
         return null
@@ -674,7 +697,7 @@ export function createIgnitionGatewayCasKv(options: IgnitionGatewayCasKvOptions)
       const res = await fetchFn(listEndpointFor(prefix), {
         method: 'GET',
         credentials: 'same-origin',
-        headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
+        headers: gatewayHeaders(reqOpts, false),
       })
       if (res.status === 404) {
         return []
@@ -750,12 +773,12 @@ function createGatewayCasStorage(options: IgnitionGatewayCasKvOptions): CasKeyVa
   }
 }
 
-function createGatewayCheckpointStorage(options: {
-  readonly basePath: string
-  readonly stationKey: string
-  readonly csrfToken: string | (() => string | undefined) | undefined
-  readonly fetchFn: typeof fetch
-}): StackStorage {
+function createGatewayCheckpointStorage(
+  options: GatewayHeaderContext & {
+    readonly basePath: string
+    readonly fetchFn: typeof fetch
+  },
+): StackStorage {
   const endpointFor = (key: string) =>
     `${options.basePath}/checkpoints/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(key)}`
 
@@ -765,7 +788,7 @@ function createGatewayCheckpointStorage(options: {
     const res = await options.fetchFn(endpointFor(key), {
       method: 'GET',
       credentials: 'same-origin',
-      headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
+      headers: gatewayHeaders(options, false),
     })
     if (res.status === 404) {
       return null
@@ -808,7 +831,7 @@ function createGatewayCheckpointStorage(options: {
       const res = await options.fetchFn(endpointFor(key), {
         method: 'PUT',
         credentials: 'same-origin',
-        headers: gatewayHeaders(options.stationKey, options.csrfToken, true, lease, {
+        headers: gatewayHeaders(options, true, lease, {
           'X-E1-Expected-Revision': expectedRevision,
           'X-E1-Revision': nextRevision,
           'X-E1-Scope-Key': key,
@@ -842,7 +865,7 @@ function createGatewayCheckpointStorage(options: {
       const res = await options.fetchFn(delUrl, {
         method: 'DELETE',
         credentials: 'same-origin',
-        headers: gatewayHeaders(options.stationKey, options.csrfToken, false, lease, {
+        headers: gatewayHeaders(options, false, lease, {
           'X-E1-Expected-Revision': expectedRevision,
           'X-E1-Scope-Key': key,
         }),
@@ -920,22 +943,22 @@ function parseRemoteLockResponse(
   }
 }
 
-async function acquireRemoteGatewayLock(options: {
-  readonly lockName: string
-  readonly lockUrl: string
-  readonly stationKey: string
-  readonly clientNonce: string
-  readonly ifAvailable: boolean | undefined
-  readonly csrfToken: string | (() => string | undefined) | undefined
-  readonly fetchFn: typeof fetch
-  readonly allowInsecureLocalLockFallback: boolean
-}): Promise<RemoteLockOutcome> {
+async function acquireRemoteGatewayLock(
+  options: GatewayHeaderContext & {
+    readonly lockName: string
+    readonly lockUrl: string
+    readonly clientNonce: string
+    readonly ifAvailable: boolean | undefined
+    readonly fetchFn: typeof fetch
+    readonly allowInsecureLocalLockFallback: boolean
+  },
+): Promise<RemoteLockOutcome> {
   const opBinding = parseOperationScopeFromLockName(options.lockName)
   try {
     const res = await options.fetchFn(options.lockUrl, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: gatewayHeaders(options.stationKey, options.csrfToken, true),
+      headers: gatewayHeaders(options, true),
       body: JSON.stringify({
         ownerId: options.clientNonce,
         clientNonce: options.clientNonce,
@@ -967,18 +990,18 @@ async function acquireRemoteGatewayLock(options: {
 
 const DEFAULT_LOCK_RENEW_INTERVAL_MS = 45_000
 
-function startLockLeaseRenewal(options: {
-  readonly lockName: string
-  readonly lockUrl: string
-  readonly stationKey: string
-  readonly lease: IgnitionLockLease
-  readonly csrfToken: string | (() => string | undefined) | undefined
-  readonly fetchFn: typeof fetch
-  readonly renewIntervalMs: number
-  readonly setTimeoutFn: StackRuntimeEnv['setTimeout']
-  readonly clearTimeoutFn: StackRuntimeEnv['clearTimeout']
-  readonly onLeaseLost: (reason: Error) => void
-}): () => void {
+function startLockLeaseRenewal(
+  options: GatewayHeaderContext & {
+    readonly lockName: string
+    readonly lockUrl: string
+    readonly lease: IgnitionLockLease
+    readonly fetchFn: typeof fetch
+    readonly renewIntervalMs: number
+    readonly setTimeoutFn: StackRuntimeEnv['setTimeout']
+    readonly clearTimeoutFn: StackRuntimeEnv['clearTimeout']
+    readonly onLeaseLost: (reason: Error) => void
+  },
+): () => void {
   if (options.renewIntervalMs <= 0) {
     return () => undefined
   }
@@ -1007,7 +1030,7 @@ function startLockLeaseRenewal(options: {
         .fetchFn(`${options.lockUrl}/renew`, {
           method: 'POST',
           credentials: 'same-origin',
-          headers: gatewayHeaders(options.stationKey, options.csrfToken, true, options.lease),
+          headers: gatewayHeaders(options, true, options.lease),
           body: JSON.stringify({
             ownerId: options.lease.ownerId,
             fenceToken: options.lease.fenceToken,
@@ -1088,18 +1111,18 @@ function buildLeaseFromOutcome(
   }
 }
 
-function createGatewayLockManager(options: {
-  readonly basePath: string
-  readonly stationKey: string
-  readonly clientId: string
-  readonly csrfToken: string | (() => string | undefined) | undefined
-  readonly fetchFn: typeof fetch
-  readonly allowInsecureLocalLockFallback: boolean
-  readonly renewIntervalMs: number
-  readonly setTimeoutFn: StackRuntimeEnv['setTimeout']
-  readonly clearTimeoutFn: StackRuntimeEnv['clearTimeout']
-  readonly onLeaseLost?: ((lockName: string, reason: Error) => void) | undefined
-}): StackLockManager {
+function createGatewayLockManager(
+  options: GatewayHeaderContext & {
+    readonly basePath: string
+    readonly clientId: string
+    readonly fetchFn: typeof fetch
+    readonly allowInsecureLocalLockFallback: boolean
+    readonly renewIntervalMs: number
+    readonly setTimeoutFn: StackRuntimeEnv['setTimeout']
+    readonly clearTimeoutFn: StackRuntimeEnv['clearTimeout']
+    readonly onLeaseLost?: ((lockName: string, reason: Error) => void) | undefined
+  },
+): StackLockManager {
   const devFallbackLocks = new Set<string>()
   return {
     async request<T>(
@@ -1117,9 +1140,11 @@ function createGatewayLockManager(options: {
           lockName: name,
           lockUrl,
           stationKey: options.stationKey,
+          connectionProfile: options.connectionProfile,
           clientNonce,
           ifAvailable: lockOpts.ifAvailable,
           csrfToken: options.csrfToken,
+          perspectiveSessionToken: options.perspectiveSessionToken,
           fetchFn: options.fetchFn,
           allowInsecureLocalLockFallback: options.allowInsecureLocalLockFallback,
         })
@@ -1146,8 +1171,10 @@ function createGatewayLockManager(options: {
           lockName: name,
           lockUrl,
           stationKey: options.stationKey,
+          connectionProfile: options.connectionProfile,
           lease,
           csrfToken: options.csrfToken,
+          perspectiveSessionToken: options.perspectiveSessionToken,
           fetchFn: options.fetchFn,
           renewIntervalMs: options.renewIntervalMs,
           setTimeoutFn: options.setTimeoutFn,
@@ -1166,7 +1193,7 @@ function createGatewayLockManager(options: {
             .fetchFn(releaseUrl, {
               method: 'DELETE',
               credentials: 'same-origin',
-              headers: gatewayHeaders(options.stationKey, options.csrfToken, false, remoteLease),
+              headers: gatewayHeaders(options, false, remoteLease),
             })
             .catch(() => undefined)
         }
@@ -1188,23 +1215,26 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): Ig
   const targetIdentity = `ignition:${basePath}|${connectionProfile}|${options.stationKey}`
   const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis)
 
-  const storage = createGatewayCheckpointStorage({
-    basePath,
+  const headerCtx: GatewayHeaderContext = {
     stationKey: options.stationKey,
+    connectionProfile,
     csrfToken: options.csrfToken,
+    perspectiveSessionToken: options.perspectiveSessionToken,
+  }
+  const storage = createGatewayCheckpointStorage({
+    ...headerCtx,
+    basePath,
     fetchFn,
   })
   const casStorage = createGatewayCasStorage({
+    ...headerCtx,
     basePath,
-    stationKey: options.stationKey,
-    csrfToken: options.csrfToken,
     fetch: fetchFn,
   })
   const locks = createGatewayLockManager({
+    ...headerCtx,
     basePath,
-    stationKey: options.stationKey,
     clientId: base.ownerId,
-    csrfToken: options.csrfToken,
     fetchFn,
     allowInsecureLocalLockFallback: options.allowInsecureLocalLockFallback === true,
     renewIntervalMs: options.lockRenewIntervalMs ?? DEFAULT_LOCK_RENEW_INTERVAL_MS,

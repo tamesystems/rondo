@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   buildTransactionExecutionEnvelope,
+  bulkLedgerDestinationScopeKey,
   bulkLedgerScopeKey,
   createStackMutationJournalStore,
   discardOfflineEntryAsync,
@@ -232,7 +233,12 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     await flushTicks()
 
     expect(sentRows).toEqual(['R1'])
-    const inFlight = await strictStore.read(bulkLedgerScopeKey(BULK_SPEC.meta.id))
+    const destKey = bulkLedgerDestinationScopeKey(BULK_SPEC.meta.id, {
+      environment: 'JDV920',
+      userId: 'OP1',
+      targetIdentity: 'default',
+    })
+    const inFlight = await strictStore.read(destKey)
     expect(inFlight?.status).toBe('pending')
 
     // Switch active spec mid-flight (bumping #runSeq) so the UI view becomes stale.
@@ -244,7 +250,7 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
 
     expect(sentRows).toEqual(['R1'])
     expect(await readBulkLedgerAsync(BULK_SPEC.meta.id, env)).toBeUndefined()
-    expect(await strictStore.read(bulkLedgerScopeKey(BULK_SPEC.meta.id))).toBeNull()
+    expect(await strictStore.read(destKey)).toBeNull()
     session.dispose()
   })
 

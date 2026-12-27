@@ -188,6 +188,8 @@ export interface DispatchPreparedMutationOptions<T> {
   readonly beforeSend?: (() => boolean) | undefined
   /** True only when dispatching against a verified in-memory Offline Sandbox mock (`isOfflineMockEnterpriseOne`). */
   readonly offlineMock?: boolean | undefined
+  /** Terminal journal retention policy after confirmation/rejection (defaults to `'release'`). */
+  readonly terminal?: 'release' | 'retain' | undefined
   readonly send: (
     attempt: ClaimedAttempt<MutationCheckpointPayload>,
     signal?: EffectAbortSignal,
@@ -408,7 +410,7 @@ export async function dispatchPreparedMutation<T>(
         return options.beforeSend !== undefined ? options.beforeSend() : true
       },
       allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
-      terminal: 'release',
+      terminal: options.terminal ?? 'release',
       clock: env.now,
       createId: () => createUniqueToken('rev'),
       isRejectedError: isThrownNotSentRejection,

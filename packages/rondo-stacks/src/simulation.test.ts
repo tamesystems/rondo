@@ -23,7 +23,7 @@ import {
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
 import {
-  bulkLedgerScopeKey,
+  bulkLedgerDestinationScopeKey,
   mutationCheckpointScopeKey,
   type BulkLedgerPayload,
 } from './mutation-checkpoint-journal.ts'
@@ -994,7 +994,13 @@ export async function runStackSimulation(seed: number, ticks = 45): Promise<Simu
       `[SEED=${seed} tick=${clock.tick}] Unconfirmed row "${rowId}" was auto-retried by ${frame.ownerId}!`,
     ).toBe(false)
     // Invariant 3: Authoritative durable journal must hold a pending claim for THIS frame.
-    const record = cluster.snapshotRecord<BulkLedgerPayload>(bulkLedgerScopeKey(SIM_STACK.meta.id))
+    const record = cluster.snapshotRecord<BulkLedgerPayload>(
+      bulkLedgerDestinationScopeKey(SIM_STACK.meta.id, {
+        environment: 'UNKNOWN',
+        userId: 'SIM_USER',
+        targetIdentity: 'default',
+      }),
+    )
     expect(
       record !== null && record.status === 'pending' && record.payload.ownerId === frame.ownerId,
       `[SEED=${seed} tick=${clock.tick}] Bulk row dispatched without active pending durable claim for ${frame.ownerId} (saw ${record?.status ?? 'none'})!`,

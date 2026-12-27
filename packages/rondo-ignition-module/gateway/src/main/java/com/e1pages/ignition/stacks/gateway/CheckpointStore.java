@@ -20,6 +20,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Durable Ignition Gateway SQLite store ({@code journal_mode=WAL}, {@code synchronous=FULL}) for
@@ -29,6 +30,7 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class CheckpointStore implements Closeable {
 
   public static final long DEFAULT_LOCK_TTL_MS = 120_000L;
+  public static final long DEFAULT_STATION_FENCE_TTL_MS = 120_000L;
 
   public record LockLease(
       String ownerId,
@@ -147,7 +149,21 @@ public final class CheckpointStore implements Closeable {
   private final Clock clock;
   private final Object dbMonitor = new Object();
   private final ConcurrentHashMap<String, ReentrantLock> stationMutexes = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<String, ReentrantReadWriteLock> stationDispatchLocks =
+      new ConcurrentHashMap<>();
   private Connection connection;
+
+  /**
+   * Returns the per-station read lock held across durable AIS admission and HTTP handoff so
+   * {@link #forceUnlockStation} (which acquires the matching write lock) cannot complete while an
+   * already-admitted request is still racing to hand off to AIS.
+   */
+  public ReentrantReadWriteLock.ReadLock stationDispatchReadLock(String stationKey) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    return stationDispatchLocks
+        .computeIfAbsent(cleanStation, k -> new ReentrantReadWriteLock())
+        .readLock();
+  }
 
   public CheckpointStore(Path dbPath) {
     this(dbPath, Clock.systemUTC());
@@ -571,9 +587,11 @@ public final class CheckpointStore implements Closeable {
                 if (activeFence == null
                     || activeFence.activeSessionId().isEmpty()
                     || !activeFence.activeSessionId().equals(cleanCallerSession)
-                    || activeFence.generation() != expectedStationGeneration) {
+                    || activeFence.generation() != expectedStationGeneration
+                    || isStationFenceExpired(activeFence, now)) {
                   return MutationOutcome.STALE_FENCE;
                 }
+                touchStationFenceUnlocked(cleanStation, now);
               }
               LockRow lock =
                   readActiveLockUnlocked(cleanStation, cleanLock, cleanOwner, cleanFence, now);
@@ -1429,6 +1447,21 @@ public final class CheckpointStore implements Closeable {
     }
   }
 
+  private static boolean isStationFenceExpired(StationFenceRecord record, long nowMs) {
+    return record.updatedAtMs() > 0L
+        && (nowMs - record.updatedAtMs()) >= DEFAULT_STATION_FENCE_TTL_MS;
+  }
+
+  private void touchStationFenceUnlocked(String cleanStation, long nowMs) throws SQLException {
+    try (PreparedStatement ps =
+        connection.prepareStatement(
+            "UPDATE e1_station_fences SET updated_at_ms = ? WHERE station_key = ?")) {
+      ps.setLong(1, nowMs);
+      ps.setString(2, cleanStation);
+      ps.executeUpdate();
+    }
+  }
+
   /**
    * Acquires the Gateway-authoritative station fence for {@code sessionId}. Refuses silent
    * takeover when another session actively holds the station — a supervisor must call
@@ -1437,45 +1470,66 @@ public final class CheckpointStore implements Closeable {
   public StationFenceAcquireResult tryAcquireStationFence(String stationKey, String sessionId) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
     String cleanSession = sanitizeKey(sessionId, "sessionId");
-    ReentrantLock mutex =
-        stationMutexes.computeIfAbsent(cleanStation + "::fence", k -> new ReentrantLock());
-    mutex.lock();
+    ReentrantReadWriteLock.WriteLock dispatchWriteLock =
+        stationDispatchLocks
+            .computeIfAbsent(cleanStation, k -> new ReentrantReadWriteLock())
+            .writeLock();
+    dispatchWriteLock.lock();
     try {
-      synchronized (dbMonitor) {
-        return runImmediateTransaction(
-            "acquire station fence " + cleanStation,
-            () -> {
-              long now = clock.millis();
-              StationFenceRecord existing = readStationFenceUnlocked(cleanStation);
-              if (existing != null && !existing.activeSessionId().isEmpty()) {
-                if (existing.activeSessionId().equals(cleanSession)) {
-                  return new StationFenceAcquireResult(true, existing, "");
+      ReentrantLock mutex =
+          stationMutexes.computeIfAbsent(cleanStation + "::fence", k -> new ReentrantLock());
+      mutex.lock();
+      try {
+        synchronized (dbMonitor) {
+          return runImmediateTransaction(
+              "acquire station fence " + cleanStation,
+              () -> {
+                long now = clock.millis();
+                StationFenceRecord existing = readStationFenceUnlocked(cleanStation);
+                if (existing != null && !existing.activeSessionId().isEmpty()) {
+                  boolean expired = isStationFenceExpired(existing, now);
+                  if (existing.activeSessionId().equals(cleanSession) && !expired) {
+                    touchStationFenceUnlocked(cleanStation, now);
+                    return new StationFenceAcquireResult(
+                        true,
+                        new StationFenceRecord(
+                            existing.stationKey(),
+                            existing.activeSessionId(),
+                            existing.generation(),
+                            now),
+                        "");
+                  }
+                  if (!expired) {
+                    return new StationFenceAcquireResult(
+                        false, existing, existing.activeSessionId());
+                  }
                 }
-                return new StationFenceAcquireResult(false, existing, existing.activeSessionId());
-              }
-              long nextGen = (existing != null ? existing.generation() : 0L) + 1L;
-              try (PreparedStatement ps =
-                  connection.prepareStatement(
-                      """
-                      INSERT INTO e1_station_fences (station_key, generation, active_session_id, updated_at_ms)
-                      VALUES (?, ?, ?, ?)
-                      ON CONFLICT(station_key) DO UPDATE SET
-                        generation = excluded.generation,
-                        active_session_id = excluded.active_session_id,
-                        updated_at_ms = excluded.updated_at_ms
-                      """)) {
-                ps.setString(1, cleanStation);
-                ps.setLong(2, nextGen);
-                ps.setString(3, cleanSession);
-                ps.setLong(4, now);
-                ps.executeUpdate();
-              }
-              return new StationFenceAcquireResult(
-                  true, new StationFenceRecord(cleanStation, cleanSession, nextGen, now), "");
-            });
+                long nextGen = (existing != null ? existing.generation() : 0L) + 1L;
+                try (PreparedStatement ps =
+                    connection.prepareStatement(
+                        """
+                        INSERT INTO e1_station_fences (station_key, generation, active_session_id, updated_at_ms)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(station_key) DO UPDATE SET
+                          generation = excluded.generation,
+                          active_session_id = excluded.active_session_id,
+                          updated_at_ms = excluded.updated_at_ms
+                        """)) {
+                  ps.setString(1, cleanStation);
+                  ps.setLong(2, nextGen);
+                  ps.setString(3, cleanSession);
+                  ps.setLong(4, now);
+                  ps.executeUpdate();
+                }
+                return new StationFenceAcquireResult(
+                    true, new StationFenceRecord(cleanStation, cleanSession, nextGen, now), "");
+              });
+        }
+      } finally {
+        mutex.unlock();
       }
     } finally {
-      mutex.unlock();
+      dispatchWriteLock.unlock();
     }
   }
 
@@ -1499,6 +1553,40 @@ public final class CheckpointStore implements Closeable {
   }
 
   /**
+   * Releases any station fences actively held by {@code sessionId} (e.g. on Perspective component
+   * shutdown or orderly disconnect), advancing generation so stale tokens from the ended session
+   * can never be replayed while letting a newly reconnected session acquire without supervisor
+   * intervention.
+   */
+  public void releaseStationFenceForSession(String sessionId) {
+    if (sessionId == null || sessionId.isBlank()) {
+      return;
+    }
+    String cleanSession = sessionId.trim();
+    synchronized (dbMonitor) {
+      runImmediateTransaction(
+          "release station fences for session " + cleanSession,
+          () -> {
+            long now = clock.millis();
+            try (PreparedStatement ps =
+                connection.prepareStatement(
+                    """
+                    UPDATE e1_station_fences
+                    SET active_session_id = '',
+                        generation = generation + 1,
+                        updated_at_ms = ?
+                    WHERE active_session_id = ?
+                    """)) {
+              ps.setLong(1, now);
+              ps.setString(2, cleanSession);
+              ps.executeUpdate();
+              return true;
+            }
+          });
+    }
+  }
+
+  /**
    * Revokes the active station fence and deletes active operation locks for {@code stationKey},
    * advancing the monotonic generation and persisting an immutable force-unlock audit row.
    */
@@ -1508,58 +1596,67 @@ public final class CheckpointStore implements Closeable {
     String cleanActor = actorId != null && !actorId.isBlank() ? actorId.trim() : "unknown";
     String cleanReason =
         reason != null && !reason.isBlank() ? reason.trim() : "operator force-unlock";
-    ReentrantLock mutex =
-        stationMutexes.computeIfAbsent(cleanStation + "::fence", k -> new ReentrantLock());
-    mutex.lock();
+    ReentrantReadWriteLock.WriteLock dispatchWriteLock =
+        stationDispatchLocks
+            .computeIfAbsent(cleanStation, k -> new ReentrantReadWriteLock())
+            .writeLock();
+    dispatchWriteLock.lock();
     try {
-      synchronized (dbMonitor) {
-        return runImmediateTransaction(
-            "force-unlock station " + cleanStation,
-            () -> {
-              long now = clock.millis();
-              long revokedGen = readStationFenceGenerationUnlocked(cleanStation);
-              long nextGen = revokedGen + 1L;
-              try (PreparedStatement ps =
-                  connection.prepareStatement(
-                      """
-                      INSERT INTO e1_station_fences (station_key, generation, active_session_id, updated_at_ms)
-                      VALUES (?, ?, '', ?)
-                      ON CONFLICT(station_key) DO UPDATE SET
-                        generation = excluded.generation,
-                        active_session_id = '',
-                        updated_at_ms = excluded.updated_at_ms
-                      """)) {
-                ps.setString(1, cleanStation);
-                ps.setLong(2, nextGen);
-                ps.setLong(3, now);
-                ps.executeUpdate();
-              }
-              try (PreparedStatement del =
-                  connection.prepareStatement("DELETE FROM e1_locks WHERE station_key = ?")) {
-                del.setString(1, cleanStation);
-                del.executeUpdate();
-              }
-              try (PreparedStatement audit =
-                  connection.prepareStatement(
-                      """
-                      INSERT INTO e1_station_fence_audit (
-                        station_key, actor_id, reason, revoked_generation, next_generation, timestamp_ms
-                      ) VALUES (?, ?, ?, ?, ?, ?)
-                      """)) {
-                audit.setString(1, cleanStation);
-                audit.setString(2, cleanActor);
-                audit.setString(3, cleanReason);
-                audit.setLong(4, revokedGen);
-                audit.setLong(5, nextGen);
-                audit.setLong(6, now);
-                audit.executeUpdate();
-              }
-              return new StationForceUnlockAudit(
-                  cleanStation, cleanActor, cleanReason, revokedGen, nextGen, now);
-            });
+      ReentrantLock mutex =
+          stationMutexes.computeIfAbsent(cleanStation + "::fence", k -> new ReentrantLock());
+      mutex.lock();
+      try {
+        synchronized (dbMonitor) {
+          return runImmediateTransaction(
+              "force-unlock station " + cleanStation,
+              () -> {
+                long now = clock.millis();
+                long revokedGen = readStationFenceGenerationUnlocked(cleanStation);
+                long nextGen = revokedGen + 1L;
+                try (PreparedStatement ps =
+                    connection.prepareStatement(
+                        """
+                        INSERT INTO e1_station_fences (station_key, generation, active_session_id, updated_at_ms)
+                        VALUES (?, ?, '', ?)
+                        ON CONFLICT(station_key) DO UPDATE SET
+                          generation = excluded.generation,
+                          active_session_id = '',
+                          updated_at_ms = excluded.updated_at_ms
+                        """)) {
+                  ps.setString(1, cleanStation);
+                  ps.setLong(2, nextGen);
+                  ps.setLong(3, now);
+                  ps.executeUpdate();
+                }
+                try (PreparedStatement del =
+                    connection.prepareStatement("DELETE FROM e1_locks WHERE station_key = ?")) {
+                  del.setString(1, cleanStation);
+                  del.executeUpdate();
+                }
+                try (PreparedStatement audit =
+                    connection.prepareStatement(
+                        """
+                        INSERT INTO e1_station_fence_audit (
+                          station_key, actor_id, reason, revoked_generation, next_generation, timestamp_ms
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        """)) {
+                  audit.setString(1, cleanStation);
+                  audit.setString(2, cleanActor);
+                  audit.setString(3, cleanReason);
+                  audit.setLong(4, revokedGen);
+                  audit.setLong(5, nextGen);
+                  audit.setLong(6, now);
+                  audit.executeUpdate();
+                }
+                return new StationForceUnlockAudit(
+                    cleanStation, cleanActor, cleanReason, revokedGen, nextGen, now);
+              });
+        }
+      } finally {
+        mutex.unlock();
       }
     } finally {
-      mutex.unlock();
+      dispatchWriteLock.unlock();
     }
   }
 
@@ -1595,13 +1692,20 @@ public final class CheckpointStore implements Closeable {
         } catch (SQLException ex) {
           throw new IllegalStateException("Failed verifying station fence for " + cleanStation, ex);
         }
+        long now = clock.millis();
         if (activeFence == null
             || activeFence.activeSessionId().isEmpty()
             || !activeFence.activeSessionId().equals(cleanSession)
-            || activeFence.generation() != expectedGeneration) {
+            || activeFence.generation() != expectedGeneration
+            || isStationFenceExpired(activeFence, now)) {
           return "STALE_FENCE_TOKEN: Station '"
               + cleanStation
-              + "' fence lease belongs to another session or was force-unlocked.";
+              + "' fence lease belongs to another session, expired, or was force-unlocked.";
+        }
+        try {
+          touchStationFenceUnlocked(cleanStation, now);
+        } catch (SQLException ex) {
+          throw new IllegalStateException("Failed refreshing station fence for " + cleanStation, ex);
         }
         onAdmitted.run();
         return null;

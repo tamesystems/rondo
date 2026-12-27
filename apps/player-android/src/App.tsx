@@ -18,6 +18,7 @@ import {
   createStackHostController,
   createWatchlistAlertMonitor,
   dispatchPreparedMutation,
+  effectScopeKey,
   executeIntent,
   isStackEntitled,
   type GeoPoint,
@@ -1812,6 +1813,11 @@ function useOfflinePhotoOutboxDrain(options: {
           })
           const unit = createPreparedDispatchUnit({
             specId: 'android-photo-outbox',
+            scopeKey: effectScopeKey(
+              'mutation-checkpoint',
+              { stackId: 'android-photo-outbox' },
+              entry.id,
+            ),
             bindingKey: `photo-outbox:${entry.id}`,
             orchestration: `F00165:${entry.moStructure}`,
             label: `Upload ${entry.fileName}`,
@@ -1824,6 +1830,7 @@ function useOfflinePhotoOutboxDrain(options: {
           const dispatched = await dispatchPreparedMutation({
             unit,
             env,
+            terminal: 'retain',
             beforeSend: () => active,
             send: async (attempt) => {
               const executed = await executeIntent(attempt, {
@@ -1842,9 +1849,17 @@ function useOfflinePhotoOutboxDrain(options: {
               message: res.message ?? `Uploaded ${entry.fileName}`,
             }),
           })
+          const alreadyConfirmed =
+            dispatched.outcome === 'blocked' &&
+            typeof dispatched.error === 'object' &&
+            dispatched.error !== null &&
+            'existingStatus' in dispatched.error &&
+            (dispatched.error as { readonly existingStatus?: unknown }).existingStatus ===
+              'confirmed'
+          const ok = dispatched.outcome === 'confirmed' || alreadyConfirmed
           return {
-            ok: dispatched.outcome === 'confirmed',
-            ...(dispatched.outcome !== 'confirmed' ? { error: dispatched.message } : {}),
+            ok,
+            ...(!ok ? { error: dispatched.message } : {}),
           }
         },
       })

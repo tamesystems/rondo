@@ -807,21 +807,94 @@ export function isFlowControlAction(
   )
 }
 
+function exprReferencesStateKey(expr: BindingExpr, stateKey: string): boolean {
+  if (typeof expr === 'string') {
+    return expr.includes(`state.${stateKey}`)
+  }
+  if (typeof expr === 'object' && expr !== null && '$state' in expr) {
+    return (expr as { readonly $state?: unknown }).$state === stateKey
+  }
+  return false
+}
+
+function inferDecisionFromResolvedInputs(
+  decision: 'approve' | 'reject' | undefined,
+  currentResolvedInputs: Readonly<Record<string, unknown>>,
+): 'approve' | 'reject' {
+  if (decision !== undefined) {
+    return decision
+  }
+  const raw = currentResolvedInputs['Decision'] ?? currentResolvedInputs['decision']
+  return typeof raw === 'string' && raw.trim().toUpperCase() === 'REJECT' ? 'reject' : 'approve'
+}
+
+function checkPolicyBindingMatchesResolvedInputs(
+  policy: NonNullable<StackSpec['approvals']>[string],
+  decision: 'approve' | 'reject' | undefined,
+  currentResolvedInputs: Readonly<Record<string, unknown>>,
+  freshCtx: EvalContext,
+): string | undefined {
+  const effectiveDecision = inferDecisionFromResolvedInputs(decision, currentResolvedInputs)
+  const governingInputs =
+    effectiveDecision === 'reject' && policy.rejectInputs !== undefined
+      ? policy.rejectInputs
+      : policy.approveInputs
+  const entries = Object.entries(governingInputs)
+  if (entries.length === 0) {
+    return undefined
+  }
+  const freshPolicyInputs = resolveInputs(governingInputs, freshCtx)
+  const reasonKey = policy.reasonStateKey?.trim()
+  for (const [key, expr] of entries) {
+    if (reasonKey !== undefined && reasonKey !== '' && exprReferencesStateKey(expr, reasonKey)) {
+      continue
+    }
+    const expected = freshPolicyInputs[key]
+    const submitted = currentResolvedInputs[key]
+    if (
+      expected === undefined ||
+      computeApprovalPayloadHash(expected) !== computeApprovalPayloadHash(submitted)
+    ) {
+      return `Submitted inputs for "${policy.label}" do not match the authoritative refreshed approval record (${key}); select and review the exact target record before submitting.`
+    }
+  }
+  return undefined
+}
+
 function checkRefreshedApprovalDrift(options: {
   readonly policy: NonNullable<StackSpec['approvals']>[string]
+  readonly decision?: 'approve' | 'reject' | undefined
   readonly actionInputs: Readonly<Record<string, BindingExpr>> | undefined
   readonly currentResolvedInputs: Readonly<Record<string, unknown>>
   readonly hasCommitment: boolean
   readonly baseCtx: EvalContext
   readonly freshCtx: EvalContext
 }): string | undefined {
-  const { policy, actionInputs, currentResolvedInputs, hasCommitment, baseCtx, freshCtx } = options
+  const {
+    policy,
+    decision,
+    actionInputs,
+    currentResolvedInputs,
+    hasCommitment,
+    baseCtx,
+    freshCtx,
+  } = options
   if (actionInputs !== undefined) {
     const freshInputs = resolveInputs(actionInputs, freshCtx)
     if (
       computeApprovalPayloadHash(freshInputs) !== computeApprovalPayloadHash(currentResolvedInputs)
     ) {
       return `Authoritative approval record changed in JD Edwards since review; re-review before submitting "${policy.label}".`
+    }
+  } else {
+    const bindingErr = checkPolicyBindingMatchesResolvedInputs(
+      policy,
+      decision,
+      currentResolvedInputs,
+      freshCtx,
+    )
+    if (bindingErr !== undefined) {
+      return bindingErr
     }
   }
   if (!hasCommitment) {
@@ -847,6 +920,7 @@ export async function refreshApprovalPolicyContext(options: {
   readonly e1: EnterpriseOne
   readonly spec: StackSpec
   readonly bindingKey: string
+  readonly decision?: 'approve' | 'reject' | undefined
   readonly actionInputs: Readonly<Record<string, BindingExpr>> | undefined
   readonly currentResolvedInputs: Readonly<Record<string, unknown>>
   readonly hasCommitment: boolean
@@ -895,6 +969,7 @@ export async function refreshApprovalPolicyContext(options: {
   }
   const driftErr = checkRefreshedApprovalDrift({
     policy: governed.policy,
+    decision: options.decision,
     actionInputs: options.actionInputs,
     currentResolvedInputs: options.currentResolvedInputs,
     hasCommitment: options.hasCommitment,

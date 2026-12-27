@@ -319,23 +319,36 @@ describe('R6.4d-2: target envelope verification, ticket-bound operator commands,
       nowMs: env.now(),
     })
 
+    // Distinct destination (target-beta) is isolated from target-alpha's unresolved bulk ledger.
     const sessionBeta = new StackSession(() => {}, envBeta)
     sessionBeta.sync(spec, e1Alpha)
     sessionBeta.startCurrentCard()
     await vi.waitFor(() => {
-      expect(sessionBeta.snapshot.recoveredBulk).toBeDefined()
+      expect(sessionBeta.snapshot.busy).toBe(false)
     })
-    const bulkToken = bulkLedgerTokenOf(sessionBeta.snapshot.recoveredBulk!)!
+    expect(sessionBeta.snapshot.recoveredBulk).toBeUndefined()
 
-    // Target mismatch blocks bulk attestation.
+    // Same destination with a different user sees the ledger, and envelope mismatch blocks attestation.
+    const sessionOtherUser = new StackSession(() => {}, env)
+    sessionOtherUser.sync(spec, {
+      ...e1Alpha,
+      user: { ...e1Alpha.user, userId: 'OTHER_OP' },
+    })
+    sessionOtherUser.startCurrentCard()
+    await vi.waitFor(() => {
+      expect(sessionOtherUser.snapshot.recoveredBulk).toBeDefined()
+    })
+    const bulkToken = bulkLedgerTokenOf(sessionOtherUser.snapshot.recoveredBulk!)!
     expect(
-      await sessionBeta.acknowledgeRecoveredBulk({
+      await sessionOtherUser.acknowledgeRecoveredBulk({
         verdict: 'confirmed',
         expectedToken: bulkToken,
-        expectedEnvelope: sessionBeta.snapshot.executionEnvelope,
+        expectedEnvelope: sessionOtherUser.snapshot.executionEnvelope,
       }),
     ).toBe(false)
-    expect(sessionBeta.snapshot.recoveredBulk).toBeDefined()
+    expect(sessionOtherUser.snapshot.recoveredBulk).toBeDefined()
+    sessionOtherUser.dispose()
+    sessionBeta.dispose()
 
     // Matching session unlocks bulk ledger cleanly.
     const sessionAlpha = new StackSession(() => {}, env)

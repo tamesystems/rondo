@@ -710,7 +710,18 @@ function saveQualifiedArtifactReceipt(
   version: string,
   zip: string,
   modlPath?: string,
+  requireModl = false,
 ): void {
+  if (requireModl && (modlPath === undefined || !existsSync(modlPath))) {
+    throw new Error(
+      `Release qualification failed: E1_RELEASE_WITH_IGNITION=1 requires an existing Ignition .modl artifact for ${version}.`,
+    )
+  }
+  if (modlPath !== undefined && !existsSync(modlPath)) {
+    throw new Error(
+      `Release qualification failed: Ignition .modl artifact ${basename(modlPath)} does not exist on disk.`,
+    )
+  }
   const path = qualifiedArtifactFilePath(root, commit)
   mkdirSync(join(root, 'release'), { recursive: true })
   writeFileSync(
@@ -721,7 +732,7 @@ function saveQualifiedArtifactReceipt(
         version,
         zipName: basename(zip),
         zipSha256: sha256(zip),
-        ...(modlPath !== undefined && existsSync(modlPath)
+        ...(modlPath !== undefined
           ? { modlName: basename(modlPath), modlSha256: sha256(modlPath) }
           : {}),
       },
@@ -825,11 +836,17 @@ function writeAndAdmitQualificationStatement(options: {
   }
   const checkSteps = steps(options.tools.root).checks
   const artifactPaths = [options.zip]
+  const ignitionRequired = options.tools.env['E1_RELEASE_WITH_IGNITION'] === '1'
   const qualifiedModlPath = readQualifiedModlPath(
     options.tools.root,
     options.commit,
     options.version,
   )
+  if (ignitionRequired && qualifiedModlPath === undefined) {
+    throw new Error(
+      `Release qualification admission failed: E1_RELEASE_WITH_IGNITION=1 requires a qualified Ignition .modl artifact receipt for ${options.version}.`,
+    )
+  }
   const requiredGateIds = checkSteps.map((step) => step.id)
   if (qualifiedModlPath !== undefined) {
     artifactPaths.push(qualifiedModlPath)
@@ -1054,6 +1071,105 @@ function canStandAfterPublishFailure(options: {
   return options.packageSucceeded || (options.buildAndSmokePassed && !options.hadPreExistingZip)
 }
 
+function persistReleaseReceipts(options: {
+  readonly root: string
+  readonly commit: string
+  readonly version: string
+  readonly zip: string
+  readonly modlPath?: string | undefined
+  readonly gateReceipts: readonly QualificationGateReceipt[]
+  readonly ignitionRequired: boolean
+}): readonly QualificationGateReceipt[] {
+  const finalReceipts = appendModlBuildReceipt(
+    options.gateReceipts,
+    options.modlPath,
+    options.commit,
+  )
+  saveGateReceipts(options.root, options.commit, finalReceipts)
+  saveQualifiedArtifactReceipt(
+    options.root,
+    options.commit,
+    options.version,
+    options.zip,
+    options.modlPath,
+    options.ignitionRequired,
+  )
+  return finalReceipts
+}
+
+function publishTaggedRelease(options: {
+  readonly tools: Tools
+  readonly version: string
+  readonly commit: string
+  readonly tag: string
+  readonly gateReceipts: readonly QualificationGateReceipt[]
+}): {
+  readonly zip: string
+  readonly finalReceipts: readonly QualificationGateReceipt[]
+} {
+  const { tools, version, commit, tag, gateReceipts } = options
+  const ignitionRequired = tools.env['E1_RELEASE_WITH_IGNITION'] === '1'
+  let buildAndSmokePassed = false
+  let hadPreExistingZip = false
+  let packageSucceeded = false
+  let publishCompleted = false
+  try {
+    const published = publish(tools, version, commit, {
+      onFreshZipPrepared: (existedBeforePack) => {
+        buildAndSmokePassed = true
+        hadPreExistingZip = existedBeforePack
+      },
+      onPackageSucceeded: () => {
+        packageSucceeded = true
+      },
+    })
+    publishCompleted = true
+    const finalReceipts = persistReleaseReceipts({
+      root: tools.root,
+      commit,
+      version,
+      zip: published.zip,
+      modlPath: published.modlPath,
+      gateReceipts,
+      ignitionRequired,
+    })
+    return { zip: published.zip, finalReceipts }
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error)
+    const savedZip = join(tools.root, 'release', packageName(version))
+    const canStand =
+      !publishCompleted &&
+      !ignitionRequired &&
+      canStandAfterPublishFailure({
+        zipExists: existsSync(savedZip),
+        packageSucceeded,
+        buildAndSmokePassed,
+        hadPreExistingZip,
+      })
+    if (canStand) {
+      try {
+        persistReleaseReceipts({
+          root: tools.root,
+          commit,
+          version,
+          zip: savedZip,
+          gateReceipts,
+          ignitionRequired: false,
+        })
+      } catch (receiptError: unknown) {
+        const receiptReason =
+          receiptError instanceof Error ? receiptError.message : String(receiptError)
+        untag(tools, tag, `${reason} (and saving qualification receipts failed: ${receiptReason})`)
+      }
+      throw new Error(
+        `${reason} The zip for ${version} was saved, so the release stands with its tag. Run: pnpm release finish`,
+        { cause: error },
+      )
+    }
+    untag(tools, tag, reason)
+  }
+}
+
 function makeRelease(tools: Tools, request: Request, bump: Bump): number {
   const directory = copyTarget(tools, request)
   const repository = readRepository(tools)
@@ -1092,53 +1208,15 @@ function makeRelease(tools: Tools, request: Request, bump: Bump): number {
     gateReceipts,
   })
   tools.must(['tag', '-a', tag, '--cleanup=verbatim', '-m', notes, repository.commit])
-  let published: { readonly zip: string; readonly modlPath?: string | undefined }
-  let buildAndSmokePassed = false
-  let hadPreExistingZip = false
-  let packageSucceeded = false
-  try {
-    published = publish(tools, version, repository.commit, {
-      onFreshZipPrepared: (existedBeforePack) => {
-        buildAndSmokePassed = true
-        hadPreExistingZip = existedBeforePack
-      },
-      onPackageSucceeded: () => {
-        packageSucceeded = true
-      },
-    })
-  } catch (error: unknown) {
-    const reason = error instanceof Error ? error.message : String(error)
-    const savedZip = join(tools.root, 'release', packageName(version))
-    const ignitionRequired = tools.env['E1_RELEASE_WITH_IGNITION'] === '1'
-    if (
-      !ignitionRequired &&
-      canStandAfterPublishFailure({
-        zipExists: existsSync(savedZip),
-        packageSucceeded,
-        buildAndSmokePassed,
-        hadPreExistingZip,
-      })
-    ) {
-      saveGateReceipts(tools.root, repository.commit, gateReceipts)
-      saveQualifiedArtifactReceipt(tools.root, repository.commit, version, savedZip)
-      throw new Error(
-        `${reason} The zip for ${version} was saved, so the release stands with its tag. Run: pnpm release finish`,
-        { cause: error },
-      )
-    }
-    untag(tools, tag, reason)
-  }
-  const finalReceipts = appendModlBuildReceipt(gateReceipts, published.modlPath, repository.commit)
-  saveGateReceipts(tools.root, repository.commit, finalReceipts)
-  saveQualifiedArtifactReceipt(
-    tools.root,
-    repository.commit,
+  const { zip, finalReceipts } = publishTaggedRelease({
+    tools,
     version,
-    published.zip,
-    published.modlPath,
-  )
+    commit: repository.commit,
+    tag,
+    gateReceipts,
+  })
   tools.write(`\nReleased ${version}\n`)
-  return copyAndAdvise(tools, version, published.zip, directory, finalReceipts)
+  return copyAndAdvise(tools, version, zip, directory, finalReceipts)
 }
 
 /**
@@ -1187,7 +1265,14 @@ function finishRelease(tools: Tools, request: Request): number {
         { id: 'ignition-modl-build', status: 'passed', exitCode: 0, inputDigest: commit },
       ]
     }
-    saveQualifiedArtifactReceipt(tools.root, commit, version, zip, built.modlPath)
+    saveQualifiedArtifactReceipt(
+      tools.root,
+      commit,
+      version,
+      zip,
+      built.modlPath,
+      tools.env['E1_RELEASE_WITH_IGNITION'] === '1',
+    )
   }
   if (savedReceipts === undefined || gateReceipts !== savedReceipts) {
     saveGateReceipts(tools.root, commit, gateReceipts)

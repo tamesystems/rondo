@@ -69,6 +69,7 @@ import {
   buildDispatchedEffectCommitmentPair,
   buildSessionCurrentAuthority,
   buildSessionEffectCommitment,
+  extractIntentCommitmentPayload,
   refreshApprovalPolicyContext,
   type ReviewedSessionAuthority,
 } from './session-types.ts'
@@ -342,6 +343,63 @@ function makeApprovalDeniedResult(message: string) {
   }
 }
 
+async function enforceStepApprovalAtDispatch(options: {
+  readonly spec: StackSpec
+  readonly binding: MutationBinding
+  readonly attempt: ClaimedAttempt
+  readonly host: SessionControllerHost
+  readonly ticket: SessionWorkTicket
+  readonly e1: EnterpriseOne
+  readonly plan: RP.PersistedRunPlan
+}) {
+  const { spec, binding, attempt, host, ticket, e1, plan } = options
+  const bindingEntry = Object.entries(spec.orchestrations).find(
+    ([, candidate]) => candidate === binding,
+  )
+  const bindingKey = bindingEntry?.[0] ?? binding.name
+  const governed = findGoverningApprovalPolicy(spec, bindingKey)
+  if (governed === undefined) {
+    return undefined
+  }
+  if (ticket.envelope === undefined) {
+    return makeApprovalDeniedResult(
+      `Approval policy "${governed.policyId}" requires an active execution envelope; write refused.`,
+    )
+  }
+  const { resolvedInputs, stepOutputs } = extractStepAttemptPepContext(attempt, host)
+  let evalCtx: EvalContext = RP.buildFrozenEvalContext(plan, stepOutputs, spec)
+  if (governed.policy.refreshBeforeDecision !== undefined) {
+    const refreshed = await refreshApprovalPolicyContext({
+      e1,
+      spec,
+      bindingKey,
+      actionInputs: undefined,
+      currentResolvedInputs: resolvedInputs,
+      hasCommitment: false,
+      baseCtx: evalCtx,
+      isCurrent: () => ticket.isCurrent(),
+      onRefreshedState: (targetStateKey, value) => {
+        ticket.commit(() => {
+          host.setStateRecord({ ...host.getState(), [targetStateKey]: value })
+        })
+      },
+    })
+    if (!refreshed.ok) {
+      return makeApprovalDeniedResult(refreshed.reason)
+    }
+    evalCtx = refreshed.ctx
+  }
+  const pep = enforceSessionApprovalPep({
+    spec,
+    bindingKey,
+    resolvedInputs,
+    ctx: evalCtx,
+    envelope: ticket.envelope,
+    nowMs: host.env.now(),
+  })
+  return pep.allowed ? undefined : makeApprovalDeniedResult(pep.reason)
+}
+
 function buildTransactionHooks(
   host: SessionControllerHost,
   ticket: SessionWorkTicket,
@@ -350,6 +408,7 @@ function buildTransactionHooks(
   e1: EnterpriseOne,
   plan: RP.PersistedRunPlan,
   reviewedAuthority?: ReviewedSessionAuthority,
+  reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>>,
 ) {
   const blobStore = resolveBlobStore(host.env)
   return {
@@ -389,6 +448,11 @@ function buildTransactionHooks(
           reason: `Approval policy "${governed.policyId}" requires an active execution envelope; write refused.`,
         }
       }
+      // Policies with `refreshBeforeDecision` must refresh authoritative JDE records in
+      // `invokeMutationStep` before PEP evaluation so stale pre-refresh state never rejects early.
+      if (governed.policy.refreshBeforeDecision !== undefined) {
+        return { allowed: true as const }
+      }
       return enforceSessionApprovalPep({
         spec,
         bindingKey,
@@ -399,52 +463,24 @@ function buildTransactionHooks(
       })
     },
     invokeMutationStep: async (binding: MutationBinding, attempt: ClaimedAttempt) => {
-      const bindingEntry = Object.entries(spec.orchestrations).find(
-        ([, candidate]) => candidate === binding,
-      )
-      const bindingKey = bindingEntry?.[0] ?? binding.name
-      const governed = findGoverningApprovalPolicy(spec, bindingKey)
-      if (governed !== undefined) {
-        if (ticket.envelope === undefined) {
-          return makeApprovalDeniedResult(
-            `Approval policy "${governed.policyId}" requires an active execution envelope; write refused.`,
-          )
-        }
-        const { resolvedInputs, stepOutputs } = extractStepAttemptPepContext(attempt, host)
-        let evalCtx: EvalContext = RP.buildFrozenEvalContext(plan, stepOutputs, spec)
-        if (governed.policy.refreshBeforeDecision !== undefined) {
-          const refreshed = await refreshApprovalPolicyContext({
-            e1,
-            spec,
-            bindingKey,
-            actionInputs: undefined,
-            currentResolvedInputs: resolvedInputs,
-            hasCommitment: false,
-            baseCtx: evalCtx,
-            isCurrent: () => ticket.isCurrent(),
-            onRefreshedState: (targetStateKey, value) => {
-              ticket.commit(() => {
-                host.setStateRecord({ ...host.getState(), [targetStateKey]: value })
-              })
-            },
-          })
-          if (!refreshed.ok) {
-            return makeApprovalDeniedResult(refreshed.reason)
-          }
-          evalCtx = refreshed.ctx
-        }
-        const pep = enforceSessionApprovalPep({
-          spec,
-          bindingKey,
-          resolvedInputs,
-          ctx: evalCtx,
-          envelope: ticket.envelope,
-          nowMs: host.env.now(),
-        })
-        if (!pep.allowed) {
-          return makeApprovalDeniedResult(pep.reason)
-        }
+      const denied = await enforceStepApprovalAtDispatch({
+        spec,
+        binding,
+        attempt,
+        host,
+        ticket,
+        e1,
+        plan,
+      })
+      if (denied !== undefined) {
+        return denied
       }
+      const attemptRec = attempt.payload as
+        | { readonly stepId?: unknown; readonly intent?: unknown }
+        | undefined
+      const stepId = typeof attemptRec?.stepId === 'string' ? attemptRec.stepId : undefined
+      const reviewedCommitment =
+        stepId !== undefined ? reviewedStepCommitments?.[stepId] : undefined
       const { commitment, currentAuthority } = buildDispatchedEffectCommitmentPair({
         spec,
         e1,
@@ -453,8 +489,9 @@ function buildTransactionHooks(
         branchPlant: ticket.branchPlant,
         destination: binding.name,
         title: binding.label,
-        intent: (attempt.payload as { readonly intent?: unknown } | undefined)?.intent,
+        intent: attemptRec?.intent,
         now: host.env.now(),
+        reviewedCommitment,
         reviewedAuthority,
       })
       return host.withCloseGuard(true, () =>
@@ -654,6 +691,7 @@ async function executeTransactionNow(
   blobRefs: readonly JournalBlobRef[],
   adoption: { state: PlanAdoptionState },
   reviewedAuthority?: ReviewedSessionAuthority,
+  reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>>,
 ): Promise<JournalRunRecord | undefined> {
   return host.runWork('work', async (ticket) => {
     const { spec, e1, envelope } = ticket
@@ -683,7 +721,16 @@ async function executeTransactionNow(
     ticket.commit(() => host.setJournalRuns(activeRuns))
     const finalRun = await executeJournalRun(
       run,
-      buildTransactionHooks(host, ticket, spec, tx, e1, initial, reviewedAuthority),
+      buildTransactionHooks(
+        host,
+        ticket,
+        spec,
+        tx,
+        e1,
+        initial,
+        reviewedAuthority,
+        reviewedStepCommitments,
+      ),
     )
     ticket.commit(() => {
       reportJournalRunResult(host, finalRun)
@@ -761,6 +808,7 @@ export async function runSessionTransaction(
   options?: {
     readonly forceOfflineQueue?: boolean | undefined
     readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
+    readonly reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>> | undefined
   },
 ): Promise<JournalRunRecord | undefined> {
   const tx = resolveTransactionTarget(host, transactionId)
@@ -803,6 +851,7 @@ export async function runSessionTransaction(
       blobRefs,
       adoption,
       options?.reviewedAuthority,
+      options?.reviewedStepCommitments,
     ),
   )
 }
@@ -1509,6 +1558,51 @@ function summarizePlannedTransactionStep(
   }
 }
 
+function stepDependsOnPriorStepOutputs(
+  step: NonNullable<StackSpec['transactions']>[string]['steps'][number],
+): boolean {
+  const serialized = JSON.stringify(step)
+  return serialized.includes('steps.') || serialized.includes('"$step"')
+}
+
+function buildStaticStepCommitments(options: {
+  readonly spec: StackSpec
+  readonly tx: NonNullable<StackSpec['transactions']>[string]
+  readonly ctx: EvalContext
+  readonly baseAuthority: Omit<
+    Parameters<typeof buildSessionEffectCommitment>[0],
+    'destination' | 'canonicalPayload' | 'title' | 'facts' | 'now'
+  >
+  readonly facts: readonly { readonly key: string; readonly value: string }[]
+  readonly now: number
+}): Readonly<Record<string, EffectCommitment>> {
+  const commitments: Record<string, EffectCommitment> = {}
+  for (const step of options.tx.steps) {
+    if (
+      step.kind !== 'orchestration' ||
+      step.repeatingRowsPath !== undefined ||
+      stepDependsOnPriorStepOutputs(step)
+    ) {
+      continue
+    }
+    const binding = options.spec.orchestrations[step.binding]
+    if (binding?.mode !== 'mutation') {
+      continue
+    }
+    const resolvedInputs = resolveInputs(step.inputs, options.ctx)
+    const intent = compileBindingWriteIntent(binding, resolvedInputs)
+    commitments[step.id] = buildSessionEffectCommitment({
+      ...options.baseAuthority,
+      destination: binding.name,
+      canonicalPayload: extractIntentCommitmentPayload(intent),
+      title: binding.label,
+      facts: options.facts,
+      now: options.now,
+    })
+  }
+  return commitments
+}
+
 function buildTxReviewedConfirmPayload(
   host: SessionControllerHost,
   spec: StackSpec,
@@ -1516,6 +1610,7 @@ function buildTxReviewedConfirmPayload(
   tx: NonNullable<StackSpec['transactions']>[string],
 ): {
   readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
+  readonly reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>> | undefined
   readonly commitment?: EffectCommitment | undefined
   readonly stepFacts: readonly { readonly key: string; readonly value: string }[]
 } {
@@ -1545,13 +1640,16 @@ function buildTxReviewedConfirmPayload(
       resolvedInputs: info.resolvedInputs,
     }
   })
-  const base = {
+  const baseAuthority = {
     spec,
     environment: e1.user.environment ?? '',
     targetIdentity: e1.targetIdentity ?? host.env.targetIdentity,
     userId: e1.user.userId,
     roles: effectiveRoles,
     branchPlant: host.getActiveBranchPlant?.(),
+  }
+  const base = {
+    ...baseAuthority,
     destination: transactionId,
     canonicalPayload: { transactionId, steps: plannedSteps },
   }
@@ -1560,13 +1658,22 @@ function buildTxReviewedConfirmPayload(
     canonicalPayload: _payload,
     ...reviewedAuthority
   } = buildSessionCurrentAuthority(base)
+  const now = host.env.now()
   const commitment = buildSessionEffectCommitment({
     ...base,
     title: tx.confirmTitle?.trim() || tx.label,
     facts: baseFacts,
-    now: host.env.now(),
+    now,
   })
-  return { reviewedAuthority, commitment, stepFacts: baseFacts }
+  const reviewedStepCommitments = buildStaticStepCommitments({
+    spec,
+    tx,
+    ctx,
+    baseAuthority,
+    facts: baseFacts,
+    now,
+  })
+  return { reviewedAuthority, reviewedStepCommitments, commitment, stepFacts: baseFacts }
 }
 
 function promptTxConfirmation(options: {
@@ -1576,22 +1683,21 @@ function promptTxConfirmation(options: {
   readonly tx: NonNullable<StackSpec['transactions']>[string]
   readonly remaining: readonly StackAction[]
   readonly item?: Record<string, unknown> | undefined
-  readonly executeNow: (reviewedAuthority?: ReviewedSessionAuthority) => Promise<boolean>
+  readonly executeNow: (
+    reviewedAuthority?: ReviewedSessionAuthority,
+    reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>>,
+  ) => Promise<boolean>
 }): void {
   const { host, spec, action, tx, remaining, item, executeNow } = options
-  const { reviewedAuthority, commitment, stepFacts } = buildTxReviewedConfirmPayload(
-    host,
-    spec,
-    action.transactionId,
-    tx,
-  )
+  const { reviewedAuthority, reviewedStepCommitments, commitment, stepFacts } =
+    buildTxReviewedConfirmPayload(host, spec, action.transactionId, tx)
   host.promptConfirm({
     title: tx.confirmTitle?.trim() || `Run ${tx.label}?`,
     message: tx.confirmMessage?.trim() || `Execute all ${tx.steps.length} steps in JD Edwards?`,
     actionLabel: tx.confirmActionLabel?.trim() || tx.label,
     facts: stepFacts,
     ...(commitment !== undefined ? { commitment } : {}),
-    run: () => executeNow(reviewedAuthority),
+    run: () => executeNow(reviewedAuthority, reviewedStepCommitments),
     remaining,
     item,
   })
@@ -1608,11 +1714,16 @@ export async function runSessionTransactionAction(
   if (tx === undefined) {
     return false
   }
-  const executeNow = async (reviewedAuthority?: ReviewedSessionAuthority): Promise<boolean> => {
+  const executeNow = async (
+    reviewedAuthority?: ReviewedSessionAuthority,
+    reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>>,
+  ): Promise<boolean> => {
     const result = await runSessionTransaction(
       host,
       action.transactionId,
-      reviewedAuthority !== undefined ? { reviewedAuthority } : undefined,
+      reviewedAuthority !== undefined || reviewedStepCommitments !== undefined
+        ? { reviewedAuthority, reviewedStepCommitments }
+        : undefined,
     )
     const ok = result?.status === 'completed' || result?.status === 'queued'
     if (ok && action.onSuccess) {
@@ -1777,7 +1888,9 @@ function verifyOfflineEntryEnvelopeAndPep(options: {
     return envCheck
   }
   const governed = findGoverningApprovalPolicy(options.spec, options.entry.bindingKey)
-  if (governed === undefined) {
+  if (governed === undefined || governed.policy.refreshBeforeDecision !== undefined) {
+    // Policies with `refreshBeforeDecision` refresh authoritative JDE records in
+    // `assertOfflineMutationPepAtDispatch` right before transport handoff.
     return envCheck
   }
   const pep = enforceSessionApprovalPep({
@@ -1820,6 +1933,7 @@ async function assertOfflineMutationPepAtDispatch(options: {
       e1: options.e1,
       spec: options.spec,
       bindingKey: options.entry.bindingKey,
+      decision: options.entry.approvalDecision,
       actionInputs: undefined,
       currentResolvedInputs: options.entry.resolvedInputs,
       hasCommitment: false,

@@ -58,8 +58,8 @@ Upserts the `F55STACKS` catalog record and stores the `GT55STACKS` Media Object 
 ## 5. `E1STACKS_ORCH_ROLLBACK` (Optional Mutation — Admin / CNC Role Only)
 Re-points `F55STACKS` back to a previously archived `GT55STACKS` version key without re-publishing.
 
-- **Inputs**: `STACK_ID` (String), `TARGET_VERSION` (String), `REASON` (String), `EXPECTED_LIVE_SHA256` (String — SHA-256 hex of the reviewed live revision for server-side CAS)
+- **Inputs**: `STACK_ID` (String), `TARGET_VERSION` (String), `REASON` (String), `EXPECTED_LIVE_SHA256` (String — SHA-256 hex of the reviewed live revision for server-side CAS), `EXPECTED_ARCHIVE_SHA256` (String — required SHA-256 hex digest of the verified `GT55STACKS` archive `${STACK_ID}_v${TARGET_VERSION}` bytes)
 - **Steps**:
-  1. **CAS Precondition**: Verify current active `GT55STACKS` `[STACK_ID]` SHA-256 hex matches `EXPECTED_LIVE_SHA256`; abort on mismatch.
-  2. Verify `GT55STACKS` key `${STACK_ID}_v${TARGET_VERSION}` exists.
-  3. Update `F55STACKS` rows for `KY = STACK_ID` setting `VER = TARGET_VERSION` and `OBNM = ${STACK_ID}_v${TARGET_VERSION}`.
+  1. **Live CAS Precondition**: Verify current active `GT55STACKS` `[STACK_ID]` SHA-256 hex matches `EXPECTED_LIVE_SHA256`; abort on mismatch.
+  2. **Archive Integrity Precondition**: Verify `EXPECTED_ARCHIVE_SHA256` is non-empty, `GT55STACKS` key `${STACK_ID}_v${TARGET_VERSION}` exists, and its UTF-8 SHA-256 hex digest equals `EXPECTED_ARCHIVE_SHA256`; abort on missing key or digest mismatch.
+  3. Restore active `GT55STACKS` `[STACK_ID]` from `${STACK_ID}_v${TARGET_VERSION}` and update `F55STACKS` rows for `KY = STACK_ID` setting `VER = TARGET_VERSION` and `OBNM = ${STACK_ID}_v${TARGET_VERSION}`.

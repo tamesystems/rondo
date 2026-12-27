@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import {
   buildEffectCommitment,
   buildSessionExecutionEnvelope,
+  bulkLedgerDestinationScopeKey,
   compileOrchestrationWriteIntent,
   computeRoleSetHash,
   computeSpecDigest,
@@ -22,6 +23,7 @@ import {
   isReadOnlyAisServiceCall,
   isStackEntitled,
   publishJdeStackSpec,
+  readBulkLedgerAsync,
   StackSession,
   type StackSpec,
   type TableBulkActionSpec,
@@ -36,6 +38,7 @@ import {
   collectConfirmationFacts,
   hasHostAuthoritySnapshotChanged,
   hostAuthorityFingerprint,
+  refreshApprovalPolicyContext,
   unwrapRootOrchestrationClient,
 } from './session-types.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
@@ -837,5 +840,251 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     })
     expect(ctrl.getSnapshot().operatingContext?.scopeEpoch).toBe(epochBefore + 1)
     expect(ctrl.getSnapshot().operatingContext?.entitlements).toBeUndefined()
+  })
+
+  it('Round 4 P1-1: refreshApprovalPolicyContext rejects mismatched order inputs when actionInputs is undefined', async () => {
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'po-bind-test', title: 'PO Bind Test' },
+      initialCard: 'main',
+      initialState: {
+        selectedOrderNumber: '1001',
+        selectedOrderType: 'OP',
+        pendingApprovals: [],
+      },
+      approvals: {
+        poPolicy: {
+          label: 'PO Policy',
+          amountExpr: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'eq',
+                left: { $item: 'OrderNumber' },
+                right: { $state: 'selectedOrderNumber' },
+              },
+              field: 'OrderTotal',
+            },
+          },
+          requesterExpr: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'eq',
+                left: { $item: 'OrderNumber' },
+                right: { $state: 'selectedOrderNumber' },
+              },
+              field: 'RequesterUserId',
+            },
+          },
+          requireRequesterForSod: true,
+          refreshBeforeDecision: {
+            binding: 'loadOrders',
+            targetStateKey: 'pendingApprovals',
+          },
+          tiers: [{ id: 'buyer', label: 'Buyer', maxAmount: 1000, role: 'BUYER' }],
+          approveBinding: 'decidePo',
+          approveInputs: {
+            OrderNumber: { $state: 'selectedOrderNumber' },
+            OrderType: { $state: 'selectedOrderType' },
+            Decision: 'APPROVE',
+          },
+        },
+      },
+      orchestrations: {
+        loadOrders: {
+          name: 'ORCH_LOAD_PO',
+          label: 'Load POs',
+          mode: 'query',
+          inputFormat: 'inputs',
+          resultPath: 'rows',
+        },
+        decidePo: {
+          name: 'ORCH_DECIDE_PO',
+          label: 'Decide PO',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+      },
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const e1: EnterpriseOne = {
+      user: { userId: 'BUYER1', environment: 'JDV920', role: 'BUYER' },
+      client: {
+        invoke: vi.fn(async () => ({
+          rows: [
+            { OrderNumber: '1001', OrderType: 'OP', OrderTotal: 40, RequesterUserId: 'OTHER' },
+            { OrderNumber: '9999', OrderType: 'OP', OrderTotal: 60000, RequesterUserId: 'BUYER1' },
+          ],
+        })),
+      },
+    }
+    // Caller submits OrderNumber=9999 while session selected OrderNumber=1001 -> must fail closed!
+    const mismatch = await refreshApprovalPolicyContext({
+      e1,
+      spec,
+      bindingKey: 'decidePo',
+      actionInputs: undefined,
+      currentResolvedInputs: { OrderNumber: '9999', OrderType: 'OP', Decision: 'APPROVE' },
+      hasCommitment: false,
+      baseCtx: {
+        state: { selectedOrderNumber: '1001', selectedOrderType: 'OP', pendingApprovals: [] },
+        user: e1.user,
+      },
+      isCurrent: () => true,
+      onRefreshedState: () => undefined,
+    })
+    expect(mismatch.ok).toBe(false)
+    if (!mismatch.ok) {
+      expect(mismatch.reason).toContain('OrderNumber')
+    }
+
+    // Matching order succeeds cleanly
+    const matched = await refreshApprovalPolicyContext({
+      e1,
+      spec,
+      bindingKey: 'decidePo',
+      actionInputs: undefined,
+      currentResolvedInputs: { OrderNumber: '1001', OrderType: 'OP', Decision: 'APPROVE' },
+      hasCommitment: false,
+      baseCtx: {
+        state: { selectedOrderNumber: '1001', selectedOrderType: 'OP', pendingApprovals: [] },
+        user: e1.user,
+      },
+      isCurrent: () => true,
+      onRefreshedState: () => undefined,
+    })
+    expect(matched.ok).toBe(true)
+  })
+
+  it('Round 4 P1-2: readBulkLedgerAsync and StackSession isolate bulk ledgers across destinations', async () => {
+    const store = createMemoryJournalStore({ durability: 'strict' })
+    const envA = {
+      ...createMemoryStackRuntimeEnv('ais:https://ais-east.example.com', {
+        effectMode: 'live',
+      }),
+      journalStore: store,
+    }
+    const envB = {
+      ...createMemoryStackRuntimeEnv('ais:https://ais-west.example.com', {
+        effectMode: 'live',
+      }),
+      journalStore: store,
+    }
+    const keyA = bulkLedgerDestinationScopeKey(HELD_ORDERS_STACK.meta.id, {
+      environment: 'JPD920',
+      userId: 'OP1',
+      targetIdentity: 'ais:https://ais-east.example.com',
+    })
+    await runDurableEffect({
+      store,
+      scopeKey: keyA,
+      attemptId: 'bulk-att-a',
+      payload: {
+        ownerId: 'tab-a',
+        specId: HELD_ORDERS_STACK.meta.id,
+        label: 'East batch',
+        total: 1,
+        completed: 0,
+        succeeded: 0,
+        failed: 0,
+        executionEnvelope: {
+          schemaVersion: 2,
+          environment: 'JPD920',
+          userId: 'OP1',
+          branchPlant: '*NONE',
+          targetIdentity: 'ais:https://ais-east.example.com',
+          specId: HELD_ORDERS_STACK.meta.id,
+          specVersion: '1',
+        },
+      },
+      terminal: 'retain',
+      clock: envA.now,
+      dispatch: async () => ({ outcome: 'uncertain', message: 'East batch uncertain' }),
+    })
+
+    expect(
+      await readBulkLedgerAsync(HELD_ORDERS_STACK.meta.id, envA, {
+        environment: 'JPD920',
+        targetIdentity: 'ais:https://ais-east.example.com',
+      }),
+    ).toBeDefined()
+    expect(
+      await readBulkLedgerAsync(HELD_ORDERS_STACK.meta.id, envB, {
+        environment: 'JPD920',
+        targetIdentity: 'ais:https://ais-west.example.com',
+      }),
+    ).toBeUndefined()
+
+    const sessionB = new StackSession(() => undefined, envB)
+    sessionB.sync(HELD_ORDERS_STACK, {
+      user: { userId: 'OP1', environment: 'JPD920' },
+      targetIdentity: 'ais:https://ais-west.example.com',
+      client: { invoke: vi.fn(async () => ({ jde__status: 'SUCCESS' })) },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(sessionB.snapshot.recoveredBulk).toBeUndefined()
+    sessionB.dispose()
+  })
+
+  it('Round 4 P1-5: confirmed transaction enforces reviewed step commitment and refuses if state drifts before confirm', async () => {
+    const store = createMemoryJournalStore({ durability: 'strict' })
+    const env = {
+      ...createMemoryStackRuntimeEnv('ais:https://dv.example.com', {
+        effectMode: 'live',
+      }),
+      journalStore: store,
+    }
+    const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
+    const txSpec: StackSpec = {
+      version: 1,
+      meta: { id: 'tx-wysiwys', title: 'TX WYSIWYS' },
+      initialCard: 'main',
+      initialState: { orderNo: '1001' },
+      orchestrations: {
+        postOrder: {
+          name: 'ORCH_POST_ORDER',
+          label: 'Post Order',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+      },
+      transactions: {
+        postTx: {
+          label: 'Post Order TX',
+          confirmTitle: 'Confirm Post',
+          confirmMessage: 'Post order?',
+          steps: [
+            {
+              id: 'step1',
+              label: 'Post',
+              kind: 'orchestration',
+              binding: 'postOrder',
+              inputs: { OrderNo: { $state: 'orderNo' } },
+            },
+          ],
+        },
+      },
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const session = new StackSession(() => undefined, env)
+    session.sync(txSpec, {
+      user: { userId: 'OP1', environment: 'JDV920', role: 'BUYER' },
+      targetIdentity: 'ais:https://dv.example.com',
+      client: { invoke },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    await session.runActions([{ type: 'runTransaction', transactionId: 'postTx', confirm: true }])
+    const pending = session.snapshot.pendingConfirm
+    expect(pending).toBeDefined()
+
+    // Mutate state AFTER operator opened confirmation modal showing OrderNo=1001
+    session.setState('orderNo', '9999')
+    pending?.onConfirm()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+
+    expect(invoke).not.toHaveBeenCalled()
+    session.dispose()
   })
 })

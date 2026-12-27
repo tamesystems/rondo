@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -490,10 +491,24 @@ describe('strict in-process E2E World', () => {
       mediaObjectKey: 'j3-stack_v2.0.0',
     })
 
+    const rev1Sha = createHash('sha256').update(rev1, 'utf8').digest('hex')
+    const missingDigest = await postJson(
+      world,
+      '/jderest/orchestrator/E1STACKS_ORCH_ROLLBACK',
+      inputs({ STACK_ID: 'j3-stack', TARGET_VERSION: '1.0.0', REASON: 'missing archive sha' }),
+    )
+    expect(missingDigest.status).toBe(200)
+    expect(await missingDigest.json()).toMatchObject({ jde__status: 'ERROR' })
+
     const rollback = await postJson(
       world,
       '/jderest/orchestrator/E1STACKS_ORCH_ROLLBACK',
-      inputs({ STACK_ID: 'j3-stack', TARGET_VERSION: '1.0.0', REASON: 'restore rev 1' }),
+      inputs({
+        STACK_ID: 'j3-stack',
+        TARGET_VERSION: '1.0.0',
+        REASON: 'restore rev 1',
+        EXPECTED_ARCHIVE_SHA256: rev1Sha,
+      }),
     )
     expect(rollback.status).toBe(200)
     expect(await rollback.json()).toEqual({ jde__status: 'SUCCESS' })
@@ -508,7 +523,12 @@ describe('strict in-process E2E World', () => {
     const missing = await postJson(
       world,
       '/jderest/orchestrator/E1STACKS_ORCH_ROLLBACK',
-      inputs({ STACK_ID: 'j3-stack', TARGET_VERSION: '9.9.9', REASON: 'missing' }),
+      inputs({
+        STACK_ID: 'j3-stack',
+        TARGET_VERSION: '9.9.9',
+        REASON: 'missing',
+        EXPECTED_ARCHIVE_SHA256: rev1Sha,
+      }),
     )
     expect(missing.status).toBe(200)
     expect(await missing.json()).toMatchObject({ jde__status: 'ERROR' })

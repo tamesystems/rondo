@@ -194,4 +194,31 @@ describe('createIgnitionGatewayClient', () => {
     expect(preSendDenied).toMatchObject({ dispatch: 'not-sent', domainCode: 'LOCK_LOST' })
     expect(calls).toHaveLength(3)
   })
+
+  it('Round 4 P1-4: authenticateSession never inherits prior user roles when server reply omits role', async () => {
+    const e1 = createIgnitionGatewayClient({
+      stationKey: 'line-01',
+      user: {
+        userId: 'SUP1',
+        environment: 'JDV920',
+        role: 'SUPERVISOR',
+        roles: ['SUPERVISOR', 'APPROVER'],
+      },
+      fetch: async () =>
+        Response.json({
+          authenticated: true,
+          userId: 'OP2',
+          environment: 'JDV920',
+          role: '',
+        }),
+    })
+    await e1.authenticateSession({
+      username: 'OP2',
+      password: 'secret',
+      role: 'SPOOFED_ADMIN',
+    })
+    expect(e1.user.userId).toBe('OP2')
+    expect(e1.user.role).toBeUndefined()
+    expect(e1.user.roles).toBeUndefined()
+  })
 })

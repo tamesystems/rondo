@@ -3063,7 +3063,7 @@ export class StackSession {
     try {
       recovered = await readWhileBulkIdle(
         scope,
-        () => readBulkLedgerAsync(scope, this.#env),
+        () => readBulkLedgerAsync(scope, this.#env, this.#checkpointReadFilter()),
         this.#env,
       )
     } catch (caught: unknown) {

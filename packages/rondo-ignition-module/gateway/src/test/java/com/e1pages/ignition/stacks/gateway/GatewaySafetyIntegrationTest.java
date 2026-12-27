@@ -1741,5 +1741,51 @@ final class GatewaySafetyIntegrationTest {
     assertEquals(1L, executed.get());
     vault.revokePerspectiveSessionToken(perspToken);
     assertTrue(vault.resolvePerspectiveSessionToken(perspToken).isEmpty());
+
+    // 7. Orderly session shutdown releases station fence so a reconnected session can acquire
+    //    without supervisor force-unlock, while advancing generation to fence off old tokens.
+    checkpointStore.releaseStationFenceForSession(perspectiveUuid);
+    var reconnected = checkpointStore.tryAcquireStationFence("line-hb", "persp-uuid-new");
+    assertTrue(reconnected.acquired());
+    assertTrue(reconnected.record().generation() > perspGen + 1L);
+    String oldSessionErr =
+        checkpointStore.executeUnderStationFence(
+            "line-hb", perspectiveUuid, perspGen, executed::incrementAndGet);
+    assertTrue(oldSessionErr != null && oldSessionErr.contains("STALE_FENCE_TOKEN"));
+
+    // 8. Station fence expires after DEFAULT_STATION_FENCE_TTL_MS so crashed HMIs do not wedge
+    //    stations forever, and stationDispatchReadLock serializes forceUnlockStation.
+    AtomicLong manualNow = new AtomicLong(1_700_000_000_000L);
+    Clock manualClock =
+        new Clock() {
+          @Override
+          public java.time.ZoneId getZone() {
+            return ZoneOffset.UTC;
+          }
+
+          @Override
+          public Clock withZone(java.time.ZoneId zone) {
+            return this;
+          }
+
+          @Override
+          public Instant instant() {
+            return Instant.ofEpochMilli(manualNow.get());
+          }
+        };
+    try (CheckpointStore ttlStore =
+        new CheckpointStore(tempDir.resolve("ttl-fence.db"), manualClock)) {
+      var a = ttlStore.tryAcquireStationFence("line-ttl", "sess-1");
+      assertTrue(a.acquired());
+      assertFalse(ttlStore.tryAcquireStationFence("line-ttl", "sess-2").acquired());
+      manualNow.addAndGet(CheckpointStore.DEFAULT_STATION_FENCE_TTL_MS + 1L);
+      String expiredErr =
+          ttlStore.executeUnderStationFence(
+              "line-ttl", "sess-1", a.record().generation(), () -> {});
+      assertTrue(expiredErr != null && expiredErr.contains("STALE_FENCE_TOKEN"));
+      var b = ttlStore.tryAcquireStationFence("line-ttl", "sess-2");
+      assertTrue(b.acquired());
+      assertTrue(b.record().generation() > a.record().generation());
+    }
   }
 }

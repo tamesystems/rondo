@@ -125,9 +125,9 @@ export function bulkLedgerDestinationScopeKey(
   return effectScopeKey(
     'bulk-ledger',
     scope,
-    identity.environment,
-    identity.userId,
-    identity.targetIdentity,
+    identity.environment.trim() || 'UNKNOWN',
+    identity.userId.trim() || 'ANONYMOUS',
+    identity.targetIdentity.trim() || 'default',
   )
 }
 
@@ -532,6 +532,13 @@ function extractScopeKeyDestination(
     return { environment: segments[0], targetIdentity: segments[1] }
   }
   return undefined
+}
+
+export function extractDestinationFromScopeKey(
+  scopeKey: string,
+): ResolvedRecordDestination | undefined {
+  const parsed = parseEffectScopeKey(scopeKey)
+  return parsed !== undefined ? extractScopeKeyDestination(parsed) : undefined
 }
 
 function normalizeComparableTargetIdentity(raw: string | undefined): string | undefined {

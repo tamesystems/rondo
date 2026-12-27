@@ -221,6 +221,22 @@ function stageFilesForCommit(
   }
 }
 
+class AbsorbRollbackError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'AbsorbRollbackError'
+  }
+}
+
+function isEnoentError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { readonly code?: unknown }).code === 'ENOENT'
+  )
+}
+
 function rollbackCommittedFiles(
   committed: readonly StagedFileCommit[],
   staged: readonly StagedFileCommit[],
@@ -231,12 +247,14 @@ function rollbackCommittedFiles(
       if (done.hadOriginal && done.originalContent !== undefined) {
         writeFileSync(done.targetPath, done.originalContent)
       } else {
-        unlinkBestEffort(done.targetPath)
+        unlinkSync(done.targetPath)
       }
     } catch (restoreErr: unknown) {
-      rollbackErrors.push(
-        `${done.targetPath}: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
-      )
+      if (!isEnoentError(restoreErr)) {
+        rollbackErrors.push(
+          `${done.targetPath}: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
+        )
+      }
     }
   }
   for (const item of staged) {
@@ -259,7 +277,7 @@ function commitFilesAtomicallyWithRollback(
     const rollbackErrors = rollbackCommittedFiles(committed, staged)
     if (rollbackErrors.length > 0) {
       const primary = commitErr instanceof Error ? commitErr.message : String(commitErr)
-      throw new Error(
+      throw new AbsorbRollbackError(
         `${primary} (rollback also encountered restore error(s): ${rollbackErrors.join('; ')})`,
         { cause: commitErr },
       )
@@ -302,7 +320,11 @@ function finalizeStagedAbsorb(options: {
     lines.push(...stagedAbsorbLines)
     return 0
   } catch (caught: unknown) {
-    lines.push(`? absorb commit failed (rolled back): ${redactor.message(caught)}`)
+    const prefix =
+      caught instanceof AbsorbRollbackError
+        ? '? absorb commit failed with incomplete rollback:'
+        : '? absorb commit failed (rolled back):'
+    lines.push(`${prefix} ${redactor.message(caught)}`)
     return failedReads + 1
   }
 }

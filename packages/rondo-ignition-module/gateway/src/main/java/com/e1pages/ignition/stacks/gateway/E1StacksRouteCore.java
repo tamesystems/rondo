@@ -314,14 +314,23 @@ public final class E1StacksRouteCore {
       if (qualityError != null) {
         return qualityError;
       }
-      HttpRes admissionError =
-          admitDurableInvoke(req, stationKey, fence, route.operationLabel(), body);
-      if (admissionError != null) {
-        return admissionError;
-      }
     }
 
+    var dispatchReadLock =
+        !readOnlyAllowed && !stationKey.isEmpty()
+            ? checkpointStore.stationDispatchReadLock(stationKey)
+            : null;
+    if (dispatchReadLock != null) {
+      dispatchReadLock.lock();
+    }
     try {
+      if (!readOnlyAllowed) {
+        HttpRes admissionError =
+            admitDurableInvoke(req, stationKey, fence, route.operationLabel(), body);
+        if (admissionError != null) {
+          return admissionError;
+        }
+      }
       AisProxyClient.ProxyReply reply =
           aisProxyClient.invokeResolved(profile, req.caller(), stationKey, route, payload);
       if (!readOnlyAllowed) {
@@ -355,6 +364,10 @@ public final class E1StacksRouteCore {
             "rejected_bad_request");
       }
       return HttpRes.error(400, "BAD_REQUEST", ex.getMessage());
+    } finally {
+      if (dispatchReadLock != null) {
+        dispatchReadLock.unlock();
+      }
     }
   }
 
@@ -398,13 +411,22 @@ public final class E1StacksRouteCore {
       if (qualityError != null) {
         return qualityError;
       }
-      HttpRes admissionError =
-          admitDurableInvoke(req, stationKey, fence, route.operationLabel(), meta);
-      if (admissionError != null) {
-        return admissionError;
-      }
+    }
+    var dispatchReadLock =
+        !readOnlyAllowed && !stationKey.isEmpty()
+            ? checkpointStore.stationDispatchReadLock(stationKey)
+            : null;
+    if (dispatchReadLock != null) {
+      dispatchReadLock.lock();
     }
     try {
+      if (!readOnlyAllowed) {
+        HttpRes admissionError =
+            admitDurableInvoke(req, stationKey, fence, route.operationLabel(), meta);
+        if (admissionError != null) {
+          return admissionError;
+        }
+      }
       AisProxyClient.ProxyReply reply =
           aisProxyClient.invokeResolvedMultipart(
               profile, req.caller(), route, contentType, rawMultipartBody);
@@ -435,6 +457,10 @@ public final class E1StacksRouteCore {
             stationKey, fence.scopeKey(), fence.attemptId(), fence.revision(), "rejected_bad_request");
       }
       return HttpRes.error(400, "BAD_REQUEST", ex.getMessage());
+    } finally {
+      if (dispatchReadLock != null) {
+        dispatchReadLock.unlock();
+      }
     }
   }
 

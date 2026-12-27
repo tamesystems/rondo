@@ -323,6 +323,8 @@ interface HostConnections {
   mutationNames: ReadonlySet<string>
   tagBridge: PerspectiveTagBridge
   hostController: StackHostController | undefined
+  snapshotGuardInput: E1StackPlayerProps['snapshotGuardInput']
+  onStationFenceAcquired: ((generation: number) => void) | undefined
   trust: GatewayTrustState
 }
 
@@ -345,6 +347,8 @@ function createInitialHostConnections(tagBridge: PerspectiveTagBridge): HostConn
     mutationNames: new Set<string>(),
     tagBridge,
     hostController: undefined,
+    snapshotGuardInput: undefined,
+    onStationFenceAcquired: undefined,
     trust: {
       loaded: false,
       loading: false,
@@ -529,6 +533,7 @@ function resetRuntimeEnvForKey(
     connectionProfile: props.connectionProfile,
     stationKey: props.stationKey ?? 'hmi-station',
     csrfToken: props.csrfToken,
+    perspectiveSessionToken: props.perspectiveSessionToken,
     tagBridge: conn.tagBridge,
     fetch: props.fetch,
   })
@@ -562,6 +567,18 @@ function syncHostUserIfChanged(conn: HostConnections, nextUser: EnterpriseUser |
   }
 }
 
+function maybeEagerAcquireStationFence(
+  activeBase: IgnitionGatewayEnterpriseOne,
+  props: E1StackPlayerProps,
+): void {
+  const perspectiveTokenPending =
+    typeof props.perspectiveSessionToken === 'function' &&
+    (props.perspectiveSessionToken() ?? '').trim() === ''
+  if (activeBase.acquireStationFence !== undefined && !perspectiveTokenPending) {
+    void ensureGatewayStationFence(activeBase, props.onStationFenceAcquired).catch(() => undefined)
+  }
+}
+
 function ensureHostConnections(
   conn: HostConnections,
   props: E1StackPlayerProps,
@@ -590,6 +607,8 @@ function ensureHostConnections(
   } else {
     syncHostUserIfChanged(conn, props.user)
   }
+  conn.snapshotGuardInput = props.snapshotGuardInput
+  conn.onStationFenceAcquired = props.onStationFenceAcquired
   if (conn.fencedE1 === undefined) {
     conn.fencedE1 = wrapIgnitionFencedEnterpriseOne(
       conn.e1,
@@ -604,11 +623,7 @@ function ensureHostConnections(
     props.registerClearStationFence?.(() => {
       activeBase.setStationFenceGeneration?.(undefined)
     })
-    if (activeBase.acquireStationFence !== undefined) {
-      void ensureGatewayStationFence(activeBase, props.onStationFenceAcquired).catch(
-        () => undefined,
-      )
-    }
+    maybeEagerAcquireStationFence(activeBase, props)
   }
   return { e1: conn.fencedE1, runtimeEnv }
 }
@@ -742,6 +757,15 @@ function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: 
       reauth.open = false
       reauth.password = ''
       reauth.busy = false
+      conn.fencedE1 = undefined
+      if (conn.e1 !== undefined) {
+        conn.fencedE1 = wrapIgnitionFencedEnterpriseOne(
+          conn.e1,
+          conn,
+          conn.snapshotGuardInput,
+          conn.onStationFenceAcquired,
+        )
+      }
       conn.hostController?.completeReauth(conn.fencedE1 ?? conn.e1)
       render()
     })
@@ -861,8 +885,10 @@ function requestGatewayTrust(
   handle.queueTask(() => {
     void loadIgnitionTrustConfig({
       basePath: props.basePath,
+      connectionProfile: props.connectionProfile,
       stationKey: props.stationKey,
       csrfToken: props.csrfToken,
+      perspectiveSessionToken: props.perspectiveSessionToken,
       fetch: props.fetch,
     }).then((result) => {
       conn.trust.loading = false

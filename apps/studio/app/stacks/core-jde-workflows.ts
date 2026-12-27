@@ -299,7 +299,7 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
         requireReasonOnReject: true,
         refreshBeforeDecision: {
           binding: 'loadPendingApprovals',
-          inputs: { BranchPlant: '{{state.branchPlant}}' },
+          inputs: { BranchPlant: { $state: 'branchPlant' } },
           targetStateKey: 'pendingApprovals',
         },
         tiers: [
@@ -309,7 +309,32 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
         approveBinding: 'decidePoApproval',
         rejectBinding: 'decidePoApproval',
         approveInputs: {
-          OrderNumber: '{{state.selectedOrderNumber}}',
+          OrderNumber: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'and',
+                clauses: [
+                  {
+                    op: 'eq',
+                    left: { $item: 'OrderNumber' },
+                    right: { $state: 'selectedOrderNumber' },
+                  },
+                  {
+                    op: 'eq',
+                    left: { $item: 'OrderType' },
+                    right: { $state: 'selectedOrderType' },
+                  },
+                  {
+                    op: 'eq',
+                    left: { $item: 'BranchPlant' },
+                    right: { $state: 'selectedBranchPlant' },
+                  },
+                ],
+              },
+              field: 'OrderNumber',
+            },
+          },
           OrderType: {
             $find: {
               from: 'pendingApprovals',
@@ -389,10 +414,35 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
             },
           },
           Decision: 'APPROVE',
-          ApproverRemark: '{{state.approverRemark}}',
+          ApproverRemark: { $state: 'approverRemark' },
         },
         rejectInputs: {
-          OrderNumber: '{{state.selectedOrderNumber}}',
+          OrderNumber: {
+            $find: {
+              from: 'pendingApprovals',
+              where: {
+                op: 'and',
+                clauses: [
+                  {
+                    op: 'eq',
+                    left: { $item: 'OrderNumber' },
+                    right: { $state: 'selectedOrderNumber' },
+                  },
+                  {
+                    op: 'eq',
+                    left: { $item: 'OrderType' },
+                    right: { $state: 'selectedOrderType' },
+                  },
+                  {
+                    op: 'eq',
+                    left: { $item: 'BranchPlant' },
+                    right: { $state: 'selectedBranchPlant' },
+                  },
+                ],
+              },
+              field: 'OrderNumber',
+            },
+          },
           OrderType: {
             $find: {
               from: 'pendingApprovals',
@@ -472,7 +522,7 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
             },
           },
           Decision: 'REJECT',
-          ApproverRemark: '{{state.approverRemark}}',
+          ApproverRemark: { $state: 'approverRemark' },
         },
         reasonStateKey: 'approverRemark',
       },

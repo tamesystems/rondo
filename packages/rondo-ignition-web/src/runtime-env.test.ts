@@ -120,4 +120,58 @@ describe('Gateway CAS revisions', () => {
     expect(first.writes.mock.calls[0]?.[3]?.revision).toBe(created.revision)
     expect(second.writes.mock.calls[0]?.[3]?.revision).toBe(recreated.revision)
   })
+
+  it('Round 4 P0-1: threads X-E1-Connection-Profile and X-E1-Perspective-Token into trust, lock, and checkpoint requests', async () => {
+    const seen: Array<{
+      readonly url: string
+      readonly profile: string | null
+      readonly token: string | null
+    }> = []
+    const fetchSpy: typeof fetch = async (input, init) => {
+      let url = ''
+      if (typeof input === 'string') {
+        url = input
+      } else if (input instanceof URL) {
+        url = input.toString()
+      } else {
+        url = input.url
+      }
+      const headers = new Headers(init?.headers)
+      seen.push({
+        url,
+        profile: headers.get('X-E1-Connection-Profile'),
+        token: headers.get('X-E1-Perspective-Token'),
+      })
+      if (url.includes('/trust')) {
+        return new Response(null, { status: 404 })
+      }
+      if (url.includes('/locks/')) {
+        return Response.json({
+          ownerId: 'own-1',
+          fenceToken: 'ft-1',
+          expiresAtMs: Date.now() + 60_000,
+        })
+      }
+      return Response.json({ value: null, revision: null })
+    }
+    const runtime = await import('./runtime-env.ts')
+    await runtime.loadIgnitionTrustConfig({
+      stationKey: 'line-01',
+      connectionProfile: 'prod-ais',
+      perspectiveSessionToken: () => 'persp-tok-xyz',
+      fetch: fetchSpy,
+    })
+    const env = runtime.createIgnitionRuntimeEnv({
+      stationKey: 'line-01',
+      connectionProfile: 'prod-ais',
+      perspectiveSessionToken: () => 'persp-tok-xyz',
+      fetch: fetchSpy,
+    })
+    await env.locks()?.request('op-lock', { ifAvailable: true }, async () => 'ok')
+    expect(seen.length).toBeGreaterThanOrEqual(2)
+    for (const call of seen) {
+      expect(call.profile).toBe('prod-ais')
+      expect(call.token).toBe('persp-tok-xyz')
+    }
+  })
 })

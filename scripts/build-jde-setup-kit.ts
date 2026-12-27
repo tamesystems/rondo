@@ -220,7 +220,12 @@ const CATALOG_ORCHESTRATIONS: readonly UdoOrchestrationTemplate[] = [
       {
         subType: 'ATTACHMENTS',
         summary:
-          'AttachmentRequest GT55STACKS verify EXPECTED_LIVE_SHA256 and EXPECTED_ARCHIVE_SHA256 on archive key ${STACK_ID}_v${TARGET_VERSION}',
+          'AttachmentRequest GT55STACKS verify EXPECTED_LIVE_SHA256 matches active key ${STACK_ID} (CAS precondition)',
+      },
+      {
+        subType: 'ATTACHMENTS',
+        summary:
+          'AttachmentRequest GT55STACKS require non-empty EXPECTED_ARCHIVE_SHA256 and verify SHA-256 of archive key ${STACK_ID}_v${TARGET_VERSION}',
       },
       {
         subType: 'FORM_REQUEST',

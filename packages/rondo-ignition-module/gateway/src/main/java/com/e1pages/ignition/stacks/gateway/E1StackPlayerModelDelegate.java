@@ -72,6 +72,9 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
 
   @Override
   protected void onShutdown() {
+    if (checkpointStore != null && !boundSessionId.isEmpty()) {
+      checkpointStore.releaseStationFenceForSession(boundSessionId);
+    }
     if (sessionVault != null) {
       sessionVault.revokePerspectiveSessionToken(boundPerspectiveToken);
       sessionVault.invalidateOidcBearer(boundSessionId);

@@ -32,6 +32,7 @@ import {
   type InvokeBindingReplied,
 } from './invoke-binding.ts'
 import {
+  bulkLedgerDestinationScopeKey,
   bulkLedgerScopeKey,
   createStackMutationJournalStore,
   createUniqueToken,
@@ -1174,8 +1175,15 @@ async function runLockedBulk(
   reviewedRowCommitments?: readonly EffectCommitment[],
 ): Promise<{ readonly notice: ExecutionNotice; readonly runOnSuccess: boolean } | undefined> {
   const store = createStackMutationJournalStore(host.env)
-  const scopeKey = bulkLedgerScopeKey(effectScope)
   const executionEnvelope = ticket.envelope
+  const scopeKey =
+    executionEnvelope !== undefined
+      ? bulkLedgerDestinationScopeKey(effectScope, {
+          environment: executionEnvelope.environment,
+          userId: executionEnvelope.userId,
+          targetIdentity: executionEnvelope.targetIdentity,
+        })
+      : bulkLedgerScopeKey(effectScope)
   const prep = await prepareBulkMutationRun({
     host,
     ticket,

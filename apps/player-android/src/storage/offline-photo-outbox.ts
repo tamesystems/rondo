@@ -6,6 +6,7 @@ import type { StackStorage } from '@tamesystems/rondo-stacks/core'
 // lightweight metadata & queue state for crash-safe background drain on reconnect.
 
 const OUTBOX_INDEX_KEY = 'e1_player_photo_outbox_v1'
+const OUTBOX_CONFIRMED_PREFIX = 'e1_player_photo_outbox_confirmed_v1:'
 
 export type OfflinePhotoStatus = 'queued' | 'uploading' | 'uploaded' | 'failed'
 
@@ -312,8 +313,51 @@ async function verifyPhotoBytes(
   return (await computeSha256Hex(bytes)) === entry.sha256 ? bytes : undefined
 }
 
+async function hasDurableConfirmedMarker(
+  store: StackStorage | undefined,
+  entryId: string,
+): Promise<boolean> {
+  if (store === undefined) {
+    return false
+  }
+  try {
+    return (await store.getItem(`${OUTBOX_CONFIRMED_PREFIX}${entryId}`)) === '1'
+  } catch {
+    return false
+  }
+}
+
+async function persistDurableConfirmedMarkerBestEffort(
+  store: StackStorage | undefined,
+  entryId: string,
+): Promise<void> {
+  if (store === undefined) {
+    return
+  }
+  try {
+    await store.setItem(`${OUTBOX_CONFIRMED_PREFIX}${entryId}`, '1')
+  } catch {
+    // Fallback in-memory confirmation set remains active for same-process retries.
+  }
+}
+
+async function clearDurableConfirmedMarkerBestEffort(
+  store: StackStorage | undefined,
+  entryId: string,
+): Promise<void> {
+  if (store === undefined) {
+    return
+  }
+  try {
+    await store.removeItem(`${OUTBOX_CONFIRMED_PREFIX}${entryId}`)
+  } catch {
+    // Best-effort cleanup after index save already persisted status='uploaded'.
+  }
+}
+
 async function drainSinglePhotoEntry(options: {
   readonly entry: OfflinePhotoEntry
+  readonly store: StackStorage | undefined
   readonly uploadedIds: Set<string>
   readonly confirmedUploadedIds: Set<string>
   readonly fs: PhotoFileSystemAdapter
@@ -330,6 +374,7 @@ async function drainSinglePhotoEntry(options: {
 }> {
   const {
     entry,
+    store,
     uploadedIds,
     confirmedUploadedIds,
     fs,
@@ -341,9 +386,10 @@ async function drainSinglePhotoEntry(options: {
   if (entry.status === 'uploaded' || (isSessionLive !== undefined && !isSessionLive())) {
     return { nextEntry: entry, status: 'noop' }
   }
-  if (confirmedUploadedIds.has(entry.id)) {
+  if (confirmedUploadedIds.has(entry.id) || (await hasDurableConfirmedMarker(store, entry.id))) {
     // Upload was already confirmed in an earlier drain whose index persistence failed; never
     // re-upload duplicate bytes to JD Edwards, just settle its index status to 'uploaded'.
+    confirmedUploadedIds.add(entry.id)
     uploadedIds.add(entry.id)
     return {
       status: 'uploaded',
@@ -370,6 +416,7 @@ async function drainSinglePhotoEntry(options: {
     if (outcome.ok) {
       confirmedUploadedIds.add(entry.id)
       uploadedIds.add(entry.id)
+      await persistDurableConfirmedMarkerBestEffort(store, entry.id)
       return {
         status: 'uploaded',
         nextEntry: { ...entry, status: 'uploaded', updatedAtMs: now(), error: undefined },
@@ -525,6 +572,7 @@ export function createOfflinePhotoOutbox(options: {
           const remaining = entries.filter((e) => e.status !== 'uploaded').length
           return { uploaded: 0, failed: 0, remaining }
         }
+        const store = options.storage()
         const confirmedUploadedIds = confirmedUploadsForStorage(options.storage)
         const uploadedIds = new Set<string>()
         let uploaded = 0
@@ -534,6 +582,7 @@ export function createOfflinePhotoOutbox(options: {
         for (const entry of entries) {
           const res = await drainSinglePhotoEntry({
             entry,
+            store,
             uploadedIds,
             confirmedUploadedIds,
             fs,
@@ -554,6 +603,7 @@ export function createOfflinePhotoOutbox(options: {
         await saveEntries(next)
         for (const id of uploadedIds) {
           confirmedUploadedIds.delete(id)
+          await clearDurableConfirmedMarkerBestEffort(store, id)
         }
         // Delete local binary files ONLY AFTER durable index persistence succeeds, and only when
         // no remaining unuploaded entry still references the same content-addressed fileUri.

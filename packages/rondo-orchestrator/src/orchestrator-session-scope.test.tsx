@@ -488,9 +488,31 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     const base = createOfflineStudioClient()
     const baseWrite = createOfflineStudioWriteClient('JDV920')
     const orchItem = makeCatalogItem('orchestration', 'ORCH', 'ORCH_ParentRisk')
-    const lexItem = makeCatalogItem('logic_extension', 'LEX', 'LEX_LinkedCalc')
-    let serverLexMeta: Record<string, unknown> = makeReadOnlyLexMeta('LEX_LinkedCalc')
-    const serverOrchMeta = makeOrchCallingLex('ORCH_ParentRisk', 'LEX_LinkedCalc')
+    const subOrchItem = makeCatalogItem('orchestration', 'ORCH', 'ORCH_LinkedSub')
+    let serverSubOrchMeta: Record<string, unknown> = {
+      name: 'ORCH_LinkedSub',
+      description: 'Read-only sub-orchestration',
+      productCode: '41',
+      inputTypes: [{ name: 'InputQty', type: 'Numeric' }],
+      orchestrationSteps: [],
+      outputTypes: [],
+    }
+    const serverOrchMeta: Record<string, unknown> = {
+      name: 'ORCH_ParentRisk',
+      description: 'Parent calling linked sub-orchestration',
+      productCode: '41',
+      inputTypes: [{ name: 'InputQty', type: 'Numeric' }],
+      orchestrationSteps: [
+        {
+          id: 'step_sub_1',
+          name: 'Run linked sub-orchestration',
+          type: 'Orchestration',
+          udoName: 'ORCH_LinkedSub',
+          transformations: [],
+        },
+      ],
+      outputTypes: [],
+    }
 
     const readClient: StudioReadClient = {
       ...base,
@@ -502,16 +524,13 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
       },
       async listComponentTree(componentId) {
         if (componentId === 'orchestration') {
-          return [orchItem]
-        }
-        if (componentId === 'logic_extension') {
-          return [lexItem]
+          return [orchItem, subOrchItem]
         }
         return []
       },
       async getSingleUdo(udoType, omwObjectName) {
-        if (omwObjectName === 'LEX_LinkedCalc') {
-          return makeSingleUdo('LEX', 'LEX_LinkedCalc', serverLexMeta)
+        if (omwObjectName === 'ORCH_LinkedSub') {
+          return makeSingleUdo('ORCH', 'ORCH_LinkedSub', serverSubOrchMeta)
         }
         return makeSingleUdo(udoType, 'ORCH_ParentRisk', serverOrchMeta)
       },
@@ -519,9 +538,9 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
         if (omwObjectName === 'ORCH_ParentRisk') {
           return [
             {
-              omwObjectName: 'LEX_LinkedCalc',
-              name: 'LEX_LinkedCalc',
-              udoType: 'LEX',
+              omwObjectName: 'ORCH_LinkedSub',
+              name: 'ORCH_LinkedSub',
+              udoType: 'ORCH',
               direction: 'uses',
               lifecycle: 'personal',
             },
@@ -546,8 +565,24 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
       ...baseWrite,
       async saveUdo(udoType, doc, subType, options) {
         const res = await baseWrite.saveUdo(udoType, doc, subType, options)
-        if (doc.omwObjectName === 'LEX_LinkedCalc' && options?.metaData !== undefined) {
-          serverLexMeta = structuredClone(options.metaData) as Record<string, unknown>
+        if (doc.omwObjectName === 'ORCH_LinkedSub') {
+          serverSubOrchMeta =
+            options?.metaData !== undefined
+              ? (structuredClone(options.metaData) as Record<string, unknown>)
+              : {
+                  name: doc.name,
+                  description: doc.description,
+                  productCode: doc.productCode,
+                  inputTypes: serverSubOrchMeta['inputTypes'],
+                  orchestrationSteps: doc.steps.map((step) => ({
+                    id: step.id,
+                    name: step.name,
+                    type: step.type === 'FormRequest' ? 'ServiceRequest' : step.type,
+                    ...(step.type === 'FormRequest' ? { subType: 'FORM_REQUEST' } : {}),
+                    udoName: step.udoName,
+                  })),
+                  outputTypes: [],
+                }
         }
         return res
       },
@@ -584,7 +619,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     await flushMicrotasks()
     root.flush()
 
-    // 1. Initially, ORCH_ParentRisk resolves LEX_LinkedCalc as read-only and admits live run directly
+    // 1. Initially, ORCH_ParentRisk resolves ORCH_LinkedSub as read-only and admits live run directly
     expect(container.textContent).toContain('Reads JDE data only')
     clickButton(container, 'Test', 'tab')
     await flushMicrotasks()
@@ -596,13 +631,13 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     expect(container.querySelector('dialog')).toBeNull()
     expect(invoke).toHaveBeenCalledTimes(1)
 
-    // 2. Drill into linked component UDO (LEX_LinkedCalc), add a mutating BSFN statement, and Save to Studio
+    // 2. Drill into linked sub-orchestration (ORCH_LinkedSub), add a mutating Form Request step, and Save to Studio
     clickButton(container, 'Flow', 'tab')
     await flushMicrotasks()
     root.flush()
-    const lexStep = container.querySelector<HTMLElement>('[data-step-id="step_lex_1"]')
-    expect(lexStep).not.toBeNull()
-    lexStep?.click()
+    const subStep = container.querySelector<HTMLElement>('[data-step-id="step_sub_1"]')
+    expect(subStep).not.toBeNull()
+    subStep?.click()
     await flushMicrotasks()
     root.flush()
 
@@ -610,9 +645,12 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('LEX_LinkedCalc')
+    expect(container.textContent).toContain('ORCH_LinkedSub')
 
-    clickButton(container, '+ BSFN')
+    clickButton(container, 'Add Step')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, '+ FormRequest')
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).toContain('Review changes (1)')
@@ -628,7 +666,7 @@ describe('OrchestratorStudio ConnectionScope and live read-only writer safety', 
     await flushMicrotasks()
     root.flush()
 
-    // 3. Return to ORCH_ParentRisk -> risk assessment MUST reflect the updated mutating LEX_LinkedCalc
+    // 3. Return to ORCH_ParentRisk -> risk assessment MUST reflect the updated mutating ORCH_LinkedSub
     clickButton(container, '← Back')
     await flushMicrotasks()
     await flushMicrotasks()

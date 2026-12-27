@@ -107,7 +107,7 @@ function parseToolsVersionTuple(raw: string | undefined): readonly number[] | un
   if (clean === '' || clean.toLowerCase() === 'unknown') {
     return undefined
   }
-  const match = /(\d+(?:\.\d+){1,3})/.exec(clean)
+  const match = /^(\d+(?:\.\d+){1,3})(?:\s*\([^)]+\))?$/.exec(clean)
   if (match?.[1] === undefined) {
     return undefined
   }

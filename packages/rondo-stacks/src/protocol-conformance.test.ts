@@ -22,7 +22,10 @@ import {
   resolveMutationCheckpointAsync,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
-import { bulkLedgerScopeKey, mutationCheckpointScopeKey } from './mutation-checkpoint-journal.ts'
+import {
+  bulkLedgerDestinationScopeKey,
+  mutationCheckpointScopeKey,
+} from './mutation-checkpoint-journal.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { StackSpec, TableBulkActionSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
@@ -381,7 +384,11 @@ function wrapRecordedStore(
 }
 
 async function recordBulkSettleFailAndCrashRemoteCommit(): Promise<RecordedProtocolTrace> {
-  const scopeKey = bulkLedgerScopeKey(CONFORM_STACK.meta.id)
+  const scopeKey = bulkLedgerDestinationScopeKey(CONFORM_STACK.meta.id, {
+    environment: 'UNKNOWN',
+    userId: 'OP1',
+    targetIdentity: 'default',
+  })
   const fakeRemote = createFakeRemote()
   const backing = createMemoryJournalStore()
   const recorder = new DurableProtocolTraceRecorder({

@@ -460,6 +460,7 @@ export class E1StackPlayerBridge extends React.Component<
     if (token !== '' && token !== this.#perspectiveSessionToken) {
       this.#perspectiveSessionToken = token
       this.#stationFenceGeneration = undefined
+      this.#clearStationFence?.()
       changed = true
     }
     if (userId !== '' || environment !== undefined || role !== undefined) {
@@ -534,6 +535,10 @@ export class E1StackPlayerBridge extends React.Component<
     }
     this.#tagWriteSeq += 1
     const requestId = `tagw-${this.#tagWriteSeq}-${Date.now().toString(36)}`
+    const stackScope = this.props.props.stackId?.trim() || 'hmi'
+    const scopeKey = `plc-tag:${stackScope}:${tagKey}`
+    const attemptId = requestId
+    const ackSeqId = `ack-${this.#tagWriteSeq}-${Date.now().toString(36)}`
     return new Promise<TagWriteResult>((resolve) => {
       const timer = setTimeout(() => {
         this.#settlePendingTagWrite(requestId, {
@@ -547,6 +552,9 @@ export class E1StackPlayerBridge extends React.Component<
           tagKey,
           value,
           requestId,
+          scopeKey,
+          attemptId,
+          ackSeqId,
           ...(stationFenceGeneration !== undefined && stationFenceGeneration > 0
             ? { stationFenceGeneration }
             : {}),

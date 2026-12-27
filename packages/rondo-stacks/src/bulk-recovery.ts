@@ -26,6 +26,7 @@ import {
   createStackMutationJournalStore,
   createUniqueToken,
   effectScopeSpecId,
+  extractDestinationFromScopeKey,
   journalRecordToBulkLedger,
   journalRecordToMutationCheckpoint,
   matchesDestinationIdentity,
@@ -623,6 +624,35 @@ export function readBulkLedger(
   )
 }
 
+function bulkLedgerMatchesDestination(
+  ledger: BulkLedgerRecord,
+  destination:
+    | {
+        readonly environment?: string | undefined
+        readonly targetIdentity?: string | undefined
+      }
+    | undefined,
+): boolean {
+  if (destination === undefined) {
+    return true
+  }
+  let recordDest:
+    | { readonly environment?: string | undefined; readonly targetIdentity?: string | undefined }
+    | undefined
+  if (ledger.executionEnvelope !== undefined) {
+    recordDest = {
+      environment: ledger.executionEnvelope.environment,
+      targetIdentity: ledger.executionEnvelope.targetIdentity,
+    }
+  } else if (ledger.scopeKey !== undefined) {
+    recordDest = extractDestinationFromScopeKey(ledger.scopeKey)
+  }
+  if (recordDest === undefined) {
+    return true
+  }
+  return matchesDestinationIdentity(destination, recordDest)
+}
+
 /**
  * Reads the persisted bulk ledger through the `JournalStore` authority. Propagates storage read
  * errors instead of failing open. When `destination` is provided, ledgers recorded for a different
@@ -641,17 +671,27 @@ export async function readBulkLedgerAsync(
     return undefined
   }
   const store = createStackMutationJournalStore(env)
-  const record = await store.read<BulkLedgerPayload, undefined>(bulkLedgerScopeKey(scope))
-  const ledger = journalRecordToBulkLedger(specId, record)
-  if (ledger === undefined || destination === undefined || ledger.executionEnvelope === undefined) {
-    return ledger
+  const exactRecord = await store.read<BulkLedgerPayload, undefined>(bulkLedgerScopeKey(scope))
+  const candidates: JournalRecord<BulkLedgerPayload, undefined>[] = []
+  if (exactRecord !== null) {
+    candidates.push(exactRecord)
   }
-  return matchesDestinationIdentity(destination, {
-    environment: ledger.executionEnvelope.environment,
-    targetIdentity: ledger.executionEnvelope.targetIdentity,
-  })
-    ? ledger
-    : undefined
+  const prefix = effectScopePrefix('bulk-ledger', scope)
+  if (prefix !== '') {
+    const listed = await store.list<BulkLedgerPayload, undefined>(prefix)
+    for (const rec of listed) {
+      if (exactRecord === null || rec.scopeKey !== exactRecord.scopeKey) {
+        candidates.push(rec)
+      }
+    }
+  }
+  for (const record of candidates) {
+    const ledger = journalRecordToBulkLedger(specId, record)
+    if (ledger !== undefined && bulkLedgerMatchesDestination(ledger, destination)) {
+      return ledger
+    }
+  }
+  return undefined
 }
 
 /** Extracts the immutable `(scopeKey, attemptId, revision)` claim token from a checkpoint. */

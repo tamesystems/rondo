@@ -273,6 +273,79 @@ describe('Wave GC-6 handheld pilot readiness (GC-6.1 & GC-6.2)', () => {
     expect(dupDrain).toEqual({ uploaded: 2, failed: 0, remaining: 0 })
     expect(dupUploadSpy).toHaveBeenCalledTimes(2)
     expect(files.has(dupA.fileUri)).toBe(false)
+
+    // Round 4 P1-7: Confirmed upload persists a durable per-entry marker so even if index
+    // persistence fails AND the module/process reloads, the confirmed photo is NOT re-uploaded.
+    let failIndexWrites = false
+    const durableMap = new Map<string, string>()
+    const flakyIndexStorage = {
+      getItem: (k: string) => durableMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (failIndexWrites && k === 'e1_player_photo_outbox_v1') {
+          throw new Error('Simulated index save failure')
+        }
+        durableMap.set(k, v)
+      },
+      removeItem: (k: string) => {
+        durableMap.delete(k)
+      },
+    }
+    const restartFs = {
+      writeBytes: async (sha: string, bytes: Uint8Array) => {
+        const uri = `file:///restart/${sha}.bin`
+        files.set(uri, new Uint8Array(bytes))
+        return uri
+      },
+      readBytes: async (uri: string) => files.get(uri),
+      deleteFile: async (uri: string) => {
+        files.delete(uri)
+      },
+    }
+    const preRestartOutbox = createOfflinePhotoOutbox({
+      storage: () => flakyIndexStorage,
+      fs: restartFs,
+    })
+    await preRestartOutbox.enqueue({
+      fileName: 'restart-photo.jpg',
+      mimeType: 'image/jpeg',
+      bytes: new Uint8Array([9, 8, 7, 6]),
+      moStructure: 'GT4801',
+      moKey: ['999001'],
+      sessionIdentity: sessionA,
+    })
+    failIndexWrites = true
+    const restartUploadSpy = vi.fn(async () => ({ ok: true }))
+    await expect(
+      preRestartOutbox.drain({
+        isOnline: true,
+        currentSessionIdentity: sessionA,
+        upload: restartUploadSpy,
+      }),
+    ).rejects.toThrow(/Simulated index save failure/)
+    expect(restartUploadSpy).toHaveBeenCalledTimes(1)
+
+    // Simulate process restart with fresh storage wrapper object over the same persisted key-value map.
+    failIndexWrites = false
+    const postRestartStorage = {
+      getItem: (k: string) => durableMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        durableMap.set(k, v)
+      },
+      removeItem: (k: string) => {
+        durableMap.delete(k)
+      },
+    }
+    const postRestartOutbox = createOfflinePhotoOutbox({
+      storage: () => postRestartStorage,
+      fs: restartFs,
+    })
+    const afterRestart = await postRestartOutbox.drain({
+      isOnline: true,
+      currentSessionIdentity: sessionA,
+      upload: restartUploadSpy,
+    })
+    expect(afterRestart).toEqual({ uploaded: 1, failed: 0, remaining: 0 })
+    expect(restartUploadSpy).toHaveBeenCalledTimes(1)
   })
 
   it('reports RFID and optional voice readback availability honestly and links iOS Xcode sources', async () => {

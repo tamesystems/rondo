@@ -546,7 +546,7 @@ async function fetchGatewayHealth(cfg: GatewayPostConfig): Promise<IgnitionGatew
 }
 
 function buildConfirmedReauthUser(
-  currentUser: EnterpriseUser,
+  _currentUser: EnterpriseUser,
   reply: unknown,
   credentials: IgnitionReauthCredentials,
 ): EnterpriseUser {
@@ -558,9 +558,10 @@ function buildConfirmedReauthUser(
     )
   }
   const environment = readNonEmptyRecString(rec, 'environment') ?? credentials.environment
-  const role = readNonEmptyRecString(rec, 'role') ?? credentials.role
+  // Never inherit role/roles from the previous operator or caller-requested credentials;
+  // only accept the server-confirmed role returned by the Gateway.
+  const role = readNonEmptyRecString(rec, 'role')
   return {
-    ...currentUser,
     userId: confirmedUserId,
     ...(environment !== undefined ? { environment } : {}),
     ...(role !== undefined ? { role } : {}),
