@@ -2199,8 +2199,47 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
         onRunUpdated: vi.fn(),
       })
 
-      expect(finished.status).toBe('completed')
-      // Followed plan.steps ([stepB -> ORCH_POST_PLT, stepA -> ORCH_POST_HDR]), NOT reorderedTx ([stepA, stepB])!
+      // Round 9 P0-3: executeJournalRun fails closed when persisted plan.steps / planHash
+      // does not match the current Stack transaction definition (zero dispatches).
+      expect(finished.status).toBe('paused_failed')
+      expect(dispatchedOrder).toEqual([])
+
+      // When spec matches planTx, executeJournalRun iterates plan.steps in order cleanly.
+      const matchingSpec = {
+        ...makeSpec(planTx),
+        transactions: { orderTx: planTx },
+      } as unknown as StackSpec
+      const fxMatch = createFixture()
+      const matchingPlan = buildPersistedRunPlan({
+        runId: 'run-plan-order-match',
+        spec: matchingSpec,
+        executionEnvelope: buildTransactionExecutionEnvelope({
+          spec: matchingSpec,
+          enterpriseOne: fxMatch.e1,
+          transactionId: 'orderTx',
+          transaction: planTx,
+        }),
+        transactionId: 'orderTx',
+        transaction: planTx,
+        evalContext: { state: {}, user: fxMatch.e1.user },
+        initialStatus: 'running',
+        now: fxMatch.env.now(),
+      })
+      const { run: matchInitial } = await createRunPlanAsync(matchingPlan, fxMatch.env)
+      const matchFinished = await executeJournalRun(matchInitial, {
+        spec: matchingSpec,
+        transaction: planTx,
+        plan: matchingPlan,
+        e1: fxMatch.e1,
+        env: fxMatch.env,
+        blobStore,
+        getEvalContext: (stepOutputs) => buildFrozenEvalContext(matchingPlan, stepOutputs),
+        invokeQueryStep: vi.fn(),
+        invokeMutationStep,
+        onApplyTargetState: vi.fn(),
+        onRunUpdated: vi.fn(),
+      })
+      expect(matchFinished.status).toBe('completed')
       expect(dispatchedOrder).toEqual(['ORCH_POST_PLT', 'ORCH_POST_HDR'])
 
       // Missing step in hooks.transaction.steps halts cleanly with zero remote dispatches

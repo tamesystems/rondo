@@ -1,6 +1,7 @@
 import * as DE from '@tamesystems/durable-effects'
 import { releaseBlobOwnerBestEffort, resolveBlobStore, type StackBlobStore } from './blob-store.ts'
 import type { StackRuntimeEnv as Env } from './bulk-recovery.ts'
+import type * as Spec from './spec.ts'
 import {
   createStackMutationJournalStore as storeOf,
   getJournalIndexRecord as getIdx,
@@ -246,11 +247,30 @@ export async function projectLiveRunAsync(s: S, id: string, env: Env) {
 export const projectScopeRunsAsync = (scope: S, env: Env, mode: RunProjectionMode) =>
   loadScopeOrThrow(scope, storeOf(env), mode)
 export async function recoverProjectedRunsAsync(s: S, env: Env): Promise<readonly ProjectedRun[]> {
+  return recoverProjectedRunsForSpecAsync(s, env)
+}
+export async function recoverProjectedRunsForSpecAsync(
+  s: S,
+  env: Env,
+  spec?: Spec.StackSpec,
+): Promise<readonly ProjectedRun[]> {
   const st = storeOf(env)
   const [loaded, bs] = [await loadScopeOrThrow(s, st, 'reload'), resolveBlobStore(env)]
   const active: ProjectedRun[] = []
   for (const run of loaded.runs) {
-    if (!isActive(run)) {
+    const plan = loaded.plans[run.runId]
+    const truncatedOrMismatched =
+      run.status === 'completed' &&
+      plan !== undefined &&
+      (plan.steps.length === 0 ||
+        (spec !== undefined && !RP.verifyPersistedPlanStepsMatchSpec(plan, spec)))
+    if (truncatedOrMismatched) {
+      active.push({
+        ...run,
+        status: 'paused_failed',
+        currentStepIndex: Math.max(0, run.steps.length - 1),
+      })
+    } else if (!isActive(run)) {
       const term = run.status === 'completed' ? 'completed' : 'discarded'
       await toGc(s, run.runId, term, st, env.now())
       await RP.cleanupTerminalRunRecordsAsync(s, run.runId, st, env)

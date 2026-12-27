@@ -14,12 +14,11 @@ import type { StackSpec } from './spec.ts'
 declare const EFFECT_COMMITMENT_BRAND: unique symbol
 
 const COMMITMENT_REGISTRY = new WeakSet<object>()
-const ISSUED_COMMITMENTS_BY_DIGEST = new Map<string, EffectCommitment>()
-const MAX_ISSUED_COMMITMENTS = 4096
 
 export interface TrustedRunReviewRecord {
   readonly frozenInputsDigest: string
   readonly reviewedAuthorityDigest?: string | undefined
+  readonly stepCommitments: Readonly<Record<string, EffectCommitment>>
   readonly stepCommitmentDigests: Readonly<Record<string, string>>
 }
 
@@ -163,13 +162,13 @@ export function buildEffectCommitment(options: {
     createdAt: options.now ?? Date.now(),
   }) as unknown as EffectCommitment
   COMMITMENT_REGISTRY.add(commitment)
-  setBoundedMap(ISSUED_COMMITMENTS_BY_DIGEST, digest, commitment, MAX_ISSUED_COMMITMENTS)
   return commitment
 }
 
 /**
- * Binds an operator-reviewed transaction run's frozen inputs, authority, and step commitment
- * digests into the trusted in-memory registry (write-once per `specId` + `runId`).
+ * Binds an accepted operator-reviewed transaction run's frozen inputs, authority, and genuine
+ * `EffectCommitment` objects into a single unified trusted in-memory registry (write-once per
+ * `specId` + `runId`). Opening a preview dialog never calls this; only accepted confirmations do.
  */
 export function recordTrustedRunReview(options: {
   readonly specId: string
@@ -182,10 +181,12 @@ export function recordTrustedRunReview(options: {
   if (TRUSTED_RUN_REVIEWS.has(key)) {
     return
   }
+  const stepCommitments: Record<string, EffectCommitment> = {}
   const stepCommitmentDigests: Record<string, string> = {}
   if (options.reviewedStepCommitments !== undefined) {
     for (const [stepId, commitment] of Object.entries(options.reviewedStepCommitments)) {
       if (isEffectCommitment(commitment)) {
+        stepCommitments[stepId] = commitment
         stepCommitmentDigests[stepId] = commitment.digest
       }
     }
@@ -195,17 +196,47 @@ export function recordTrustedRunReview(options: {
     ...(options.reviewedAuthority !== undefined
       ? { reviewedAuthorityDigest: sha256Jcs(options.reviewedAuthority) }
       : {}),
+    stepCommitments: Object.freeze(stepCommitments),
     stepCommitmentDigests: Object.freeze(stepCommitmentDigests),
   })
   setBoundedMap(TRUSTED_RUN_REVIEWS, key, record, MAX_TRUSTED_RUN_REVIEWS)
 }
 
-/** Returns the trusted in-memory review record for a transaction run, if created in this runtime. */
+/** Returns the trusted in-memory review record for a transaction run, if accepted in this runtime. */
 export function getTrustedRunReview(
   specId: string,
   runId: string,
 ): TrustedRunReviewRecord | undefined {
   return TRUSTED_RUN_REVIEWS.get(trustedRunReviewKey(specId, runId))
+}
+
+/**
+ * Rehydrates a persisted step commitment strictly from the accepted in-memory review record for
+ * `(specId, runId)`. Never trusts unaccepted preview commitments or unissued persisted JSON.
+ */
+export function rehydrateAcceptedStepCommitment(
+  specId: string,
+  runId: string,
+  stepId: string,
+  rawPersisted?: unknown,
+): EffectCommitment | undefined {
+  const accepted = getTrustedRunReview(specId, runId)
+  const commitment = accepted?.stepCommitments[stepId]
+  if (commitment === undefined || !isEffectCommitment(commitment)) {
+    return undefined
+  }
+  if (rawPersisted !== undefined) {
+    if (
+      !isValidPersistedEffectCommitmentShape(rawPersisted) ||
+      !isPlainCommitmentRecord(rawPersisted)
+    ) {
+      return undefined
+    }
+    if (rawPersisted['digest'] !== commitment.digest) {
+      return undefined
+    }
+  }
+  return commitment
 }
 
 /** Runtime anti-forgery check proving `value` was constructed by `buildEffectCommitment`. */
@@ -306,10 +337,8 @@ export function isValidPersistedEffectCommitmentShape(raw: unknown): boolean {
 }
 
 /**
- * Validates and rehydrates a persisted `EffectCommitment` loaded from a durable `PersistedRunPlan`.
- * Only resolves to an unforgeable commitment previously issued by `buildEffectCommitment` in this
- * trusted runtime whose canonical digest matches the persisted authority; tampered or unissued
- * persisted records fail closed and return `undefined`.
+ * Validates and rehydrates a persisted `EffectCommitment` only when it is already branded in
+ * `COMMITMENT_REGISTRY` or matches an accepted run review in `TRUSTED_RUN_REVIEWS`.
  */
 export function rehydratePersistedEffectCommitment(raw: unknown): EffectCommitment | undefined {
   if (isEffectCommitment(raw)) {
@@ -319,10 +348,17 @@ export function rehydratePersistedEffectCommitment(raw: unknown): EffectCommitme
     return undefined
   }
   const digest = raw['digest'] as string
-  const issued = ISSUED_COMMITMENTS_BY_DIGEST.get(digest)
-  return issued !== undefined && computeEffectCommitmentDigest(issued.authority) === digest
-    ? issued
-    : undefined
+  for (const record of TRUSTED_RUN_REVIEWS.values()) {
+    for (const commitment of Object.values(record.stepCommitments)) {
+      if (
+        commitment.digest === digest &&
+        computeEffectCommitmentDigest(commitment.authority) === digest
+      ) {
+        return commitment
+      }
+    }
+  }
+  return undefined
 }
 
 /**

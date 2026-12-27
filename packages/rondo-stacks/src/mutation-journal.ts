@@ -227,6 +227,14 @@ export async function recoverInterruptedRunsAsync(scope: S, env: StackRuntimeEnv
   const { recoverProjectedRunsAsync } = await import('./run-store.ts')
   return recoverProjectedRunsAsync(scope, env)
 }
+export async function recoverInterruptedRunsForSpecAsync(
+  scope: S,
+  env: StackRuntimeEnv,
+  spec?: import('./spec.ts').StackSpec,
+) {
+  const { recoverProjectedRunsForSpecAsync } = await import('./run-store.ts')
+  return recoverProjectedRunsForSpecAsync(scope, env, spec)
+}
 export function updateJournalStep(
   run: JournalRunRecord,
   stepIndex: number,

@@ -152,10 +152,19 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
       },
     }
 
-    // Queue offline while in quarry pit
+    // Queue offline while in quarry pit (confirmMessage requires explicit WYSIWYS confirmation)
     const session1 = new StackSession(() => {}, env)
     session1.sync(spec, e1)
-    const queued = await session1.runTransaction('logInspection', { forceOfflineQueue: true })
+    const beforeConfirm = await session1.runTransaction('logInspection', {
+      forceOfflineQueue: true,
+    })
+    expect(beforeConfirm).toBeUndefined()
+    expect(session1.snapshot.pendingConfirm).toBeDefined()
+    session1.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => {
+      expect(session1.snapshot.journalRuns).toHaveLength(1)
+    })
+    const queued = session1.snapshot.journalRuns[0]
     expect(queued?.status).toBe('queued')
     expect(queued?.blobRefs).toHaveLength(2)
     expect(uploadedFiles).toHaveLength(0)

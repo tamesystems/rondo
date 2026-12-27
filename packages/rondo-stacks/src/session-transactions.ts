@@ -76,7 +76,8 @@ import {
 import {
   computeCanonicalDigest,
   getTrustedRunReview,
-  rehydratePersistedEffectCommitment,
+  recordTrustedRunReview,
+  rehydrateAcceptedStepCommitment,
   type EffectCommitment,
 } from './effect-commitment.ts'
 import type {
@@ -405,6 +406,90 @@ async function enforceStepApprovalAtDispatch(options: {
   return pep.allowed ? undefined : makeApprovalDeniedResult(pep.reason)
 }
 
+function containsConfirmedTxAction(node: unknown, transactionId: string): boolean {
+  if (Array.isArray(node)) {
+    return node.some((item) => containsConfirmedTxAction(item, transactionId))
+  }
+  if (typeof node !== 'object' || node === null) {
+    return false
+  }
+  const rec = node as Readonly<Record<string, unknown>>
+  if (
+    rec['type'] === 'runTransaction' &&
+    rec['transactionId'] === transactionId &&
+    rec['confirm'] === true
+  ) {
+    return true
+  }
+  return Object.values(rec).some((val) => containsConfirmedTxAction(val, transactionId))
+}
+
+function transactionSpecRequiresReview(
+  spec: StackSpec,
+  transactionId: string,
+  tx: NonNullable<StackSpec['transactions']>[string],
+): boolean {
+  return (
+    (tx.confirmMessage?.trim() ?? '') !== '' || containsConfirmedTxAction(spec.cards, transactionId)
+  )
+}
+
+function hasRemainingMutatingStep(
+  spec: StackSpec,
+  tx: NonNullable<StackSpec['transactions']>[string],
+  startStepIndex: number,
+): boolean {
+  return tx.steps.slice(Math.max(0, startStepIndex)).some((step) => {
+    if (step.kind === 'mediaUpload' || step.kind === 'forEach' || step.kind === 'printLabel') {
+      return true
+    }
+    return step.kind === 'orchestration' && spec.orchestrations[step.binding]?.mode === 'mutation'
+  })
+}
+
+function hasTamperedStepCommitments(
+  spec: StackSpec,
+  tx: NonNullable<StackSpec['transactions']>[string],
+  commitments: Readonly<Record<string, EffectCommitment>> | undefined,
+  expectedDigests: Readonly<Record<string, string>>,
+): boolean {
+  return tx.steps.some((step) => {
+    if (!isStaticCommittedMutationStep(spec, step)) {
+      return false
+    }
+    const expectedDigest = expectedDigests[step.id]
+    if (expectedDigest === undefined) {
+      return false
+    }
+    const persisted = commitments?.[step.id]
+    return persisted === undefined || persisted.digest !== expectedDigest
+  })
+}
+
+function hasTamperedAcceptedRunReview(
+  spec: StackSpec,
+  tx: NonNullable<StackSpec['transactions']>[string],
+  plan: RP.PersistedRunPlan,
+  reconfirmed?: ReconfirmedRunReview,
+): boolean {
+  const accepted = getTrustedRunReview(plan.specId, plan.runId)
+  if (accepted === undefined) {
+    return false
+  }
+  if (computeCanonicalDigest(plan.frozenInputs) !== accepted.frozenInputsDigest) {
+    return true
+  }
+  const effectiveAuthority = reconfirmed?.reviewedAuthority ?? plan.reviewedAuthority
+  if (
+    accepted.reviewedAuthorityDigest !== undefined &&
+    computeCanonicalDigest(effectiveAuthority) !== accepted.reviewedAuthorityDigest
+  ) {
+    return true
+  }
+  const effectiveCommitments = reconfirmed?.reviewedStepCommitments ?? plan.reviewedStepCommitments
+  return hasTamperedStepCommitments(spec, tx, effectiveCommitments, accepted.stepCommitmentDigests)
+}
+
 function assertTrustedPlanReviewIntegrity(
   plan: RP.PersistedRunPlan,
   effectiveReviewedAuthority: ReviewedSessionAuthority | undefined,
@@ -432,6 +517,7 @@ function assertTrustedPlanReviewIntegrity(
 }
 
 function requiresReviewedStepCommitment(
+  spec: StackSpec,
   transaction: NonNullable<StackSpec['transactions']>[string],
   plan: RP.PersistedRunPlan,
   trustedReview: ReturnType<typeof getTrustedRunReview>,
@@ -439,7 +525,7 @@ function requiresReviewedStepCommitment(
   effectiveReviewedStepCommitments: Readonly<Record<string, EffectCommitment>> | undefined,
 ): boolean {
   return (
-    (transaction.confirmMessage?.trim() ?? '') !== '' ||
+    transactionSpecRequiresReview(spec, plan.transactionId, transaction) ||
     trustedReview !== undefined ||
     plan.reviewRequired === true ||
     effectiveReviewedAuthority !== undefined ||
@@ -461,19 +547,36 @@ function planNeedsFreshSessionReview(
   startStepIndex: number,
   reconfirmed?: ReconfirmedRunReview,
 ): boolean {
-  const trustedReview = getTrustedRunReview(plan.specId, plan.runId)
-  const effectiveAuth = reconfirmed?.reviewedAuthority ?? plan.reviewedAuthority
-  const effectiveCommits = reconfirmed?.reviewedStepCommitments ?? plan.reviewedStepCommitments
-  if (!requiresReviewedStepCommitment(tx, plan, trustedReview, effectiveAuth, effectiveCommits)) {
+  if (reconfirmed !== undefined) {
     return false
   }
-  const remaining = tx.steps.slice(Math.max(0, startStepIndex))
-  return remaining.some((step) => {
+  const accepted = getTrustedRunReview(plan.specId, plan.runId)
+  const requiresReview = requiresReviewedStepCommitment(
+    spec,
+    tx,
+    plan,
+    accepted,
+    plan.reviewedAuthority,
+    plan.reviewedStepCommitments,
+  )
+  if (!requiresReview || !hasRemainingMutatingStep(spec, tx, startStepIndex)) {
+    return false
+  }
+  if (accepted === undefined) {
+    return true
+  }
+  return tx.steps.slice(Math.max(0, startStepIndex)).some((step) => {
     if (!isStaticCommittedMutationStep(spec, step)) {
       return false
     }
-    const raw = effectiveCommits?.[step.id]
-    return raw === undefined || rehydratePersistedEffectCommitment(raw) === undefined
+    return (
+      rehydrateAcceptedStepCommitment(
+        plan.specId,
+        plan.runId,
+        step.id,
+        plan.reviewedStepCommitments?.[step.id],
+      ) === undefined
+    )
   })
 }
 
@@ -482,8 +585,9 @@ function buildPlanReconfirmationPayload(
   spec: StackSpec,
   plan: RP.PersistedRunPlan,
   tx: NonNullable<StackSpec['transactions']>[string],
+  stepOutputs?: Readonly<Record<string, unknown>>,
 ): ReconfirmedRunReview {
-  const frozenCtx = RP.buildFrozenEvalContext(plan, {}, spec)
+  const frozenCtx = RP.buildFrozenEvalContext(plan, stepOutputs ?? {}, spec)
   return buildTxReviewedConfirmPayloadForContext(host, spec, plan.transactionId, tx, frozenCtx)
 }
 
@@ -492,43 +596,50 @@ function promptReloadReviewConfirmation(options: {
   readonly spec: StackSpec
   readonly plan: RP.PersistedRunPlan
   readonly tx: NonNullable<StackSpec['transactions']>[string]
+  readonly stepOutputs?: Readonly<Record<string, unknown>> | undefined
   readonly title: string
   readonly message: string
   readonly onConfirmed: (reconfirmed: ReconfirmedRunReview) => Promise<void>
 }): void {
-  const reconfirmed = buildPlanReconfirmationPayload(
+  const preview = buildPlanReconfirmationPayload(
     options.host,
     options.spec,
     options.plan,
     options.tx,
+    options.stepOutputs,
   )
   options.host.promptConfirm({
     title: options.title,
     message: options.message,
     actionLabel: options.tx.confirmActionLabel?.trim() || options.tx.label,
-    facts: reconfirmed.stepFacts,
-    ...(reconfirmed.commitment !== undefined ? { commitment: reconfirmed.commitment } : {}),
+    facts: preview.stepFacts,
+    ...(preview.commitment !== undefined ? { commitment: preview.commitment } : {}),
     run: async () => {
-      await options.onConfirmed(reconfirmed)
+      // Only record accepted run review AFTER operator confirms; dismissing never authorizes.
+      recordTrustedRunReview({
+        specId: options.plan.specId,
+        runId: options.plan.runId,
+        frozenInputs: options.plan.frozenInputs,
+        reviewedAuthority: preview.reviewedAuthority,
+        reviewedStepCommitments: preview.reviewedStepCommitments,
+      })
+      await options.onConfirmed(preview)
       return true
     },
     remaining: [],
   })
 }
 
-function isRequiredStaticStep(
+function isStaticStepInTransaction(
   spec: StackSpec,
   transaction: NonNullable<StackSpec['transactions']>[string],
   stepId: string | undefined,
-  requiresReview: boolean,
-): string | undefined {
-  if (!requiresReview || stepId === undefined) {
-    return undefined
+): boolean {
+  if (stepId === undefined) {
+    return false
   }
   const stepSpec = transaction.steps.find((s) => s.id === stepId)
   return stepSpec !== undefined && isStaticCommittedMutationStep(spec, stepSpec)
-    ? stepSpec.id
-    : undefined
 }
 
 function resolveVerifiedStepCommitment(options: {
@@ -551,29 +662,27 @@ function resolveVerifiedStepCommitment(options: {
   const rawReviewedCommitment =
     stepId !== undefined ? effectiveReviewedStepCommitments?.[stepId] : undefined
   const rehydrated =
-    rawReviewedCommitment !== undefined
-      ? rehydratePersistedEffectCommitment(rawReviewedCommitment)
+    stepId !== undefined
+      ? rehydrateAcceptedStepCommitment(plan.specId, plan.runId, stepId, rawReviewedCommitment)
       : undefined
-  const requiredStepId = isRequiredStaticStep(
+  const requiresReview = requiresReviewedStepCommitment(
     spec,
     transaction,
-    stepId,
-    requiresReviewedStepCommitment(
-      transaction,
-      plan,
-      trustedReview,
-      effectiveReviewedAuthority,
-      effectiveReviewedStepCommitments,
-    ),
+    plan,
+    trustedReview,
+    effectiveReviewedAuthority,
+    effectiveReviewedStepCommitments,
   )
-  if (requiredStepId === undefined) {
+  if (!requiresReview) {
     return rehydrated ?? rawReviewedCommitment
   }
-  const expectedDigest = trustedReview?.stepCommitmentDigests[requiredStepId]
-  if (
-    rehydrated === undefined ||
-    (expectedDigest !== undefined && rehydrated.digest !== expectedDigest)
-  ) {
+  if (trustedReview === undefined) {
+    throw new JdeConfigurationError(
+      'Refusing write dispatch: operator confirmation is required in this session before dispatching; review and confirm again.',
+      { domainCode: 'COMMITMENT_MISMATCH' },
+    )
+  }
+  if (isStaticStepInTransaction(spec, transaction, stepId) && rehydrated === undefined) {
     throw new JdeConfigurationError(
       'Refusing write dispatch: reviewed effect commitment is missing or does not match the operator-reviewed transaction; review and confirm again.',
       { domainCode: 'COMMITMENT_MISMATCH' },
@@ -998,33 +1107,49 @@ async function runWithStagedBlobs(
   }
 }
 
-function resolveEffectiveRunReview(
+function promptDirectTransactionConfirm(
+  host: SessionControllerHost,
+  spec: StackSpec,
+  transactionId: string,
+  tx: NonNullable<StackSpec['transactions']>[string],
+  forceOfflineQueue?: boolean,
+): void {
+  promptTxConfirmation({
+    host,
+    spec,
+    action: { type: 'runTransaction', transactionId, confirm: true },
+    tx,
+    remaining: [],
+    executeNow: async (reviewedAuthority, reviewedStepCommitments) => {
+      const res = await runSessionTransaction(host, transactionId, {
+        forceOfflineQueue,
+        reviewedAuthority,
+        reviewedStepCommitments,
+      })
+      return res?.status === 'completed' || res?.status === 'queued'
+    },
+  })
+}
+
+function maybePromptDirectTransactionConfirm(
   host: SessionControllerHost,
   transactionId: string,
   tx: NonNullable<StackSpec['transactions']>[string],
   options?: {
+    readonly forceOfflineQueue?: boolean | undefined
     readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
     readonly reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>> | undefined
   },
-): {
-  readonly reviewedAuthority?: ReviewedSessionAuthority | undefined
-  readonly reviewedStepCommitments?: Readonly<Record<string, EffectCommitment>> | undefined
-} {
+): boolean {
   if (options?.reviewedAuthority !== undefined || options?.reviewedStepCommitments !== undefined) {
-    return {
-      reviewedAuthority: options.reviewedAuthority,
-      reviewedStepCommitments: options.reviewedStepCommitments,
-    }
+    return false
   }
   const spec = host.getSpec()
-  if (spec === undefined || !tx.confirmMessage?.trim()) {
-    return {}
+  if (spec === undefined || !transactionSpecRequiresReview(spec, transactionId, tx)) {
+    return false
   }
-  const autoReview = buildTxReviewedConfirmPayload(host, spec, transactionId, tx)
-  return {
-    reviewedAuthority: autoReview.reviewedAuthority,
-    reviewedStepCommitments: autoReview.reviewedStepCommitments,
-  }
+  promptDirectTransactionConfirm(host, spec, transactionId, tx, options?.forceOfflineQueue)
+  return true
 }
 
 export async function runSessionTransaction(
@@ -1037,7 +1162,7 @@ export async function runSessionTransaction(
   },
 ): Promise<JournalRunRecord | undefined> {
   const tx = resolveTransactionTarget(host, transactionId)
-  if (tx === undefined) {
+  if (tx === undefined || maybePromptDirectTransactionConfirm(host, transactionId, tx, options)) {
     return undefined
   }
   const prepared = host.prepareAction?.(transactionId, transactionId)
@@ -1051,7 +1176,6 @@ export async function runSessionTransaction(
     await releaseStagedBlobOwners(blobStore, runId, blobRefs)
     return undefined
   }
-  const review = resolveEffectiveRunReview(host, transactionId, tx, options)
   if (isOfflineForTransaction(options?.forceOfflineQueue) && tx.offlineQueueable === true) {
     return runWithStagedBlobs(blobStore, runId, blobRefs, (adoption) =>
       queueTransactionOffline(
@@ -1060,8 +1184,8 @@ export async function runSessionTransaction(
         runId,
         blobRefs,
         adoption,
-        review.reviewedAuthority,
-        review.reviewedStepCommitments,
+        options?.reviewedAuthority,
+        options?.reviewedStepCommitments,
       ),
     )
   }
@@ -1083,8 +1207,8 @@ export async function runSessionTransaction(
       runId,
       blobRefs,
       adoption,
-      review.reviewedAuthority,
-      review.reviewedStepCommitments,
+      options?.reviewedAuthority,
+      options?.reviewedStepCommitments,
     ),
   )
 }
@@ -1130,8 +1254,11 @@ async function verifyResumablePlanAndExecute(options: {
   const { host, ticket, run, tx, reconfirmed } = options
   const { spec, e1 } = ticket
   const snap = await projectSnap(run, host.env)
-  if (!RP.verifyPersistedPlanStepsMatchSpec(snap.plan, spec)) {
-    const msg = `Paused transaction (not-sent): persisted step plan for "${run.transactionId}" does not match the current Stack definition.`
+  if (
+    !RP.verifyPersistedPlanStepsMatchSpec(snap.plan, spec) ||
+    hasTamperedAcceptedRunReview(spec, tx, snap.plan, reconfirmed)
+  ) {
+    const msg = `Paused transaction (not-sent): persisted transaction plan for "${run.transactionId}" does not match the operator-reviewed Stack definition.`
     ticket.commit(() => {
       host.setNotice({
         status: 'failure',
@@ -1149,6 +1276,7 @@ async function verifyResumablePlanAndExecute(options: {
         spec,
         plan: snap.plan,
         tx,
+        stepOutputs: run.stepOutputs,
         title: `Confirm Resume: ${tx.label}`,
         message:
           tx.confirmMessage?.trim() ||
@@ -1275,10 +1403,12 @@ async function continueResolvedJournalRun(
       spec,
       currentEnvelope: ticket.envelope,
     })
-    const stepsMatch = RP.verifyPersistedPlanStepsMatchSpec(plan, spec)
+    const stepsMatch =
+      RP.verifyPersistedPlanStepsMatchSpec(plan, spec) &&
+      !hasTamperedAcceptedRunReview(spec, tx, plan)
     if (!envelopeCheck.ok || !stepsMatch) {
       const msg = envelopeCheck.ok
-        ? `Paused transaction (not-sent): persisted step plan for "${committedRun.transactionId}" does not match the current Stack definition.`
+        ? `Paused transaction (not-sent): persisted transaction plan for "${committedRun.transactionId}" does not match the operator-reviewed Stack definition.`
         : envelopeCheck.message
       const paused = await commitRun(committedRun, 'paused_failed', host.env, msg)
       ticket.commit(() => {
@@ -1303,6 +1433,7 @@ async function continueResolvedJournalRun(
           spec,
           plan,
           tx,
+          stepOutputs: committedRun.stepOutputs,
           title: `Confirm Continuation: ${tx.label}`,
           message: tx.confirmMessage?.trim() || msg,
           onConfirmed: async (confirmed) => {
@@ -1763,6 +1894,7 @@ async function checkQueuedRunPlanEligibility(
   host: SessionControllerHost,
   ticket: SessionWorkTicket,
   run: JournalRunRecord,
+  reconfirmed?: ReconfirmedRunReview,
 ) {
   const { spec, envelope: currentEnvelope } = ticket
   const envelopeCheck = verifyTransactionExecutionEnvelope({
@@ -1782,10 +1914,13 @@ async function checkQueuedRunPlanEligibility(
     }
   }
   const snap = await projectSnap(run, host.env)
-  if (!RP.verifyPersistedPlanStepsMatchSpec(snap.plan, spec)) {
+  if (
+    !RP.verifyPersistedPlanStepsMatchSpec(snap.plan, spec) ||
+    hasTamperedAcceptedRunReview(spec, tx, snap.plan, reconfirmed)
+  ) {
     return {
       ok: false as const,
-      message: `Paused transaction (not-sent): persisted step plan for "${run.transactionId}" does not match the current Stack definition.`,
+      message: `Paused transaction (not-sent): persisted transaction plan for "${run.transactionId}" does not match the operator-reviewed Stack definition.`,
     }
   }
   return { ok: true as const, tx, snap }
@@ -1799,7 +1934,7 @@ async function syncSingleQueuedRun(options: {
 }): Promise<{ readonly run?: JournalRunRecord | undefined; readonly continueSync: boolean }> {
   const { host, ticket, run, reconfirmed } = options
   const { spec, e1 } = ticket
-  const eligible = await checkQueuedRunPlanEligibility(host, ticket, run)
+  const eligible = await checkQueuedRunPlanEligibility(host, ticket, run, reconfirmed)
   if (!eligible.ok) {
     const mismatchMessage = eligible.message
     const paused = await commitRun(run, 'paused_failed', host.env, mismatchMessage)
@@ -1831,6 +1966,7 @@ async function syncSingleQueuedRun(options: {
         spec,
         plan: snap.plan,
         tx,
+        stepOutputs: run.stepOutputs,
         title: `Confirm Queued Sync: ${tx.label}`,
         message:
           tx.confirmMessage?.trim() ||
@@ -2131,7 +2267,7 @@ export async function runSessionTransactionAction(
     }
     return ok
   }
-  if (action.confirm || tx.confirmMessage?.trim()) {
+  if (action.confirm || transactionSpecRequiresReview(spec, action.transactionId, tx)) {
     promptTxConfirmation({ host, spec, action, tx, remaining, item, executeNow })
     return false
   }

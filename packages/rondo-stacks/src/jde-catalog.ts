@@ -332,10 +332,9 @@ export async function loadJdeStackCatalogWithRoles(
   explicitRoles?: readonly string[],
 ): Promise<LoadedStackCatalog> {
   const readClient = '__readOnlyClientBrand' in client ? client : toReadOnlyClient(client)
-  const overrideRoles = normalizeExplicitRoles(explicitRoles)
   const roles =
-    overrideRoles.length > 0
-      ? overrideRoles
+    explicitRoles !== undefined
+      ? normalizeExplicitRoles(explicitRoles)
       : await resolveCatalogRoles(readClient, userId, config, fallbackRole)
   if (roles.length === 0) {
     return { stacks: [], warnings: [] }
@@ -427,9 +426,8 @@ async function loadRoleEntitlementSet(
   explicitRoles?: readonly string[],
 ): Promise<Set<string>> {
   const entitlements = new Set<string>()
-  const overrideRoles = normalizeExplicitRoles(explicitRoles)
-  if (overrideRoles.length > 0) {
-    for (const role of overrideRoles) {
+  if (explicitRoles !== undefined) {
+    for (const role of normalizeExplicitRoles(explicitRoles)) {
       entitlements.add(role.toUpperCase())
     }
     return entitlements

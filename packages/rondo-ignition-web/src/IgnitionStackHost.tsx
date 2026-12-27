@@ -328,6 +328,7 @@ interface HostConnections {
   lastSyncedPropUserKey: string | undefined
   lastSyncedPropRolesKey: string | undefined
   lastAppliedHostRolesKey: string | undefined
+  lastSyncedPropOpCtxKey: string | undefined
   reauthOverrideActive: boolean
   trust: GatewayTrustState
 }
@@ -356,6 +357,7 @@ function createInitialHostConnections(tagBridge: PerspectiveTagBridge): HostConn
     lastSyncedPropUserKey: undefined,
     lastSyncedPropRolesKey: undefined,
     lastAppliedHostRolesKey: undefined,
+    lastSyncedPropOpCtxKey: undefined,
     reauthOverrideActive: false,
     trust: {
       loaded: false,
@@ -572,7 +574,25 @@ function isPerspectiveTokenPending(props: E1StackPlayerProps): boolean {
 }
 
 function propRolesFingerprint(roles: readonly string[] | undefined): string {
-  return (roles ?? []).join('\0')
+  if (roles === undefined) {
+    return '__unset__'
+  }
+  return roles.join('\0')
+}
+
+function propOperatingContextFingerprint(ctx: HostOperatingContext | undefined): string {
+  if (ctx === undefined) {
+    return '__unset__'
+  }
+  const branches = (ctx.authorizedBranches ?? []).map((b) => `${b.code}:${b.label ?? ''}`).join(',')
+  const entitlements = ctx.entitlements !== undefined ? ctx.entitlements.join(',') : '__unset__'
+  return [
+    ctx.branchPlant ?? '',
+    ctx.workCenter ?? '',
+    ctx.employeeId ?? '',
+    branches,
+    entitlements,
+  ].join('\0')
 }
 
 function effectiveHostRoles(
@@ -687,6 +707,7 @@ function fetchCatalogSpecEntry(
   conn: HostConnections,
   liveCatalog: LiveCatalogState,
   entry: CatalogStackEntry,
+  expectedKey: string,
   onSelected: (id: string) => void,
   render: () => void,
 ): void {
@@ -698,6 +719,9 @@ function fetchCatalogSpecEntry(
   liveCatalog.error = undefined
   render()
   void controller.openStack(entry).then((loadedSpec) => {
+    if (liveCatalog.loadedKey !== expectedKey) {
+      return
+    }
     const snap = controller.getSnapshot()
     if (loadedSpec !== undefined) {
       const targets = resolveStackTargets(loadedSpec)
@@ -735,6 +759,9 @@ function loadLiveStationCatalog(options: {
   liveCatalog.loadedSpecs.clear()
   render()
   void controller.loadCatalog().then((stacks) => {
+    if (liveCatalog.loadedKey !== key) {
+      return
+    }
     const snap = controller.getSnapshot()
     liveCatalog.entries = stacks
     if (snap.error !== undefined) {
@@ -750,7 +777,7 @@ function loadLiveStationCatalog(options: {
       return
     }
     onSelected(preferred.id)
-    fetchCatalogSpecEntry(conn, liveCatalog, preferred, onSelected, render)
+    fetchCatalogSpecEntry(conn, liveCatalog, preferred, key, onSelected, render)
   })
 }
 
@@ -813,7 +840,7 @@ function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: 
       reauth.password = ''
       reauth.busy = false
       conn.reauthOverrideActive = true
-      conn.lastAppliedHostRolesKey = ''
+      conn.lastAppliedHostRolesKey = '__unset__'
       conn.fencedE1 = undefined
       if (conn.e1 !== undefined) {
         conn.fencedE1 = wrapIgnitionFencedEnterpriseOne(
@@ -908,8 +935,12 @@ function wrapEffectiveHostEnterpriseOne(
   const roleOverride = effectiveRoles?.[0]
   return {
     get user() {
-      if (effectiveRoles !== undefined && effectiveRoles.length > 0) {
-        return { ...e1.user, role: roleOverride, roles: effectiveRoles }
+      if (effectiveRoles !== undefined) {
+        return {
+          ...e1.user,
+          role: roleOverride ?? '',
+          roles: effectiveRoles,
+        }
       }
       const activeRole = e1.user.role ?? '*ALL'
       return { ...e1.user, role: activeRole }
@@ -924,6 +955,19 @@ function wrapEffectiveHostEnterpriseOne(
   }
 }
 
+function mergeHostPropOperatingContext(
+  controller: StackHostController,
+  propCtx: HostOperatingContext,
+): HostOperatingContext {
+  if (propCtx.entitlements !== undefined) {
+    return propCtx
+  }
+  const existingEntitlements = controller.getSnapshot().operatingContext.entitlements
+  return existingEntitlements !== undefined
+    ? { ...propCtx, entitlements: existingEntitlements }
+    : propCtx
+}
+
 function ensureIgnitionHostController(
   conn: HostConnections,
   e1: IgnitionGatewayEnterpriseOne,
@@ -932,8 +976,10 @@ function ensureIgnitionHostController(
 ): void {
   const effectiveRoles = effectiveHostRoles(conn, props.roles)
   const effectiveRolesKey = propRolesFingerprint(effectiveRoles)
+  const opCtxKey = propOperatingContextFingerprint(props.operatingContext)
   if (conn.hostController === undefined) {
     conn.lastAppliedHostRolesKey = effectiveRolesKey
+    conn.lastSyncedPropOpCtxKey = opCtxKey
     conn.hostController = createStackHostController({
       mode: props.mode === 'catalog' ? 'catalog' : 'baked',
       enterpriseOne: wrapEffectiveHostEnterpriseOne(e1, effectiveRoles),
@@ -941,16 +987,18 @@ function ensureIgnitionHostController(
       verifyOptions,
       operatingContext: props.operatingContext,
     })
-  } else {
-    if (effectiveRolesKey !== conn.lastAppliedHostRolesKey) {
-      conn.lastAppliedHostRolesKey = effectiveRolesKey
-      conn.hostController.completeReauth(
-        wrapEffectiveHostEnterpriseOne(e1, effectiveRoles),
-        props.operatingContext,
-      )
-    } else if (props.operatingContext !== undefined) {
-      conn.hostController.setOperatingContext(props.operatingContext)
-    }
+  } else if (effectiveRolesKey !== conn.lastAppliedHostRolesKey) {
+    conn.lastAppliedHostRolesKey = effectiveRolesKey
+    conn.lastSyncedPropOpCtxKey = opCtxKey
+    conn.hostController.completeReauth(
+      wrapEffectiveHostEnterpriseOne(e1, effectiveRoles),
+      props.operatingContext,
+    )
+  } else if (props.operatingContext !== undefined && opCtxKey !== conn.lastSyncedPropOpCtxKey) {
+    conn.lastSyncedPropOpCtxKey = opCtxKey
+    conn.hostController.setOperatingContext(
+      mergeHostPropOperatingContext(conn.hostController, props.operatingContext),
+    )
   }
 }
 
@@ -1293,7 +1341,14 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
               selectedCatalogId = nextId
               const liveEntry = liveCatalog.entries.find((item) => item.id === nextId)
               if (staticSpecs.length === 0 && liveEntry !== undefined) {
-                fetchCatalogSpecEntry(conn, liveCatalog, liveEntry, setSelectedId, render)
+                fetchCatalogSpecEntry(
+                  conn,
+                  liveCatalog,
+                  liveEntry,
+                  liveCatalog.loadedKey,
+                  setSelectedId,
+                  render,
+                )
               } else {
                 render()
               }

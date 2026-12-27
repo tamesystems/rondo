@@ -174,7 +174,10 @@ describe('GC-9.2 / GC-9.3: Certified CompiledExecutablePlan, runTransaction.onFa
         onFailure: [{ type: 'setState', key: 'failureFlag', value: 'tx-failed' }],
       },
     ])
-    expect(failSession.snapshot.state['failureFlag']).toBe('tx-failed')
+    failSession.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => {
+      expect(failSession.snapshot.state['failureFlag']).toBe('tx-failed')
+    })
     failSession.dispose()
 
     // 2. Bare SUCCESS (lacking confirmationEvidence) -> paused_unconfirmed -> MUST NOT run onFailure.
@@ -197,8 +200,11 @@ describe('GC-9.2 / GC-9.3: Certified CompiledExecutablePlan, runTransaction.onFa
         onFailure: [{ type: 'setState', key: 'failureFlag', value: 'tx-failed' }],
       },
     ])
+    unconfirmedSession.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => {
+      expect(unconfirmedSession.snapshot.journalRuns[0]?.status).toBe('paused_unconfirmed')
+    })
     expect(unconfirmedSession.snapshot.state['failureFlag']).toBe('')
-    expect(unconfirmedSession.snapshot.journalRuns[0]?.status).toBe('paused_unconfirmed')
     unconfirmedSession.dispose()
   })
 

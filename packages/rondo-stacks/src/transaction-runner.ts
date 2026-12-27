@@ -978,19 +978,28 @@ function validatePlannedStep(
   return { ok: true as const, step }
 }
 
-function hasMismatchedPersistedSteps(hooks: TransactionExecutionHooks): boolean {
+function mismatchPersistedStepsMessage(hooks: TransactionExecutionHooks): string | undefined {
   const envelope = hooks.plan.executionEnvelope
   if (envelope === undefined) {
-    return false
+    return `Paused transaction (not-sent): missing persisted execution envelope for "${hooks.plan.transactionId}".`
+  }
+  const stepIds = new Set(hooks.transaction.steps.map((s) => s.id))
+  const missingStep = hooks.plan.steps.find((s) => !stepIds.has(s.stepId))
+  if (missingStep !== undefined) {
+    return `Paused transaction (not-sent): planned step "${missingStep.stepId}" is missing from transaction "${hooks.plan.transactionId}".`
   }
   const expectedHash = computeTransactionPlanHash(
     hooks.spec,
     hooks.plan.transactionId,
     hooks.transaction,
   )
-  return (
-    envelope.planHash === expectedHash && !verifyPersistedPlanStepsMatchSpec(hooks.plan, hooks.spec)
-  )
+  if (
+    envelope.planHash !== expectedHash ||
+    !verifyPersistedPlanStepsMatchSpec(hooks.plan, hooks.spec)
+  ) {
+    return `Paused transaction (not-sent): persisted step plan for "${hooks.plan.transactionId}" does not match the current Stack definition.`
+  }
+  return undefined
 }
 
 export async function executeJournalRun(
@@ -998,17 +1007,10 @@ export async function executeJournalRun(
   hooks: TransactionExecutionHooks,
 ): Promise<JournalRunRecord> {
   let run = initialRun
-  if (hasMismatchedPersistedSteps(hooks)) {
+  const stepMismatchMessage = mismatchPersistedStepsMessage(hooks)
+  if (stepMismatchMessage !== undefined) {
     const stepIdx = Math.min(run.currentStepIndex, Math.max(0, hooks.plan.steps.length - 1))
-    return (
-      await haltStepRun(
-        run,
-        stepIdx,
-        false,
-        `Paused transaction (not-sent): persisted step plan for "${hooks.plan.transactionId}" does not match the current Stack definition.`,
-        hooks,
-      )
-    ).run
+    return (await haltStepRun(run, stepIdx, false, stepMismatchMessage, hooks)).run
   }
   let activeHeadEpoch: number | undefined
   const stepsById = new Map(hooks.transaction.steps.map((s) => [s.id, s]))

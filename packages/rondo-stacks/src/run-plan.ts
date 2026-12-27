@@ -2,11 +2,8 @@ import * as DE from '@tamesystems/durable-effects'
 import type * as BR from './binding-refs.ts'
 import { WriterMayBeLiveError, type StackRuntimeEnv as Env } from './bulk-recovery.ts'
 import {
-  computeCanonicalDigest,
-  getTrustedRunReview,
   isValidPersistedEffectCommitmentShape,
   recordTrustedRunReview,
-  rehydratePersistedEffectCommitment,
   type EffectCommitment,
 } from './effect-commitment.ts'
 import type { EvalContext } from './eval.ts'
@@ -328,67 +325,18 @@ const okEnv = (r: Rec) => {
 }
 const okOptRec = (v: unknown, vals?: (x: unknown) => boolean) =>
   v === undefined || (isRec(v) && (!vals || Object.values(v).every(vals)))
-function okTrustedStepDigests(
-  persistedRaw: unknown,
-  stepCommitmentDigests: Readonly<Record<string, string>>,
-): boolean {
-  const expectedSteps = Object.entries(stepCommitmentDigests)
-  if (expectedSteps.length === 0) {
-    return true
-  }
-  if (!isRec(persistedRaw)) {
-    return false
-  }
-  return expectedSteps.every(([stepId, expectedDigest]) => {
-    const rehydrated = rehydratePersistedEffectCommitment(persistedRaw[stepId])
-    return rehydrated !== undefined && rehydrated.digest === expectedDigest
-  })
-}
-function okReviewFlag(r: Rec): boolean {
-  if (r['reviewRequired'] !== undefined && typeof r['reviewRequired'] !== 'boolean') {
-    return false
-  }
-  return (
-    r['reviewRequired'] !== true ||
-    r['reviewedAuthority'] !== undefined ||
-    r['reviewedStepCommitments'] !== undefined
-  )
-}
-function okTrustedReview(r: Rec, id: string): boolean {
-  if (!okReviewFlag(r)) {
-    return false
-  }
-  const specId = trim(r['specId'])
-  const trusted = specId !== undefined ? getTrustedRunReview(specId, id) : undefined
-  if (trusted === undefined) {
-    return true
-  }
-  if (computeCanonicalDigest(r['frozenInputs']) !== trusted.frozenInputsDigest) {
-    return false
-  }
-  if (
-    trusted.reviewedAuthorityDigest !== undefined &&
-    computeCanonicalDigest(r['reviewedAuthority']) !== trusted.reviewedAuthorityDigest
-  ) {
-    return false
-  }
-  return okTrustedStepDigests(r['reviewedStepCommitments'], trusted.stepCommitmentDigests)
-}
-const okSpecFreeze = (r: Rec, id: string) =>
+const okSpecFreeze = (r: Rec) =>
   okOptRec(r['frozenDerivedDefs']) &&
   okOptRec(r['frozenTagSpecs'], isRec) &&
   okOptRec(r['reviewedAuthority']) &&
-  okOptRec(r['reviewedStepCommitments'], (v) => isValidPersistedEffectCommitmentShape(v)) &&
-  okTrustedReview(r, id)
+  (r['reviewRequired'] === undefined || typeof r['reviewRequired'] === 'boolean') &&
+  okOptRec(r['reviewedStepCommitments'], (v) => isValidPersistedEffectCommitmentShape(v))
 function parsePlan(raw: unknown, id: string): Plan | undefined {
-  const okA = isRec(raw) && isArr(raw['steps'], okStep) && isArr(raw['blobRefs'], okBlob)
+  const okSteps =
+    isRec(raw) && isArr(raw['steps'], okStep) && (raw['steps'] as unknown[]).length > 0
+  const okA = okSteps && isArr(raw['blobRefs'], okBlob)
   const okP =
-    okA &&
-    okEnv(raw) &&
-    okM(raw, id) &&
-    okM2(raw) &&
-    okFr(raw['frozenInputs']) &&
-    okSpecFreeze(raw, id)
+    okA && okEnv(raw) && okM(raw, id) && okM2(raw) && okFr(raw['frozenInputs']) && okSpecFreeze(raw)
   return okP ? freeze(raw as unknown as Plan) : undefined
 }
 const putRec = <T>(m: Record<string, T>, k: string, v: unknown) => ((m[k] = v as T), true)

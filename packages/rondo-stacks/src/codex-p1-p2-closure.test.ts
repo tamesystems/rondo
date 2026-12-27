@@ -1470,7 +1470,15 @@ describe('Codex P1 & P2 Closure — Stacks Runtime, Auth, WYSIWYS, Key Lifecycle
     expect(invoke).not.toHaveBeenCalled()
     expect(session.snapshot.pendingConfirm).toBeDefined()
 
-    // Confirming the WYSIWYS modal issues fresh commitments and completes the run cleanly!
+    // Round 9 P0-1: Dismissing/cancelling the reload confirmation MUST NOT authorize a later Resume!
+    session.dismissConfirm()
+    expect(session.snapshot.pendingConfirm).toBeUndefined()
+    const afterCancel = await session.resumeJournalRun('tx-pre-reload-valid')
+    expect(afterCancel).toBeUndefined()
+    expect(invoke).not.toHaveBeenCalled()
+    expect(session.snapshot.pendingConfirm).toBeDefined()
+
+    // Confirming the WYSIWYS modal issues accepted review bound to the run and completes cleanly!
     session.snapshot.pendingConfirm?.onConfirm()
     await vi.waitFor(() => {
       expect(invoke).toHaveBeenCalledTimes(1)

@@ -480,6 +480,35 @@ function applyCompleteReauth(
   )
 }
 
+async function hydrateHostCatalogEntitlements(
+  state: HostControllerState,
+  options: StackHostControllerOptions,
+  epoch: number,
+): Promise<boolean> {
+  if (state.operatingContext.entitlements !== undefined) {
+    return true
+  }
+  const sourced = await loadJdeUserEntitlementsWithRoles(state.e1.client, state.e1.user.userId, {
+    config: options.catalogConfig,
+    fallbackRole: state.e1.user.role,
+    explicitRoles: state.e1.user.roles,
+    includeF00950: true,
+  })
+  if (state.disposed || epoch !== state.requestEpoch) {
+    return false
+  }
+  if (sourced.length > 0) {
+    const snapshot = createEntitlementSnapshot({
+      epoch: state.scopeEpoch,
+      identityKey: normalizeHostIdentity(state.e1),
+      entitlements: sourced,
+    })
+    state.entitlementSnapshot = snapshot
+    state.operatingContext = { ...state.operatingContext, entitlements: snapshot.entitlements }
+  }
+  return true
+}
+
 async function runHostLoadCatalog(
   state: HostControllerState,
   options: StackHostControllerOptions,
@@ -500,26 +529,8 @@ async function runHostLoadCatalog(
     if (state.disposed || epoch !== state.requestEpoch) {
       return state.catalog
     }
-    if (state.operatingContext.entitlements === undefined) {
-      const sourced = await loadJdeUserEntitlementsWithRoles(
-        state.e1.client,
-        state.e1.user.userId,
-        {
-          config: options.catalogConfig,
-          fallbackRole: state.e1.user.role,
-          explicitRoles: state.e1.user.roles,
-          includeF00950: true,
-        },
-      )
-      if (!state.disposed && epoch === state.requestEpoch && sourced.length > 0) {
-        const snapshot = createEntitlementSnapshot({
-          epoch: state.scopeEpoch,
-          identityKey: normalizeHostIdentity(state.e1),
-          entitlements: sourced,
-        })
-        state.entitlementSnapshot = snapshot
-        state.operatingContext = { ...state.operatingContext, entitlements: snapshot.entitlements }
-      }
+    if (!(await hydrateHostCatalogEntitlements(state, options, epoch))) {
+      return state.catalog
     }
     state.catalog = loaded.stacks
     state.catalogWarnings = loaded.warnings

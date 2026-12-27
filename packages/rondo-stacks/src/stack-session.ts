@@ -124,7 +124,7 @@ import {
   resolveBindingCommitmentPayload,
   type InvokeBindingReplied,
 } from './invoke-binding.ts'
-import { recoverInterruptedRunsAsync, type JournalRunRecord } from './mutation-journal.ts'
+import { recoverInterruptedRunsForSpecAsync, type JournalRunRecord } from './mutation-journal.ts'
 import { tagWriteScopeKey } from './mutation-checkpoint-journal.ts'
 import {
   readOfflineQueueAsync,
@@ -1910,7 +1910,7 @@ export class StackSession {
 
   async #hydrateJournalRuns(scope: EffectScope, epochTicket: SessionEpochTicket): Promise<void> {
     try {
-      const recovered = await recoverInterruptedRunsAsync(scope, this.#env)
+      const recovered = await recoverInterruptedRunsForSpecAsync(scope, this.#env, this.#spec)
       epochTicket.commitInScope(() => {
         const visible = recovered
         this.#journalRuns = visible

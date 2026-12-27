@@ -2635,7 +2635,7 @@ function resolveEffectiveRoles(
   if (overrideRoles !== undefined) {
     return overrideRoles
   }
-  if (user.roles !== undefined && user.roles.length > 0) {
+  if (user.roles !== undefined) {
     return user.roles
   }
   if (hydratedRoles !== undefined) {
@@ -2658,15 +2658,15 @@ function maybeHydrateLiveRoles(options: {
 }): void {
   const { state, props, signal, queueTask, onHydrated } = options
   const user = props.enterpriseOne.user
-  const explicitRoles = user.roles !== undefined && user.roles.length > 0 ? user.roles : undefined
+  const userRoles = user.roles
   const roleKey = [
     user.userId,
     user.environment ?? '',
     user.role ?? '',
-    explicitRoles?.join(',') ?? '',
+    userRoles !== undefined ? userRoles.join(',') : '__unset__',
     props.spec.meta.id,
   ].join('::')
-  if (props.roles !== undefined || explicitRoles !== undefined) {
+  if (props.roles !== undefined || userRoles !== undefined) {
     state.key = ''
     state.roles = undefined
     return

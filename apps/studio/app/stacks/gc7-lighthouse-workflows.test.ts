@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   hasLintErrors,
@@ -141,6 +141,13 @@ describe('Wave GC-7.1 Lighthouse BA Workflows 1–8 interactive regression suite
     session.setState('alphaName', 'Apex Industrial Supply')
     session.setState('taxId', '31-1449201')
     await session.runTransaction('onboardCustomer')
+    expect(session.snapshot.pendingConfirm).toBeDefined()
+    session.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(() => {
+      expect(
+        session.snapshot.journalRuns.find((r) => r.status === 'paused_unconfirmed'),
+      ).toBeDefined()
+    })
     const paused = session.snapshot.journalRuns.find((r) => r.status === 'paused_unconfirmed')
     expect(paused).toBeDefined()
 

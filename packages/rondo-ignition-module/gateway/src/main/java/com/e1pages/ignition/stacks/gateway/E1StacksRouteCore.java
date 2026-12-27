@@ -459,7 +459,11 @@ public final class E1StacksRouteCore {
     }
     ParsedOperationFence fence = readOperationFence(req, meta);
     boolean readOnlyAllowed =
-        isDownload && !fence.hasAnyField() && "read".equalsIgnoreCase(mode) && profile.isReadOnlyOrchestration(name);
+        isDownload
+            && !fence.hasAnyField()
+            && "read".equalsIgnoreCase(mode)
+            && profile.isReadOnlyOrchestration(name)
+            && hasOnlyRequestMultipartPart(contentType, rawMultipartBody);
     if (!readOnlyAllowed) {
       HttpRes stationFenceError = verifyGatewayStationFence(req, stationKey, meta);
       if (stationFenceError != null) {
@@ -1402,6 +1406,85 @@ public final class E1StacksRouteCore {
       return "";
     }
     return obj.get(key).getAsString().trim();
+  }
+
+  private static String extractMultipartBoundary(String contentType) {
+    if (contentType == null || contentType.isBlank()) {
+      return "";
+    }
+    String lower = contentType.toLowerCase(java.util.Locale.ROOT);
+    if (!lower.contains("multipart/")) {
+      return "";
+    }
+    for (String segment : contentType.split(";")) {
+      String trimmed = segment.trim();
+      if (trimmed.regionMatches(true, 0, "boundary=", 0, "boundary=".length())) {
+        String val = trimmed.substring("boundary=".length()).trim();
+        if (val.length() >= 2 && val.startsWith("\"") && val.endsWith("\"")) {
+          val = val.substring(1, val.length() - 1).trim();
+        }
+        return val;
+      }
+    }
+    return "";
+  }
+
+  /**
+   * Verifies that a read-only download multipart payload contains strictly one non-file
+   * {@code request} form part and zero uploaded file parts.
+   */
+  static boolean hasOnlyRequestMultipartPart(String contentType, byte[] rawMultipartBody) {
+    if (rawMultipartBody == null || rawMultipartBody.length == 0) {
+      return false;
+    }
+    String boundary = extractMultipartBoundary(contentType);
+    if (boundary.isEmpty()) {
+      return false;
+    }
+    String raw = new String(rawMultipartBody, StandardCharsets.ISO_8859_1);
+    String delimiter = "--" + boundary;
+    int pos = raw.indexOf(delimiter);
+    if (pos < 0) {
+      return false;
+    }
+    int partCount = 0;
+    while (pos >= 0) {
+      int after = pos + delimiter.length();
+      if (raw.startsWith("--", after)) {
+        break;
+      }
+      if (raw.startsWith("\r\n", after)) {
+        after += 2;
+      } else if (raw.startsWith("\n", after)) {
+        after += 1;
+      } else {
+        return false;
+      }
+      int nextDelim = raw.indexOf(delimiter, after);
+      if (nextDelim < 0) {
+        return false;
+      }
+      int headerEnd = raw.indexOf("\r\n\r\n", after);
+      int altEnd = raw.indexOf("\n\n", after);
+      if (altEnd >= 0 && (headerEnd < 0 || altEnd < headerEnd)) {
+        headerEnd = altEnd;
+      }
+      if (headerEnd < 0 || headerEnd > nextDelim) {
+        return false;
+      }
+      String headersLower = raw.substring(after, headerEnd).toLowerCase(java.util.Locale.ROOT);
+      if (headersLower.contains("filename=")
+          || headersLower.contains("filename*=")
+          || !headersLower.contains("name=\"request\"")) {
+        return false;
+      }
+      partCount += 1;
+      if (partCount > 1) {
+        return false;
+      }
+      pos = nextDelim;
+    }
+    return partCount == 1;
   }
 
   private static String pickFirstNonBlank(String a, String b) {

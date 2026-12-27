@@ -565,6 +565,15 @@ async function fetchGatewayHealth(cfg: GatewayPostConfig): Promise<IgnitionGatew
   }
 }
 
+function readConfirmedRolesList(rec: Record<string, unknown>): readonly string[] | undefined {
+  if (!Array.isArray(rec['roles'])) {
+    return undefined
+  }
+  return rec['roles']
+    .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+    .map((item) => item.trim())
+}
+
 function buildConfirmedReauthUser(
   _currentUser: EnterpriseUser,
   reply: unknown,
@@ -579,12 +588,15 @@ function buildConfirmedReauthUser(
   }
   const environment = readNonEmptyRecString(rec, 'environment') ?? credentials.environment
   // Never inherit role/roles from the previous operator or caller-requested credentials;
-  // only accept the server-confirmed role returned by the Gateway.
+  // only accept the server-confirmed role/roles returned by the Gateway.
   const role = readNonEmptyRecString(rec, 'role')
+  const explicitRoles = readConfirmedRolesList(rec)
+  const roles = explicitRoles ?? (role !== undefined ? [role] : undefined)
   return {
     userId: confirmedUserId,
     ...(environment !== undefined ? { environment } : {}),
     ...(role !== undefined ? { role } : {}),
+    ...(roles !== undefined ? { roles } : {}),
   }
 }
 

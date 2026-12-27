@@ -78,6 +78,7 @@ const GATEWAY_TAG_WRITE_TIMEOUT_MS = 15_000
 
 interface PendingTagWrite {
   readonly tagKey: string
+  readonly stationFenceGeneration?: number | undefined
   readonly resolve: (result: TagWriteResult) => void
   readonly timer: ReturnType<typeof setTimeout>
 }
@@ -275,8 +276,7 @@ function readPerspectiveRoles(tree: PerspectivePropertyTree): readonly string[] 
   if (!Array.isArray(raw)) {
     return undefined
   }
-  const roles = raw.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
-  return roles.length > 0 ? roles : undefined
+  return raw.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
 }
 
 /** Perspective `ComponentMeta` implementation registered in `PerspectiveClient.ComponentRegistry`. */
@@ -508,17 +508,20 @@ export class E1StackPlayerBridge extends React.Component<
     if (result === undefined) {
       return
     }
+    const requestId = typeof payload['requestId'] === 'string' ? payload['requestId'] : ''
+    const pending = requestId !== '' ? this.#pendingTagWrites.get(requestId) : undefined
+    if (pending === undefined) {
+      return
+    }
     if (
       result.status === 'rejected' &&
       result.message !== undefined &&
-      /STALE_FENCE_TOKEN|station fence/i.test(result.message)
+      /STALE_FENCE_TOKEN|station fence/i.test(result.message) &&
+      pending.stationFenceGeneration !== undefined &&
+      this.#stationFenceGeneration === pending.stationFenceGeneration
     ) {
       this.#stationFenceGeneration = undefined
       this.#clearStationFence?.()
-    }
-    const requestId = typeof payload['requestId'] === 'string' ? payload['requestId'] : ''
-    if (requestId === '' || !this.#pendingTagWrites.has(requestId)) {
-      return
     }
     this.#settlePendingTagWrite(requestId, result)
   }
@@ -609,7 +612,7 @@ export class E1StackPlayerBridge extends React.Component<
           message: `Ignition Gateway did not return a tag write result for "${tagKey}" within ${GATEWAY_TAG_WRITE_TIMEOUT_MS} ms. Verify the tag value before retrying.`,
         })
       }, GATEWAY_TAG_WRITE_TIMEOUT_MS)
-      this.#pendingTagWrites.set(requestId, { tagKey, resolve, timer })
+      this.#pendingTagWrites.set(requestId, { tagKey, stationFenceGeneration, resolve, timer })
       try {
         delegate.fireEvent('writeTag', {
           tagKey,
