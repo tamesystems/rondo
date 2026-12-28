@@ -998,7 +998,7 @@ describe('A10-1c: Dekker onClaimed head fence, full-scope halt projection, stric
 
 describe('A10-6a: end-to-end frozen clock ($today), transitive derived, tagSpecs, and planHash invalidation in StackSession', () => {
   it('replays queued transaction against frozen plan clock ($today), transitive derived chain, and tagSpecs after clock advances, and blocks resume when referenced derived or tagSpec changes', async () => {
-    let clock = Date.UTC(2026, 12 - 1, 20)
+    let clock = new Date(2026, 12 - 1, 20, 12, 0, 0).getTime()
     const now = () => clock
     const store = createMemoryJournalStore()
     const blobStore = createMemoryBlobStore(now)
@@ -1098,7 +1098,7 @@ describe('A10-6a: end-to-end frozen clock ($today), transitive derived, tagSpecs
     expect(queued?.status).toBe('queued')
 
     // Move live wall clock to 2026-12-25 before syncing -> MUST still dispatch frozen 2026-12-20!
-    clock = Date.UTC(2026, 12 - 1, 25)
+    clock = new Date(2026, 12 - 1, 25, 12, 0, 0).getTime()
     const synced = await session.syncQueuedTransactions()
     expect(synced).toHaveLength(1)
     expect(synced[0]?.status).toBe('completed')

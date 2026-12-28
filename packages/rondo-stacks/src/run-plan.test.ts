@@ -1965,7 +1965,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
     it('AT1: freezes clock (plan.createdAt), transitive derived chain (d1 -> d2), and referenced tagSpecs against live clock and spec drift', async () => {
       vi.useFakeTimers()
       try {
-        const frozenNow = Date.UTC(2026, 12 - 1, 20)
+        const frozenNow = new Date(2026, 12 - 1, 20, 12, 0, 0).getTime()
         vi.setSystemTime(frozenNow)
 
         const { spec, tx } = makeFreezeSpec()
@@ -2016,7 +2016,7 @@ describe('run-plan: immutable run plan, dependency extraction, write-once persis
         const loadedPlan = reloaded.plan
 
         // Advance live wall clock to 2026-12-25 AND mutate live spec derived/tags
-        const driftedNow = Date.UTC(2026, 12 - 1, 25)
+        const driftedNow = new Date(2026, 12 - 1, 25, 12, 0, 0).getTime()
         vi.setSystemTime(driftedNow)
         const driftedSpec = {
           ...spec,
