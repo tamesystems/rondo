@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -451,5 +454,79 @@ describe('Studio live JDE metadata façade', () => {
     expect(facade.getCacheSize()).toBe(2)
     facade.clear()
     expect(facade.getCacheSize()).toBe(0)
+  })
+
+  it('parses committed live EnterpriseOne 9.2.26.2 F0005, F9210, F9200, and F9860 fixtures cleanly', async () => {
+    const loadFixture = (name: string): unknown => {
+      const parsed = JSON.parse(
+        readFileSync(
+          resolve(import.meta.dirname, '..', '..', '..', 'fixtures', 'jde', name),
+          'utf8',
+        ),
+      ) as { readonly response: unknown }
+      return parsed.response
+    }
+    const f0005 = loadFixture('stacks--ais-databrowse-f0005-live--ordinary--success.json')
+    const f9210 = loadFixture('stacks--ais-databrowse-f9210-live--ordinary--success.json')
+    const f9200 = loadFixture('stacks--ais-databrowse-f9200-live--ordinary--success.json')
+    const f9860 = loadFixture('stacks--ais-databrowse-f9860-live--ordinary--success.json')
+
+    let failF9210 = false
+    const e1 = makeEnterpriseOne({
+      callAISService: async (service, payload) => {
+        if (service !== DATA_SERVICE && service !== '/dataservice.ais') {
+          return {}
+        }
+        const target = (payload as { readonly targetName?: string })?.targetName
+        if (target === 'F0005') {
+          return f0005
+        }
+        if (target === 'F9210') {
+          return failF9210 ? { fs_DATABROWSE_F9210: { data: { gridData: { rowset: [] } } } } : f9210
+        }
+        if (target === 'F9200') {
+          return f9200
+        }
+        if (target === 'F9860') {
+          return f9860
+        }
+        return {}
+      },
+    })
+    const facade = createStudioJdeMetadataFacade({ enterpriseOne: e1 })
+
+    const udc = await facade.lookupUdcValues('40', 'AT')
+    expect(udc.status).toBe('ok')
+    if (udc.status === 'ok') {
+      expect(udc.data.some((item) => item.code === '05')).toBe(true)
+    }
+
+    const ddPrimary = await facade.lookupDataDictionaryAlias('MCU')
+    expect(ddPrimary.status).toBe('ok')
+    if (ddPrimary.status === 'ok') {
+      expect(ddPrimary.data.alias).toBe('MCU')
+      expect(ddPrimary.data.maxLength).toBe(12)
+      expect(ddPrimary.data.label).toBe('CostCenter')
+    }
+
+    failF9210 = true
+    const ddFallback = await facade.lookupDataDictionaryAlias('MCU', { forceRefresh: true })
+    expect(ddFallback.status).toBe('ok')
+    if (ddFallback.status === 'ok') {
+      expect(ddFallback.data.alias).toBe('MCU')
+    }
+
+    const objects = await facade.searchCatalogObjects('P4101')
+    expect(objects.status).toBe('ok')
+    if (objects.status === 'ok') {
+      expect(objects.data).toEqual([
+        expect.objectContaining({
+          objectName: 'P4101',
+          title: 'Item Master',
+          kind: 'form',
+          systemCode: '41',
+        }),
+      ])
+    }
   })
 })

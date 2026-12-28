@@ -8,7 +8,7 @@ This matrix is mechanically derived from `docs/verifiability/claims.json`, `docs
 
 - **Guarantee & promise entries tracked:** 29 (11 M-series, 9 E-series, 9 SDK promises)
 - **`@tamesystems/jde` umbrella entrypoints:** 38
-- **Captured JDE fixtures:** 35 total (27 live-recorded)
+- **Captured JDE fixtures:** 38 total (30 live-recorded)
 
 ## GSN Tiered Claims
 

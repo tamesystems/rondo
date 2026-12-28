@@ -1,0 +1,46 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_DATABROWSE_F9860_LIVE",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-28T21:07:28.000Z",
+  "environment": "JPS920",
+  "response": {
+    "fs_DATABROWSE_F9860": {
+      "title": "Data Browser - F9860 [Object Librarian Master Table]",
+      "data": {
+        "gridData": {
+          "id": 55,
+          "fullGridId": "55",
+          "columns": {
+            "F9860_OBNM": "Object Name",
+            "F9860_MD": "Member Description",
+            "F9860_SY": "Product Code",
+            "F9860_FUNO": "Obj Type"
+          },
+          "rowset": [
+            {
+              "F9860_OBNM": "P4101",
+              "F9860_MD": "Item Master",
+              "F9860_SY": "41",
+              "F9860_FUNO": "APPL"
+            }
+          ],
+          "summary": {
+            "records": 1,
+            "moreRecords": false
+          }
+        }
+      },
+      "errors": [],
+      "warnings": []
+    },
+    "stackId": 4,
+    "stateId": 1,
+    "rid": "[REDACTED]",
+    "currentApp": "DATABROWSE_F9860",
+    "timeStamp": "2026-12-28:21.07.28",
+    "sysErrors": []
+  }
+}

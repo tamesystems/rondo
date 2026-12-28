@@ -1,0 +1,42 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_DATABROWSE_F9200_LIVE",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-28T21:07:28.000Z",
+  "environment": "JPS920",
+  "response": {
+    "fs_DATABROWSE_F9200": {
+      "title": "Data Browser - F9200 [Data Item Master]",
+      "data": {
+        "gridData": {
+          "id": 53,
+          "fullGridId": "53",
+          "columns": {
+            "F9200_DTAI": "Data Item",
+            "F9200_SY": "Product Code"
+          },
+          "rowset": [
+            {
+              "F9200_DTAI": "MCU",
+              "F9200_SY": "09"
+            }
+          ],
+          "summary": {
+            "records": 1,
+            "moreRecords": false
+          }
+        }
+      },
+      "errors": [],
+      "warnings": []
+    },
+    "stackId": 3,
+    "stateId": 1,
+    "rid": "[REDACTED]",
+    "currentApp": "DATABROWSE_F9200",
+    "timeStamp": "2026-12-28:21.07.28",
+    "sysErrors": []
+  }
+}
