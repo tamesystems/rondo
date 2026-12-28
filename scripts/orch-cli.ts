@@ -42,6 +42,7 @@ import {
 } from '../packages/rondo-orchestrator/src/core.ts'
 import {
   createRedactor,
+  loadCliStudioEnv,
   localStamp,
   openStudio,
   readCatalog,
@@ -1153,5 +1154,5 @@ export async function runOrchCli(
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  process.exitCode = await runOrchCli(process.argv.slice(2))
+  process.exitCode = await runOrchCli(process.argv.slice(2), { env: loadCliStudioEnv() })
 }

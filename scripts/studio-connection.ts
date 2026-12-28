@@ -1,3 +1,5 @@
+import { resolve } from 'node:path'
+
 import {
   connectLiveTargetEnvClient,
   createOfflineStudioClient,
@@ -7,7 +9,7 @@ import {
   type StudioComponentId,
   type StudioReadClient,
 } from '../packages/rondo-orchestrator/src/core.ts'
-import { isLocalhostHttpUrl } from './live-jde-transport.ts'
+import { isLocalhostHttpUrl, parseDotEnvFile, resolveLocalhostFetch } from './live-jde-transport.ts'
 
 // Read-only Studio connection and provenance shared by the Orchestrator CLI and MCP server.
 // Live data needs complete E1_STUDIO_* (or AIS_*) settings; sample data must be asked for.
@@ -69,6 +71,24 @@ export interface StudioConnection {
   readonly provenance: StudioProvenance
   readonly connection: StudioConnectionInfo
   readonly disconnect: () => Promise<void>
+}
+
+/**
+ * Loads `.env.local` defaults beneath explicit process environment variables for CLI entrypoints.
+ * Explicit `processEnv` entries always take precedence, and tests injecting `runtime.env` bypass it.
+ */
+export function loadCliStudioEnv(
+  processEnv: Readonly<Record<string, string | undefined>> = process.env,
+  dotEnvPath: string = resolve('.env.local'),
+): Record<string, string | undefined> {
+  const fileEnv = parseDotEnvFile(dotEnvPath)
+  const merged: Record<string, string | undefined> = { ...fileEnv }
+  for (const [key, value] of Object.entries(processEnv)) {
+    if (value !== undefined) {
+      merged[key] = value
+    }
+  }
+  return merged
 }
 
 function setting(env: StudioRuntime['env'], name: string): string | undefined {
@@ -202,9 +222,23 @@ interface CloneableResponse {
   clone(): { json(): Promise<unknown> }
 }
 
+/** Selects the fetch transport for a Studio endpoint, allowing opt-in insecure TLS on loopback only. */
+export function resolveStudioFetch(
+  endpoint: string,
+  runtime: StudioRuntime,
+): NonNullable<StudioRuntime['fetch']> {
+  if (runtime.fetch) {
+    return runtime.fetch
+  }
+  const insecureLocalTls = setting(runtime.env, 'INSECURE_TLS')?.toLowerCase() === 'true'
+  return resolveLocalhostFetch(endpoint, insecureLocalTls) as NonNullable<StudioRuntime['fetch']>
+}
+
 /** Records the session token AIS issues, so later diagnostics can redact it. */
-export function trackTokens(runtime: StudioRuntime, redactor: Redactor) {
-  const send = runtime.fetch ?? (globalThis.fetch as NonNullable<StudioRuntime['fetch']>)
+export function trackTokens(runtime: StudioRuntime, redactor: Redactor, endpoint?: string) {
+  const send = endpoint
+    ? resolveStudioFetch(endpoint, runtime)
+    : (runtime.fetch ?? (globalThis.fetch as NonNullable<StudioRuntime['fetch']>))
   const tracked: NonNullable<StudioRuntime['fetch']> = async (url, init) => {
     redactor.add(readHeaderCaseInsensitive(init?.headers, 'jde-AIS-Auth'))
     const response = await send.call(globalThis, url, init)
@@ -237,9 +271,10 @@ export async function openStudio(request: OpenStudioRequest): Promise<StudioConn
       disconnect: async () => {},
     }
   }
+  const options = liveOptions(request)
   const live = await connectLiveTargetEnvClient({
-    ...liveOptions(request),
-    fetch: trackTokens(request.runtime, request.redactor),
+    ...options,
+    fetch: trackTokens(request.runtime, request.redactor, options.endpoint),
   })
   return {
     client: live.client,

@@ -24,6 +24,7 @@ import {
 } from '../packages/rondo-orchestrator/src/core.ts'
 import {
   createRedactor,
+  loadCliStudioEnv,
   localStamp,
   openStudio,
   readCatalog,
@@ -751,7 +752,7 @@ export async function handleOrchestratorMcpRequest(
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const options = { env: process.env, sample: process.argv.includes('--sample') }
+  const options = { env: loadCliStudioEnv(), sample: process.argv.includes('--sample') }
   const rl = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY })
   rl.on('line', (line) => {
     const trimmed = line.trim()

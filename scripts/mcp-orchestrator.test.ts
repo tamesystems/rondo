@@ -1,7 +1,17 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, it } from 'vite-plus/test'
 
 import { handleOrchestratorMcpRequest } from './mcp-orchestrator.ts'
-import { createRedactor, openStudio, trackTokens } from './studio-connection.ts'
+import {
+  createRedactor,
+  loadCliStudioEnv,
+  openStudio,
+  resolveStudioFetch,
+  trackTokens,
+} from './studio-connection.ts'
 
 const PASSWORD = 'pw-"quoted"-S3cret'
 const SESSION_TOKEN = 'session-token-9f8e7d6c'
@@ -346,5 +356,55 @@ describe('orchestrator MCP local analysis tools', () => {
     expect(body['provenance']).toBe('sample')
     expect(body['connection']).toEqual({ origin: 'local-input', environment: 'none' })
     expect(ais.paths).toEqual([])
+  })
+})
+
+describe('studio-connection localhost TLS and .env.local loading', () => {
+  it('merges .env.local defaults beneath explicit process env vars', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rondo-studio-env-'))
+    try {
+      const envFile = join(dir, '.env.local')
+      writeFileSync(
+        envFile,
+        'AIS_URL=https://localhost:7077\nAIS_ENV=JPS920\nAIS_INSECURE_TLS=true\n',
+        'utf8',
+      )
+      const merged = loadCliStudioEnv({ AIS_ENV: 'JDV920', UNDEFINED_KEY: undefined }, envFile)
+      expect(merged['AIS_URL']).toBe('https://localhost:7077')
+      expect(merged['AIS_ENV']).toBe('JDV920')
+      expect(merged['AIS_INSECURE_TLS']).toBe('true')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('uses loopback-only insecure TLS fetch only when explicitly opted in for localhost', () => {
+    const localOptIn = resolveStudioFetch('https://localhost:7077', {
+      env: { AIS_INSECURE_TLS: 'true' },
+    })
+    expect(localOptIn).not.toBe(globalThis.fetch)
+
+    const studioOptIn = resolveStudioFetch('https://127.0.0.1:7077', {
+      env: { E1_STUDIO_INSECURE_TLS: 'true' },
+    })
+    expect(studioOptIn).not.toBe(globalThis.fetch)
+
+    const localStrict = resolveStudioFetch('https://localhost:7077', {
+      env: { AIS_INSECURE_TLS: 'false' },
+    })
+    expect(localStrict).toBe(globalThis.fetch)
+
+    const remoteStrict = resolveStudioFetch('https://ais.example.test:7077', {
+      env: { AIS_INSECURE_TLS: 'true' },
+    })
+    expect(remoteStrict).toBe(globalThis.fetch)
+
+    const customFetch = (async () => Response.json({})) as unknown as typeof globalThis.fetch
+    expect(
+      resolveStudioFetch('https://localhost:7077', {
+        env: { AIS_INSECURE_TLS: 'true' },
+        fetch: customFetch,
+      }),
+    ).toBe(customFetch)
   })
 })
