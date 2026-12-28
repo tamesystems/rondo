@@ -33,6 +33,11 @@ export {
   type IgnitionReauthCredentials,
 } from './ignition-gateway-client.ts'
 export {
+  pushIgnitionProjectToGateway,
+  type IgnitionGatewayPushOptions,
+  type IgnitionGatewayPushResult,
+} from './ignition-project-push.ts'
+export {
   STACK_TRUST_MANIFEST_VERSION,
   TRUST_MANIFEST_FILE,
   TRUST_MANIFEST_GLOBAL,

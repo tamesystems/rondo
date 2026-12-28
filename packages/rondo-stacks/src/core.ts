@@ -932,6 +932,7 @@ export {
 } from './spec-schema.ts'
 export {
   compileFormServiceWriteIntent,
+  compileIgnitionProjectPushIntent,
   compileLabelPrintIntent,
   compileMediaObjectTextIntent,
   compileMediaObjectUploadIntent,
@@ -952,6 +953,8 @@ export {
   type DurableWriteIntentEnvelope,
   type DurableWriteTransports,
   type FormServiceWriteIntent,
+  type IgnitionProjectPushTransport,
+  type IgnitionProjectPushWriteIntent,
   type LabelPrintWriteIntent,
   type MediaObjectTextWriteIntent,
   type MediaObjectUploadWriteIntent,

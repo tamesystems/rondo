@@ -16,12 +16,15 @@ import {
   isOutcomeUnknownError,
   openGitPullRequest,
   OutcomeUnknownError,
+  pushIgnitionProjectToGateway,
   submitUbeReport,
   uploadMediaObjectFile,
   type AisFormServiceRequest,
   type AisFormServiceResult,
   type EnterpriseOne,
   type GitProviderKind,
+  type IgnitionGatewayPushOptions,
+  type IgnitionGatewayPushResult,
   type MediaObjectUploadResult,
   type OpenGitPullRequestInput,
   type OpenGitPullRequestResult,
@@ -257,6 +260,30 @@ export interface StudioGitPullRequestWriteIntent {
   readonly filesDigest: string
 }
 
+export interface IgnitionProjectPushTransport {
+  /** Transient push options including memory-only RBAC API token; never persisted in the journal. */
+  readonly gatewayUrl: string
+  readonly apiToken: string
+  readonly projectName: string
+  readonly allowInsecureHttp?: boolean | undefined
+  readonly verifyReadback?: boolean | undefined
+  readonly fetch?: typeof globalThis.fetch | undefined
+  readonly pusher?:
+    | ((options: IgnitionGatewayPushOptions) => Promise<IgnitionGatewayPushResult>)
+    | undefined
+}
+
+/** Omits the Ignition RBAC API token and ZIP body; persists only Gateway URL, project name, and ZIP digest. */
+export interface IgnitionProjectPushWriteIntent {
+  readonly kind: 'ignitionProjectPush'
+  readonly gatewayUrl: string
+  readonly projectName: string
+  readonly byteLength: number
+  readonly bytesDigest: string
+  readonly allowInsecureHttp?: boolean | undefined
+  readonly verifyReadback?: boolean | undefined
+}
+
 type StudioWriteIntent =
   | StudioImportStageWriteIntent
   | StudioImportCommitWriteIntent
@@ -264,6 +291,7 @@ type StudioWriteIntent =
   | StudioWorkflowActionWriteIntent
   | StudioLifecycleWriteIntent
   | StudioGitPullRequestWriteIntent
+  | IgnitionProjectPushWriteIntent
 
 export type DurableWriteIntent =
   | StudioWriteIntent
@@ -285,7 +313,8 @@ export interface DurableWriteTransports {
   readonly studioWorkflow?: StudioWorkflowActionTransport | undefined
   readonly studioLifecycle?: StudioLifecycleTransport | undefined
   readonly studioGitPullRequest?: StudioGitPullRequestTransport | undefined
-  /** Binary bytes for Media Object uploads and Studio ZIP staging, verified before handoff. */
+  readonly ignitionProjectPush?: IgnitionProjectPushTransport | undefined
+  /** Binary bytes for Media Object uploads, Studio ZIP staging, and Ignition project push, verified before handoff. */
   readonly mediaUploadBytes?: Uint8Array | undefined
   /** Optional expected intent kind guard (fails closed before consuming permit on mismatch). */
   readonly expectedKind?: DurableWriteIntent['kind'] | undefined
@@ -312,6 +341,7 @@ export type DurableWriteExecutionResult =
   | { readonly kind: 'studioWorkflowAction'; readonly receipt: StudioWorkflowActionReceipt }
   | { readonly kind: 'studioLifecycleWrite'; readonly result: unknown }
   | { readonly kind: 'studioGitPullRequest'; readonly result: OpenGitPullRequestResult }
+  | { readonly kind: 'ignitionProjectPush'; readonly result: IgnitionGatewayPushResult }
   | {
       readonly kind: 'orchestration'
       readonly reply: unknown
@@ -534,6 +564,17 @@ function isStudioDebugStepIntent(value: Record<string, unknown>): boolean {
   )
 }
 
+function isIgnitionProjectPushIntent(value: Record<string, unknown>): boolean {
+  return (
+    isNonEmptyString(value['gatewayUrl']) &&
+    isNonEmptyString(value['projectName']) &&
+    isPositiveLength(value['byteLength']) &&
+    isNonEmptyString(value['bytesDigest']) &&
+    (value['allowInsecureHttp'] === undefined || typeof value['allowInsecureHttp'] === 'boolean') &&
+    (value['verifyReadback'] === undefined || typeof value['verifyReadback'] === 'boolean')
+  )
+}
+
 function isStudioIntent(value: Record<string, unknown>): boolean {
   switch (value['kind']) {
     case 'studioImportStage':
@@ -548,6 +589,8 @@ function isStudioIntent(value: Record<string, unknown>): boolean {
       return isStudioLifecycleIntent(value)
     case 'studioGitPullRequest':
       return isStudioGitPullRequestIntent(value)
+    case 'ignitionProjectPush':
+      return isIgnitionProjectPushIntent(value)
     default:
       return false
   }
@@ -644,6 +687,35 @@ function compareStrings(a: string, b: string): number {
 function digestGitBundleFiles(files: Readonly<Record<string, string>>): string {
   const entries = Object.entries(files).toSorted(([a], [b]) => compareStrings(a, b))
   return stableBytesDigest(new TextEncoder().encode(JSON.stringify(entries)))
+}
+
+export function compileIgnitionProjectPushIntent(options: {
+  readonly gatewayUrl: string
+  readonly projectName: string
+  readonly bytes: Uint8Array
+  readonly allowInsecureHttp?: boolean | undefined
+  readonly verifyReadback?: boolean | undefined
+}): IgnitionProjectPushWriteIntent {
+  const cleanUrl = options.gatewayUrl.trim().replace(/\/+$/, '')
+  if (
+    !cleanUrl.startsWith('https://') &&
+    !(options.allowInsecureHttp && cleanUrl.startsWith('http://'))
+  ) {
+    throw new JdeConfigurationError(
+      'Ignition Gateway URL must use https:// (set allowInsecureHttp only on non-prod dev Gateways).',
+    )
+  }
+  return compileStudioIntent({
+    kind: 'ignitionProjectPush',
+    gatewayUrl: cleanUrl,
+    projectName: options.projectName.trim(),
+    byteLength: options.bytes.byteLength,
+    bytesDigest: stableBytesDigest(options.bytes),
+    ...(options.allowInsecureHttp !== undefined
+      ? { allowInsecureHttp: options.allowInsecureHttp }
+      : {}),
+    ...(options.verifyReadback !== undefined ? { verifyReadback: options.verifyReadback } : {}),
+  })
 }
 
 export function compileStudioGitPullRequestIntent(options: {
@@ -780,12 +852,16 @@ function requireClient(
 }
 
 function verifyAndCopyUploadBytes(
-  intent: MediaObjectUploadWriteIntent | StudioImportStageWriteIntent,
+  intent:
+    | MediaObjectUploadWriteIntent
+    | StudioImportStageWriteIntent
+    | IgnitionProjectPushWriteIntent,
   rawBytes: Uint8Array | undefined,
 ): Uint8Array {
+  const label = intent.kind === 'ignitionProjectPush' ? intent.projectName : intent.fileName
   if (!(rawBytes instanceof Uint8Array)) {
     throw new JdeConfigurationError(
-      `Refusing to execute durable "${intent.kind}" intent for "${intent.fileName}" without binary attachment bytes.`,
+      `Refusing to execute durable "${intent.kind}" intent for "${label}" without binary attachment bytes.`,
     )
   }
   const snapshot = new Uint8Array(rawBytes)
@@ -794,7 +870,7 @@ function verifyAndCopyUploadBytes(
     stableBytesDigest(snapshot) !== intent.bytesDigest
   ) {
     throw new JdeConfigurationError(
-      `Refusing to execute durable "${intent.kind}" intent for "${intent.fileName}": attachment bytes do not match claimed digest.`,
+      `Refusing to execute durable "${intent.kind}" intent for "${label}": attachment bytes do not match claimed digest.`,
     )
   }
   return snapshot
@@ -807,6 +883,10 @@ type PreparedStudioExecution =
   | (StudioWorkflowActionWriteIntent & { transport: StudioWorkflowActionTransport })
   | (StudioLifecycleWriteIntent & { transport: StudioLifecycleTransport })
   | (StudioGitPullRequestWriteIntent & { transport: StudioGitPullRequestTransport })
+  | (IgnitionProjectPushWriteIntent & {
+      transport: IgnitionProjectPushTransport
+      zipBytes: Uint8Array
+    })
 
 type PreparedIntentExecution =
   | PreparedStudioExecution
@@ -855,8 +935,35 @@ function isStudioWrite(intent: DurableWriteIntent): intent is StudioWriteIntent 
     intent.kind === 'studioDebugStep' ||
     intent.kind === 'studioLifecycleWrite' ||
     intent.kind === 'studioWorkflowAction' ||
-    intent.kind === 'studioGitPullRequest'
+    intent.kind === 'studioGitPullRequest' ||
+    intent.kind === 'ignitionProjectPush'
   )
+}
+
+function prepareIgnitionProjectPush(
+  intent: IgnitionProjectPushWriteIntent,
+  transport: IgnitionProjectPushTransport | undefined,
+  mediaUploadBytes: Uint8Array | undefined,
+): IgnitionProjectPushWriteIntent & {
+  transport: IgnitionProjectPushTransport
+  zipBytes: Uint8Array
+} {
+  if (!transport) {
+    throw new JdeConfigurationError('Provide Ignition Gateway push details before sending.')
+  }
+  const cleanUrl = transport.gatewayUrl.trim().replace(/\/+$/, '')
+  if (
+    cleanUrl !== intent.gatewayUrl ||
+    transport.projectName.trim() !== intent.projectName ||
+    transport.allowInsecureHttp !== intent.allowInsecureHttp ||
+    transport.verifyReadback !== intent.verifyReadback
+  ) {
+    throw new JdeConfigurationError(
+      'Refusing to push Ignition project: request details do not match the claimed durable intent.',
+    )
+  }
+  const zipBytes = verifyAndCopyUploadBytes(intent, mediaUploadBytes)
+  return { ...intent, transport, zipBytes }
 }
 
 function prepareStudioGitPullRequest(
@@ -910,6 +1017,13 @@ function prepareStudioIntent(
   }
   if (intent.kind === 'studioGitPullRequest') {
     return prepareStudioGitPullRequest(intent, transports.studioGitPullRequest)
+  }
+  if (intent.kind === 'ignitionProjectPush') {
+    return prepareIgnitionProjectPush(
+      intent,
+      transports.ignitionProjectPush,
+      transports.mediaUploadBytes,
+    )
   }
   const transport = transports.studioImport
   if (!transport) {
@@ -1177,6 +1291,33 @@ async function dispatchStudioGitPullRequest(
   return { kind: prepared.kind, result }
 }
 
+async function dispatchIgnitionProjectPush(
+  prepared: Extract<PreparedStudioExecution, { readonly kind: 'ignitionProjectPush' }>,
+): Promise<DurableWriteExecutionResult> {
+  const run = prepared.transport.pusher ?? pushIgnitionProjectToGateway
+  const result = await run({
+    gatewayUrl: prepared.gatewayUrl,
+    apiToken: prepared.transport.apiToken,
+    projectName: prepared.projectName,
+    zipBytes: prepared.zipBytes,
+    allowInsecureHttp: prepared.allowInsecureHttp,
+    verifyReadback: prepared.verifyReadback,
+    fetch: prepared.transport.fetch,
+  })
+  if (
+    !isPlainRecord(result) ||
+    !isNonEmptyString(result['gatewayUrl']) ||
+    result['projectName'] !== prepared.projectName ||
+    typeof result['statusCode'] !== 'number' ||
+    !Number.isFinite(result['statusCode'])
+  ) {
+    throw new OutcomeUnknownError(
+      'Ignition Gateway did not confirm the project push. Check the Gateway before retrying.',
+    )
+  }
+  return { kind: prepared.kind, result }
+}
+
 async function dispatchStudioIntent(
   attempt: ClaimedAttempt,
   prepared: PreparedStudioExecution,
@@ -1209,6 +1350,8 @@ async function dispatchStudioIntent(
       return { kind: prepared.kind, reply: await prepared.transport.dispatchStep(prepared.action) }
     case 'studioGitPullRequest':
       return dispatchStudioGitPullRequest(prepared)
+    case 'ignitionProjectPush':
+      return dispatchIgnitionProjectPush(prepared)
     default:
       return assertNever(prepared)
   }
@@ -1360,6 +1503,8 @@ function describeStudioIntentTarget(intent: StudioWriteIntent): string {
       return intent.processName
     case 'studioGitPullRequest':
       return `${intent.repository} (${intent.headBranch})`
+    case 'ignitionProjectPush':
+      return intent.projectName
     default:
       return assertNever(intent)
   }

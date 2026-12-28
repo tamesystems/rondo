@@ -1,13 +1,20 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
+import type { JournalStore } from '../packages/durable-effects/src/index.ts'
+import { createNodeSqliteJournalStore } from '../packages/durable-effects/src/node-sqlite.ts'
 import {
   bakeIgnitionProjectBrowserZip,
   buildIgnitionProjectFiles,
   defaultIgnitionProjectName,
-  pushIgnitionProjectToGateway,
 } from '../packages/rondo-packager/src/ignition-project.ts'
-import { hasLintErrors, lintStackSpec, type StackSpec } from '../packages/rondo-stacks/src/core.ts'
+import {
+  compileIgnitionProjectPushIntent,
+  hasLintErrors,
+  lintStackSpec,
+  runStudioDurableIntent,
+  type StackSpec,
+} from '../packages/rondo-stacks/src/core.ts'
 
 export interface BakeIgnitionOptions {
   readonly spec: StackSpec
@@ -20,6 +27,8 @@ export interface BakeIgnitionOptions {
   readonly nativePerspectiveOnly?: boolean | undefined
   readonly gatewayUrl?: string | undefined
   readonly gatewayApiToken?: string | undefined
+  readonly allowInsecureHttp?: boolean | undefined
+  readonly journalStore?: JournalStore | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
 }
 
@@ -40,6 +49,57 @@ export interface EjectIgnitionOptions {
   readonly connectionProfile?: string | undefined
   readonly pageRoute?: string | undefined
   readonly gatewayUrl?: string | undefined
+}
+
+async function pushBakedIgnitionProject(options: {
+  readonly gatewayUrl: string
+  readonly gatewayApiToken?: string | undefined
+  readonly allowInsecureHttp?: boolean | undefined
+  readonly projectName: string
+  readonly bytes: Uint8Array
+  readonly outputPath: string
+  readonly journalStore?: JournalStore | undefined
+  readonly fetch?: typeof globalThis.fetch | undefined
+}): Promise<string> {
+  const token = options.gatewayApiToken ?? process.env.IGNITION_API_TOKEN ?? ''
+  const intent = compileIgnitionProjectPushIntent({
+    gatewayUrl: options.gatewayUrl,
+    projectName: options.projectName,
+    bytes: options.bytes,
+    allowInsecureHttp: options.allowInsecureHttp,
+  })
+  const ownedStore =
+    options.journalStore === undefined
+      ? createNodeSqliteJournalStore({
+          path: join(dirname(options.outputPath), '.rondo-ignition-push-journal.sqlite'),
+        })
+      : undefined
+  const journalStore = options.journalStore ?? ownedStore
+  try {
+    const outcome = await runStudioDurableIntent({
+      scopeKey: `v2|ignition-project-push|${intent.gatewayUrl}|${intent.projectName}`,
+      intent,
+      journalStore,
+      releaseOnTerminal: true,
+      transports: {
+        mediaUploadBytes: options.bytes,
+        ignitionProjectPush: {
+          gatewayUrl: intent.gatewayUrl,
+          apiToken: token,
+          projectName: intent.projectName,
+          allowInsecureHttp: intent.allowInsecureHttp,
+          verifyReadback: intent.verifyReadback,
+          fetch: options.fetch,
+        },
+      },
+    })
+    if (outcome.kind !== 'ignitionProjectPush') {
+      throw new Error(`Unexpected durable write outcome kind: ${outcome.kind}`)
+    }
+    return outcome.result.gatewayUrl
+  } finally {
+    await ownedStore?.close()
+  }
 }
 
 /**
@@ -71,18 +131,18 @@ export async function bakeIgnitionStackProject(
   const outputPath = resolve(options.outputPath)
   mkdirSync(dirname(outputPath), { recursive: true })
   writeFileSync(outputPath, baked.bytes)
-  let pushedGatewayUrl: string | undefined
-  if (options.gatewayUrl) {
-    const token = options.gatewayApiToken ?? process.env.IGNITION_API_TOKEN ?? ''
-    const pushed = await pushIgnitionProjectToGateway({
-      gatewayUrl: options.gatewayUrl,
-      apiToken: token,
-      projectName,
-      zipBytes: baked.bytes,
-      fetch: options.fetch,
-    })
-    pushedGatewayUrl = pushed.gatewayUrl
-  }
+  const pushedGatewayUrl = options.gatewayUrl
+    ? await pushBakedIgnitionProject({
+        gatewayUrl: options.gatewayUrl,
+        gatewayApiToken: options.gatewayApiToken,
+        allowInsecureHttp: options.allowInsecureHttp,
+        projectName,
+        bytes: baked.bytes,
+        outputPath,
+        journalStore: options.journalStore,
+        fetch: options.fetch,
+      })
+    : undefined
   return {
     outputPath,
     projectName,
