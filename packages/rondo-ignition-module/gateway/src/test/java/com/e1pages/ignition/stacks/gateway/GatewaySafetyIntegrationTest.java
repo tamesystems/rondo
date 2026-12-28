@@ -356,13 +356,28 @@ final class GatewaySafetyIntegrationTest {
           tagReads.incrementAndGet();
           return Map.of("weight", weightQuality.get(), "speed", "Good");
         });
-    E1StacksRouteCore.HttpReq disguisedMutation =
+    long fenceGen = checkpointStore.getStationFence("line-1").orElseThrow().generation();
+    E1StacksRouteCore.HttpReq unfencedDisguisedMutation =
         authedReq(
             "POST",
             "csrf-token-123",
             """
             {"kind":"orchestration","name":"ORCH_WO_COMPLETE","mode":"read","payload":{"WorkOrder":"480102"}}
             """);
+    E1StacksRouteCore.HttpRes fenceBlocked = routeCore.handleInvoke(unfencedDisguisedMutation);
+    assertEquals(409, fenceBlocked.statusCode(), fenceBlocked.bodyJson());
+    assertTrue(fenceBlocked.bodyJson().contains("STALE_FENCE_TOKEN"));
+    assertEquals(0, tagReads.get());
+    assertEquals(0, aisCalls.get());
+
+    E1StacksRouteCore.HttpReq disguisedMutation =
+        authedReq(
+            "POST",
+            "csrf-token-123",
+            """
+            {"kind":"orchestration","name":"ORCH_WO_COMPLETE","mode":"read","stationFenceGeneration":%d,"payload":{"WorkOrder":"480102"}}
+            """
+                .formatted(fenceGen));
     E1StacksRouteCore.HttpRes tagBlocked = routeCore.handleInvoke(disguisedMutation);
     assertEquals(409, tagBlocked.statusCode(), tagBlocked.bodyJson());
     assertTrue(tagBlocked.bodyJson().contains("TAG_QUALITY_BLOCKED"));
@@ -1243,12 +1258,14 @@ final class GatewaySafetyIntegrationTest {
 
     // /formservice with formServiceAction="R" and non-empty formActions (e.g. DoAction pressing
     // OK/Save) MUST NOT be treated as read-only: it fails closed into PLC tag quality + write admission.
+    long fenceGen = checkpointStore.getStationFence("line-1").orElseThrow().generation();
     String disguisedFormAction =
         """
         {
           "kind": "service",
           "mode": "read",
           "stationKey": "line-1",
+          "stationFenceGeneration": %d,
           "service": "/formservice.ais",
           "version": "v2",
           "payload": {
@@ -1259,7 +1276,8 @@ final class GatewaySafetyIntegrationTest {
             ]
           }
         }
-        """;
+        """
+            .formatted(fenceGen);
     E1StacksRouteCore.HttpRes formActionRes =
         routeCore.handleInvoke(authedReq("POST", "csrf-token-123", disguisedFormAction));
     assertEquals(409, formActionRes.statusCode(), formActionRes.bodyJson());
@@ -1275,6 +1293,7 @@ final class GatewaySafetyIntegrationTest {
           "kind": "service",
           "mode": "read",
           "stationKey": "line-1",
+          "stationFenceGeneration": %d,
           "service": "/formservice.ais",
           "payload": {
             "formName": "P4113_W4113A",
@@ -1282,7 +1301,8 @@ final class GatewaySafetyIntegrationTest {
             "actionRequest": { "formActions": [{ "command": "DoAction", "controlID": "12" }] }
           }
         }
-        """;
+        """
+            .formatted(fenceGen);
     E1StacksRouteCore.HttpRes formKeyRes =
         routeCore.handleInvoke(authedReq("POST", "csrf-token-123", disguisedFormKey));
     assertEquals(409, formKeyRes.statusCode(), formKeyRes.bodyJson());
@@ -1358,6 +1378,7 @@ final class GatewaySafetyIntegrationTest {
             "kind": "service",
             "mode": "read",
             "stationKey": "line-1",
+            "stationFenceGeneration": %d,
             "service": "/formservice.ais",
             "version": "v2",
             "payload": {
@@ -1367,7 +1388,7 @@ final class GatewaySafetyIntegrationTest {
             }
           }
           """
-              .formatted(unsafeFormActions);
+              .formatted(fenceGen, unsafeFormActions);
       E1StacksRouteCore.HttpRes blocked =
           routeCore.handleInvoke(authedReq("POST", "csrf-token-123", payloadJson));
       assertEquals(409, blocked.statusCode(), "Expected 409 for " + unsafeFormActions + ": " + blocked.bodyJson());
@@ -1716,8 +1737,8 @@ final class GatewaySafetyIntegrationTest {
     //    and atomic executeUnderStationFence enforces the same session + generation.
     String perspectiveUuid = "persp-uuid-999";
     String perspToken = "tok-persp-abc";
-    vault.registerPerspectiveSessionToken(perspToken, perspectiveUuid, "HMI_OP1");
-    var bound = vault.resolvePerspectiveSessionToken(perspToken);
+    sessionVault.registerPerspectiveSessionToken(perspToken, perspectiveUuid, "HMI_OP1");
+    var bound = sessionVault.resolvePerspectiveSessionToken(perspToken);
     assertTrue(bound.isPresent());
     assertEquals(perspectiveUuid, bound.get().perspectiveSessionId());
     E1StacksRouteCore.HttpRes perspAcq =
@@ -1739,17 +1760,17 @@ final class GatewaySafetyIntegrationTest {
             "line-hb", perspectiveUuid, perspGen + 1L, executed::incrementAndGet);
     assertTrue(wrongGenErr != null && wrongGenErr.contains("STALE_FENCE_TOKEN"));
     assertEquals(1L, executed.get());
-    vault.revokePerspectiveSessionToken(perspToken);
-    assertTrue(vault.resolvePerspectiveSessionToken(perspToken).isEmpty());
-    assertFalse(vault.hasActivePerspectiveTokensForSession(perspectiveUuid));
+    sessionVault.revokePerspectiveSessionToken(perspToken);
+    assertTrue(sessionVault.resolvePerspectiveSessionToken(perspToken).isEmpty());
+    assertFalse(sessionVault.hasActivePerspectiveTokensForSession(perspectiveUuid));
 
     // Sibling Perspective delegate token keeps the session active until the last token is revoked.
-    vault.registerPerspectiveSessionToken("tok-sib-1", perspectiveUuid, "HMI_OP1");
-    vault.registerPerspectiveSessionToken("tok-sib-2", perspectiveUuid, "HMI_OP1");
-    vault.revokePerspectiveSessionToken("tok-sib-1");
-    assertTrue(vault.hasActivePerspectiveTokensForSession(perspectiveUuid));
-    vault.revokePerspectiveSessionToken("tok-sib-2");
-    assertFalse(vault.hasActivePerspectiveTokensForSession(perspectiveUuid));
+    sessionVault.registerPerspectiveSessionToken("tok-sib-1", perspectiveUuid, "HMI_OP1");
+    sessionVault.registerPerspectiveSessionToken("tok-sib-2", perspectiveUuid, "HMI_OP1");
+    sessionVault.revokePerspectiveSessionToken("tok-sib-1");
+    assertTrue(sessionVault.hasActivePerspectiveTokensForSession(perspectiveUuid));
+    sessionVault.revokePerspectiveSessionToken("tok-sib-2");
+    assertFalse(sessionVault.hasActivePerspectiveTokensForSession(perspectiveUuid));
 
     // Pending PLC ACK outbox persists valueJson alongside scopeKey/attemptId for restart reconciliation.
     var ackRow =

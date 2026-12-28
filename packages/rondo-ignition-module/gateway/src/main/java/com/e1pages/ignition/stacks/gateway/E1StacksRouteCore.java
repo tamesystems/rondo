@@ -585,7 +585,7 @@ public final class E1StacksRouteCore {
             : null;
     CheckpointStore.StationFenceAcquireResult res =
         checkpointStore.tryAcquireStationFence(cleanStation, callerSession, callerStillActive);
-    if (!res.acquired() && "__revoked__".equals(res.heldBySessionId())) {
+    if (!res.acquired() && "__revoked__".equals(res.conflictSessionId())) {
       return HttpRes.error(
           401,
           "UNAUTHORIZED",
