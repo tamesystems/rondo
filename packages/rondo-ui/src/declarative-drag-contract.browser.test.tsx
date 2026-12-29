@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import * as fc from 'fast-check'
 import type { RemixNode } from 'remix/component'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
@@ -13,22 +12,18 @@ import {
 } from './declarative-drag.ts'
 import { installDragResourceLedger, type DragResourceLedger } from './testing.ts'
 
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
-}
-
 function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
+  return new PointerEvent(type, {
+    clientX,
+    clientY,
+    button,
+    buttons: type === 'pointerup' ? 0 : 1,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  })
 }
 
 interface DragHarness {
@@ -43,29 +38,26 @@ function makeHarness(overrides?: {
   readonly renderCandidate?: (state: string) => RemixNode
   readonly signal?: AbortSignal
 }): DragHarness {
+  document.body.style.margin = '0'
   const host = document.createElement('div')
+  Object.assign(host.style, {
+    position: 'relative',
+    width: '600px',
+    height: '200px',
+  })
   const source = document.createElement('div')
   const dragKey = 'drag-key'
   source.setAttribute('data-drag-id', dragKey)
+  Object.assign(source.style, {
+    position: 'absolute',
+    left: '0px',
+    top: '0px',
+    width: '200px',
+    height: '60px',
+  })
   host.append(source)
   document.body.append(host)
-  vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 200))
-  vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 200, 60))
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    const slotAttr = this.getAttribute('data-test-slot')
-    if (slotAttr === 'first') {
-      return makeRect(-10000, 0, 200, 60)
-    }
-    if (slotAttr === 'second') {
-      return makeRect(-9700, 0, 200, 60)
-    }
-    if (this.style.left === '-10000px') {
-      return makeRect(-10000, 0, 600, 200)
-    }
-    return makeRect(0, 0, 600, 200)
-  })
+
   const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
     { id: 'slot-1', label: 'Slot 1', move: null, state: () => 'first' },
     { id: 'slot-2', label: 'Slot 2', move: { id: 'slot-2' }, state: () => 'second' },
@@ -76,8 +68,20 @@ function makeHarness(overrides?: {
     renderCandidate:
       overrides?.renderCandidate ??
       ((state) => (
-        <div data-drag-id={dragKey} data-test-slot={state}>
-          {state}
+        <div style={{ position: 'relative', width: '600px', height: '200px' }}>
+          <div
+            data-drag-id={dragKey}
+            data-test-slot={state}
+            style={{
+              position: 'absolute',
+              left: state === 'first' ? '0px' : '300px',
+              top: '0px',
+              width: '200px',
+              height: '60px',
+            }}
+          >
+            {state}
+          </div>
         </div>
       )),
   })
@@ -121,6 +125,7 @@ describe('M10 E5 declarative drag endings', () => {
     vi.useRealTimers()
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+    document.body.style.margin = ''
   })
 
   it('leaves the ledger clean after a click below the drag threshold', () => {
@@ -269,6 +274,7 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
     vi.useRealTimers()
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+    document.body.style.margin = ''
   })
 
   async function flushMicrotasks(): Promise<void> {
@@ -278,8 +284,6 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
 
   function modernHarness(options: {
     readonly sampler: Sampler<{ readonly id: string }, string>
-    readonly hostRect?: DOMRect
-    readonly sourceRect?: DOMRect
     readonly zoom?: number
     readonly stageEl?: HTMLElement
     readonly scrollEl?: HTMLElement
@@ -294,17 +298,35 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
     readonly onCancel: ReturnType<typeof vi.fn>
     readonly begin: () => () => void
   } {
+    document.body.style.margin = '0'
     const host = document.createElement('div')
+    Object.assign(host.style, {
+      position: 'absolute',
+      left: '0px',
+      top: '0px',
+      width: '600px',
+      height: '200px',
+    })
     const source = document.createElement('button')
     const dragKey = 'drag-key'
     source.setAttribute('data-drag-id', dragKey)
     source.textContent = 'item'
+    Object.assign(source.style, {
+      position: 'absolute',
+      left: '0px',
+      top: '0px',
+      width: '200px',
+      height: '60px',
+      margin: '0px',
+      border: '0px',
+      padding: '0px',
+    })
     host.append(source)
-    document.body.append(host)
-    const hostRect = options.hostRect ?? makeRect(0, 0, 600, 200)
-    const sourceRect = options.sourceRect ?? makeRect(0, 0, 200, 60)
-    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(hostRect)
-    vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(sourceRect)
+    if (options.stageEl !== undefined) {
+      options.stageEl.append(host)
+    } else {
+      document.body.append(host)
+    }
     const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
       { id: 'origin', label: 'Origin', move: null, state: () => 'origin-state' },
       { id: 'moved', label: 'Moved', move: { id: 'moved' }, state: () => 'moved-state' },
@@ -448,9 +470,17 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
   })
 
   it('recovers from outside and re-entry: restores origin, cancels outside release, and resumes nearest choice', async () => {
+    document.body.style.margin = '0'
     const stage = document.createElement('div')
+    Object.assign(stage.style, {
+      position: 'absolute',
+      left: '0px',
+      top: '0px',
+      width: '400px',
+      height: '200px',
+      overflow: 'hidden',
+    })
     document.body.append(stage)
-    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 400, 200))
     const makePoints = () =>
       new Map([
         ['origin', { x: 100, y: 50 }],
@@ -489,9 +519,24 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
   })
 
   it('recomputes the choice on scroll and autoscroll with a stationary pointer', async () => {
+    document.body.style.margin = '0'
     const stage = document.createElement('div')
+    Object.assign(stage.style, {
+      position: 'absolute',
+      left: '0px',
+      top: '0px',
+      width: '400px',
+      height: '200px',
+      overflow: 'auto',
+    })
+    const wideContent = document.createElement('div')
+    Object.assign(wideContent.style, {
+      width: '1200px',
+      height: '200px',
+      position: 'relative',
+    })
+    stage.append(wideContent)
     document.body.append(stage)
-    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 400, 200))
     const sampler: Sampler<{ readonly id: string }, string> = {
       prepare: () =>
         Promise.resolve(
@@ -520,44 +565,40 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
   })
 
   it('chooses correctly at supported zoom levels with off-center grips and different card widths', async () => {
+    document.body.style.margin = '0'
     const zoomLevels = [0.4, 0.85, 1, 1.15, 1.5]
     for (const zoom of zoomLevels) {
+      const hostLeft = 50
+      const hostTop = 30
       const host = document.createElement('div')
+      Object.assign(host.style, {
+        position: 'absolute',
+        left: `${hostLeft}px`,
+        top: `${hostTop}px`,
+        width: '800px',
+        height: '600px',
+        transform: `scale(${zoom})`,
+        transformOrigin: 'top left',
+      })
       const source = document.createElement('div')
       const dragKey = 'drag-key'
       source.setAttribute('data-drag-id', dragKey)
+      Object.assign(source.style, {
+        position: 'absolute',
+        left: '120px',
+        top: '80px',
+        width: '200px',
+        height: '60px',
+      })
       host.append(source)
       document.body.append(host)
-      const hostLeft = 50
-      const hostTop = 30
-      const hostRect = makeRect(hostLeft, hostTop, 800 * zoom, 600 * zoom)
-      const sourceRect = makeRect(hostLeft + 120 * zoom, hostTop + 80 * zoom, 200 * zoom, 60 * zoom)
+
+      const sourceRect = source.getBoundingClientRect()
       const slotLayout = new Map<string, { readonly left: number; readonly width: number }>([
         ['O', { left: 20, width: 240 }],
         ['A', { left: 120, width: 200 }],
         ['B', { left: 520, width: 180 }],
       ])
-      vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(hostRect)
-      vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(sourceRect)
-      const rectSpy = vi
-        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-        .mockImplementation(function (this: HTMLElement) {
-          if (this.getAttribute('aria-hidden') === 'true') {
-            return makeRect(-10000, 0, 800, 600)
-          }
-          if (this.closest('[aria-hidden="true"]') !== null) {
-            const slot = this.getAttribute('data-test-slot') ?? ''
-            const layout = slotLayout.get(slot) ?? { left: 0, width: 200 }
-            return makeRect(-10000 + layout.left, 80, layout.width, 60)
-          }
-          if (this === host) {
-            return hostRect
-          }
-          if (this === source) {
-            return sourceRect
-          }
-          return makeRect(0, 0, 0, 0)
-        })
       const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
         { id: 'slot-o', label: 'O', move: null, state: () => 'O' },
         { id: 'slot-a', label: 'A', move: { id: 'A' }, state: () => 'A' },
@@ -582,11 +623,26 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
           hostEl: host,
           dragKey,
           zoom: () => zoom,
-          renderCandidate: (state) => (
-            <div data-drag-id={dragKey} data-test-slot={state}>
-              {state}
-            </div>
-          ),
+          renderCandidate: (state) => {
+            const layout = slotLayout.get(state) ?? { left: 0, width: 200 }
+            return (
+              <div style={{ position: 'relative', width: '800px', height: '600px' }}>
+                <div
+                  data-drag-id={dragKey}
+                  data-test-slot={state}
+                  style={{
+                    position: 'absolute',
+                    left: `${layout.left}px`,
+                    top: '80px',
+                    width: `${layout.width}px`,
+                    height: '60px',
+                  }}
+                >
+                  {state}
+                </div>
+              </div>
+            )
+          },
         }),
         dragSpec: d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin'),
         zoom,
@@ -615,7 +671,6 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
       window.dispatchEvent(pointerEvent('pointerup', a.x, a.y))
       expect(onCommit, `zoom ${zoom}`).toHaveBeenCalledWith('A', { id: 'A' })
       vi.advanceTimersByTime(80)
-      rectSpy.mockRestore()
       expectClean(ledger)
       host.remove()
     }
@@ -641,16 +696,29 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
       'dispose',
       'owner-abort',
     )
+    document.body.style.margin = '0'
     await fc.assert(
       fc.property(fc.array(actionArb, { maxLength: 8 }), async (actions) => {
         const deferred = deferredSampler()
         const host = document.createElement('div')
+        Object.assign(host.style, {
+          position: 'absolute',
+          left: '0px',
+          top: '0px',
+          width: '600px',
+          height: '200px',
+        })
         const source = document.createElement('button')
         source.setAttribute('data-drag-id', 'drag-key')
+        Object.assign(source.style, {
+          position: 'absolute',
+          left: '0px',
+          top: '0px',
+          width: '200px',
+          height: '60px',
+        })
         host.append(source)
         document.body.append(host)
-        vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 200))
-        vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 200, 60))
         const owner = new AbortController()
         let captured = false
         const setCapture = vi.fn(() => {
@@ -753,34 +821,45 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
   it.each([0.85, 1, 1.15] as const)(
     'resets absolute inline positioning on floating clones and sizes wrapper at zoom %s',
     async (zoom) => {
+      document.body.style.margin = '0'
       const host = document.createElement('div')
+      Object.assign(host.style, {
+        position: 'absolute',
+        left: '0px',
+        top: '0px',
+        width: '1000px',
+        height: '800px',
+        transform: `scale(${zoom})`,
+        transformOrigin: 'top left',
+      })
       const source = document.createElement('article')
       source.setAttribute('data-drag-id', 'drag-key')
       source.setAttribute('data-dragging', 'true')
       Object.assign(source.style, {
         position: 'absolute',
-        left: '407px',
-        top: '340px',
+        left: '200px',
+        top: '180px',
         right: '12px',
         bottom: '8px',
         margin: '16px',
         transform: 'translate3d(10px, 20px, 0)',
         width: '391px',
         height: '140px',
+        boxSizing: 'border-box',
       })
       source.textContent = 'Post the transfer'
       host.append(source)
       document.body.append(host)
-      const sourceRect = makeRect(200, 180, 391 * zoom, 140 * zoom)
-      vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 1000, 800))
-      vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(sourceRect)
+      const sourceRect = source.getBoundingClientRect()
       const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
         { id: 'origin', label: 'Origin', move: null, state: () => 'origin' },
         { id: 'moved', label: 'Moved', move: { id: 'moved' }, state: () => 'moved' },
       ]
       const onEnd = vi.fn()
+      const startX = sourceRect.left + 40
+      const startY = sourceRect.top + 30
       startDeclarativeDrag({
-        event: pointerEvent('pointerdown', 240, 210),
+        event: pointerEvent('pointerdown', startX, startY),
         sourceEl: source,
         hostEl: host,
         dragKey: 'drag-key',
@@ -789,8 +868,8 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
           prepare: () =>
             Promise.resolve(
               new Map([
-                ['origin', { x: 240, y: 210 }],
-                ['moved', { x: 600, y: 210 }],
+                ['origin', { x: startX, y: startY }],
+                ['moved', { x: startX + 360, y: startY }],
               ]),
             ),
         },
@@ -801,13 +880,13 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
         onCancel: vi.fn(),
         onEnd,
       })
-      window.dispatchEvent(pointerEvent('pointermove', 260, 210))
+      window.dispatchEvent(pointerEvent('pointermove', startX + 20, startY))
       const floating = document.querySelector<HTMLElement>('[data-drag-floating="true"]')
       expect(floating).not.toBeNull()
       expect(floating!.getAttribute('aria-hidden')).toBe('true')
       expect(floating!.hasAttribute('inert')).toBe(true)
-      expect(Number.parseFloat(floating!.style.width)).toBeCloseTo(391, 2)
-      expect(Number.parseFloat(floating!.style.height)).toBeCloseTo(140, 2)
+      expect(Number.parseFloat(floating!.style.width)).toBeCloseTo(391, 1)
+      expect(Number.parseFloat(floating!.style.height)).toBeCloseTo(140, 1)
       expect(floating!.style.padding).toBe('0px')
       const clone = floating!.firstElementChild as HTMLElement
       expect(clone).not.toBeNull()
@@ -831,14 +910,25 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
   )
 
   it('calls onEnd on click below threshold so callers can clear drag session state', () => {
+    document.body.style.margin = '0'
     const onEnd = vi.fn()
     const host = document.createElement('div')
+    Object.assign(host.style, {
+      position: 'relative',
+      width: '600px',
+      height: '200px',
+    })
     const source = document.createElement('button')
     source.setAttribute('data-drag-id', 'drag-key')
+    Object.assign(source.style, {
+      position: 'absolute',
+      left: '0px',
+      top: '0px',
+      width: '200px',
+      height: '60px',
+    })
     host.append(source)
     document.body.append(host)
-    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 200))
-    vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 200, 60))
     const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
       { id: 'origin', label: 'Origin', move: null, state: () => 'origin' },
       { id: 'moved', label: 'Moved', move: { id: 'moved' }, state: () => 'moved' },
@@ -865,17 +955,28 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
   it.each(['dispose', 'owner-abort'] as const)(
     'calls onEnd symmetrically once on %s termination and removes the floating clone',
     (mode) => {
+      document.body.style.margin = '0'
       const onEnd = vi.fn()
       const onCommit = vi.fn()
       const onCancel = vi.fn()
       const owner = new AbortController()
       const host = document.createElement('div')
+      Object.assign(host.style, {
+        position: 'relative',
+        width: '600px',
+        height: '200px',
+      })
       const source = document.createElement('button')
       source.setAttribute('data-drag-id', 'drag-key')
+      Object.assign(source.style, {
+        position: 'absolute',
+        left: '0px',
+        top: '0px',
+        width: '200px',
+        height: '60px',
+      })
       host.append(source)
       document.body.append(host)
-      vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 200))
-      vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 200, 60))
       const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
         { id: 'origin', label: 'Origin', move: null, state: () => 'origin' },
         { id: 'moved', label: 'Moved', move: { id: 'moved' }, state: () => 'moved' },
@@ -921,13 +1022,24 @@ describe('D2 engine: sampler port, pending affordance, commit and zoom', () => {
   )
 
   it('ignores pointermove, pointerup, and pointercancel from a secondary touch pointerId', async () => {
+    document.body.style.margin = '0'
     const host = document.createElement('div')
+    Object.assign(host.style, {
+      position: 'relative',
+      width: '600px',
+      height: '200px',
+    })
     const source = document.createElement('button')
     source.setAttribute('data-drag-id', 'drag-key')
+    Object.assign(source.style, {
+      position: 'absolute',
+      left: '0px',
+      top: '0px',
+      width: '200px',
+      height: '60px',
+    })
     host.append(source)
     document.body.append(host)
-    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 200))
-    vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 200, 60))
     const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
       { id: 'origin', label: 'Origin', move: null, state: () => 'origin' },
       { id: 'moved', label: 'Moved', move: { id: 'moved' }, state: () => 'moved' },

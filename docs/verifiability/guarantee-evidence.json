@@ -3489,7 +3489,7 @@
             "name": "refuses a drop after an action was removed mid-drag"
           },
           {
-            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "file": "packages/rondo-ui/src/declarative-drag-contract.browser.test.tsx",
             "name": "leaves the ledger clean after a drop and click-suppression expiry, and a later Escape invokes nothing"
           },
           {
@@ -4408,35 +4408,35 @@
       "evidence": {
         "tests": [
           {
-            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "file": "packages/rondo-ui/src/declarative-drag-contract.browser.test.tsx",
             "name": "leaves the ledger clean after a click below the drag threshold"
           },
           {
-            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "file": "packages/rondo-ui/src/declarative-drag-contract.browser.test.tsx",
             "name": "leaves the ledger clean after candidate sampling fails"
           },
           {
-            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "file": "packages/rondo-ui/src/declarative-drag-contract.browser.test.tsx",
             "name": "leaves the ledger clean after a drop and click-suppression expiry, and a later Escape invokes nothing"
           },
           {
-            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "file": "packages/rondo-ui/src/declarative-drag-contract.browser.test.tsx",
             "name": "leaves the ledger clean after Escape and later Escape does nothing"
           },
           {
-            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "file": "packages/rondo-ui/src/declarative-drag-contract.browser.test.tsx",
             "name": "leaves the ledger clean after pointercancel"
           },
           {
-            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "file": "packages/rondo-ui/src/declarative-drag-contract.browser.test.tsx",
             "name": "keeps the ledger clean across repeated drag sessions"
           },
           {
-            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "file": "packages/rondo-ui/src/declarative-drag-contract.browser.test.tsx",
             "name": "cleans up mid-drag through an idempotent disposer without committing or cancelling"
           },
           {
-            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "file": "packages/rondo-ui/src/declarative-drag-contract.browser.test.tsx",
             "name": "cleans up mid-drag through an owner AbortSignal without committing"
           },
           {

@@ -467,7 +467,14 @@ export default defineConfig({
         optimizeDeps: {
           entries: ['apps/**/*.browser.test.{ts,tsx}', 'packages/**/*.browser.test.{ts,tsx}'],
           holdUntilCrawlEnd: true,
-          include: ['remix/component', 'xlsx', 'xstate', 'xstate/fsm', 'xstate/graph'],
+          include: [
+            'fast-check',
+            'remix/component',
+            'xlsx',
+            'xstate',
+            'xstate/fsm',
+            'xstate/graph',
+          ],
         },
         test: {
           name: 'browser',
