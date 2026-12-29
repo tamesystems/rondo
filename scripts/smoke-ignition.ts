@@ -512,6 +512,17 @@ async function runScenario() {
   const confirm2 = await until(() => findBtn('Complete Work Order'), 'second confirm dialog button');
   confirm2.click();
   await until(() => eventsLog.some((e) => e.name === 'onMutationSuccess'), 'onMutationSuccess event');
+  await until(
+    () =>
+      writeTagLog.some(
+        (w) =>
+          w.tagKey === 'completeAck' &&
+          w.value === true &&
+          typeof w.stationFenceGeneration === 'number' &&
+          w.stationFenceGeneration > 0,
+      ),
+    'writeTag dispatch with station fence generation',
+  );
   report.successAfterAck = eventsLog.some((e) => e.name === 'onMutationSuccess');
   report.mutationSuccessEventFired = eventsLog.some((e) => e.name === 'onMutationSuccess');
   report.writeTagDispatched = writeTagLog.some(
