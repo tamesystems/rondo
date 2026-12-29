@@ -359,6 +359,27 @@ function classifyUnresolvedSpecifier(
   return 'external'
 }
 
+function parseJsonWorkspaceModule(normalized: string, sourceText: string): ParsedWorkspaceModule {
+  try {
+    JSON.parse(sourceText)
+    return {
+      file: normalized,
+      sourceText,
+      program: undefined,
+      parseErrors: [],
+      valueImports: [],
+    }
+  } catch (caught: unknown) {
+    return {
+      file: normalized,
+      sourceText,
+      program: undefined,
+      parseErrors: [caught instanceof Error ? caught.message : String(caught)],
+      valueImports: [],
+    }
+  }
+}
+
 /**
  * Builds a single cached Oxc-parsed value-dependency graph shared by Tier-0 purity checking,
  * `--changed` kernel selection, and mutation cache key derivation.
@@ -380,17 +401,22 @@ export function createValueDependencyGraph(rootDir = resolve('.')): ValueDepende
       return undefined
     }
     const sourceText = readFileSync(absPath, 'utf8')
-    const parsed = parseModuleAst(normalized, sourceText)
-    const valueImports =
-      parsed.program !== undefined
-        ? extractValueImportEdgesFromProgram(parsed.program, sourceText)
-        : []
-    const entry: ParsedWorkspaceModule = {
-      file: normalized,
-      sourceText,
-      program: parsed.program,
-      parseErrors: parsed.errors,
-      valueImports,
+    let entry: ParsedWorkspaceModule
+    if (normalized.endsWith('.json')) {
+      entry = parseJsonWorkspaceModule(normalized, sourceText)
+    } else {
+      const parsed = parseModuleAst(normalized, sourceText)
+      const valueImports =
+        parsed.program !== undefined
+          ? extractValueImportEdgesFromProgram(parsed.program, sourceText)
+          : []
+      entry = {
+        file: normalized,
+        sourceText,
+        program: parsed.program,
+        parseErrors: parsed.errors,
+        valueImports,
+      }
     }
     moduleCache.set(normalized, entry)
     return entry

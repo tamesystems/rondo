@@ -885,4 +885,60 @@ describe('resolveChangedBaseRef', () => {
     ).toBe('tagsha00')
     expect(calls.length).toBeGreaterThan(0)
   })
+
+  it('tracks JSON fixture imports without Oxc parse errors while failing closed on malformed JSON', () => {
+    const root = makeTempWorkspace()
+    writeRel(
+      root,
+      'packages/alpha/package.json',
+      JSON.stringify({ name: '@test/alpha', exports: { '.': './src/kernel.ts' } }),
+    )
+    writeRel(root, 'packages/alpha/src/kernel.ts', 'export const double = (n: number) => n * 2\n')
+    writeRel(root, 'fixtures/sample.json', '{"value": 21}\n')
+    writeRel(
+      root,
+      'packages/alpha/src/kernel.test.ts',
+      `import sample from '../../../fixtures/sample.json' with { type: 'json' }\nimport { double } from './kernel.ts'\nvoid double(sample.value)\n`,
+    )
+    const kernels: readonly Tier0KernelSpec[] = [
+      {
+        id: 'alpha:kernel',
+        file: 'packages/alpha/src/kernel.ts',
+        owner: 'alpha',
+        tests: ['packages/alpha/src/kernel.test.ts'],
+        tier: 0,
+        guarantee: 'truthful-outcomes',
+      },
+    ]
+
+    const graph = createValueDependencyGraph(root)
+    const closure = graph.getValueClosure('packages/alpha/src/kernel.test.ts')
+    expect(closure.parseErrors).toEqual([])
+    expect(closure.files).toContain('fixtures/sample.json')
+
+    const unrelated = selectChangedKernelsWithReason(kernels, ['README.md'], root, graph)
+    expect(unrelated.coldSweep).toBe(false)
+    expect(unrelated.kernels).toEqual([])
+
+    const fixtureEdit = selectChangedKernelsWithReason(
+      kernels,
+      ['fixtures/sample.json'],
+      root,
+      graph,
+    )
+    expect(fixtureEdit.coldSweep).toBe(false)
+    expect(fixtureEdit.kernels).toEqual(kernels)
+
+    // Corrupt JSON still fails closed to a cold sweep
+    writeRel(root, 'fixtures/sample.json', '{"broken": ')
+    const brokenGraph = createValueDependencyGraph(root)
+    const brokenSelection = selectChangedKernelsWithReason(
+      kernels,
+      ['README.md'],
+      root,
+      brokenGraph,
+    )
+    expect(brokenSelection.coldSweep).toBe(true)
+    expect(brokenSelection.reason).toContain('unresolved or unparseable')
+  })
 })
