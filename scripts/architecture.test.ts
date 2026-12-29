@@ -5638,7 +5638,7 @@ describe('Studio placeholder ratchet', () => {
 
 const MONOLITH_LOC_CEILINGS: ReadonlyMap<string, number> = new Map([
   ['apps/studio/app/stacks/studio/VisualStudio.tsx', 4313],
-  ['packages/rondo-orchestrator/src/OrchestratorStudio.tsx', 6190],
+  ['packages/rondo-orchestrator/src/OrchestratorStudio.tsx', 220],
   ['packages/rondo-stacks/src/stack-session.ts', 3760],
   ['packages/rondo-orchestrator/src/FlowCanvas.tsx', 490],
 ])

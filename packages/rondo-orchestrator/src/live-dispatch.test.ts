@@ -154,9 +154,26 @@ it('tracks debug progress, ignores invalid events and resets on stop or invalida
   expect(send('FAIL')).toBe('completed')
 })
 
+const STUDIO_MODULES = [
+  './OrchestratorStudio.tsx',
+  './studio-workbench-types.ts',
+  './studio-workbench-core.ts',
+  './studio-catalog.tsx',
+  './studio-tabs.tsx',
+  './studio-chrome.tsx',
+  './studio-inspector-overlays.tsx',
+] as const
+
+function readStudioSources(): { readonly combined: string; readonly imported: string } {
+  const sources = STUDIO_MODULES.map((rel) => readFileSync(new URL(rel, import.meta.url), 'utf8'))
+  const imported = sources
+    .map((src) => /import \{([^}]*)\} from '\.\/live-dispatch\.ts'/.exec(src)?.[1] ?? '')
+    .join('\n')
+  return { combined: sources.join('\n'), imported }
+}
+
 it('keeps the live call, suite, validator and dispatch helpers out of the Studio component', () => {
-  const studio = readFileSync(new URL('./OrchestratorStudio.tsx', import.meta.url), 'utf8')
-  const imported = /import \{([^}]*)\} from '\.\/live-dispatch\.ts'/.exec(studio)?.[1] ?? ''
+  const { combined: studio, imported } = readStudioSources()
   for (const name of [
     'runLiveOrchestrationCall',
     'runConfirmedLiveSuite',
@@ -256,8 +273,7 @@ it('clears the recorded response before dispatching the admitted request', async
 })
 
 it('keeps live admission and execution out of the Studio component', () => {
-  const studio = readFileSync(new URL('./OrchestratorStudio.tsx', import.meta.url), 'utf8')
-  const imported = /import \{([^}]*)\} from '\.\/live-dispatch\.ts'/.exec(studio)?.[1] ?? ''
+  const { combined: studio, imported } = readStudioSources()
   for (const name of [
     'evaluateLiveAdmission',
     'executeConfirmedLiveAction',
