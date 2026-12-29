@@ -296,4 +296,49 @@ describe('VisualStudio responsive @container and toolbar focus in real Chromium'
     expect(studio.container.textContent).not.toContain('CaféOne is narrower than 640px')
     expect(studio.container.textContent).toContain('640px CaféOne')
   })
+
+  it('switches between all six preview scenarios in a narrow canvas and clears CaféOne warning at full viewport', async () => {
+    await page.viewport(860, 800)
+    const studio = mountRealStudio({ initialFocusMode: false, initialViewport: 'cafeone' })
+
+    const inspectorToggle = studio.container.querySelector<HTMLButtonElement>(
+      '[data-studio-inspector-toggle="true"]',
+    )!
+    inspectorToggle.click()
+    studio.root.flush()
+    await waitUntil(() =>
+      (studio.container.textContent ?? '').includes('CaféOne is narrower than 640px'),
+    )
+
+    const viewport = studio.container.querySelector<HTMLSelectElement>(
+      'select[aria-label="EnterpriseOne canvas viewport width"]',
+    )!
+    viewport.value = 'full'
+    viewport.dispatchEvent(new Event('change', { bubbles: true }))
+    studio.root.flush()
+    await nextFrames(2)
+    expect(studio.container.textContent).not.toContain('CaféOne is narrower than 640px')
+
+    const choices = studio.container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Canvas preview data scenario"]',
+    )!
+    expect(choices).not.toBeNull()
+    expect(Array.from(choices.options, (option) => option.textContent)).toEqual([
+      'Sample',
+      'Sandbox live',
+      'Empty',
+      '25 rows',
+      'Error',
+      'Unconfirmed',
+    ])
+    for (const value of ['sandbox', 'empty', 'dense', 'error', 'unknown', 'sample']) {
+      choices.value = value
+      choices.dispatchEvent(new Event('change', { bubbles: true }))
+      studio.root.flush()
+      expect(choices.value).toBe(value)
+      expect(studio.container.textContent?.includes('Previewing JDE error reply scenario')).toBe(
+        value === 'error',
+      )
+    }
+  })
 })

@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -8,21 +7,28 @@ import { parseOrchestrationMetadata, type StepTransformation } from './graph-ir.
 import { AVAILABLE_VALUE_GROUPS, type StepLiveSyncState } from './step-mappings-model.ts'
 import { WireMapper } from './WireMapper.tsx'
 
-// happy-dom cannot parse `@layer` rules Remix inserts for `css()`, so record them to verify layout rules.
-const insertedRules: string[] = []
-CSSStyleSheet.prototype.insertRule = (rule: string) => {
-  insertedRules.push(rule)
-  return 0
+function nextFrames(count = 3): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
 }
 
-function rulesFor(el: Element | null): string {
-  if (el === null) {
-    return ''
+async function waitUntil(predicate: () => boolean, maxAttempts = 30): Promise<void> {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (predicate()) {
+      return
+    }
+    await nextFrames(2)
   }
-  const classes = Array.from(el.classList)
-  return insertedRules
-    .filter((rule) => classes.some((name) => rule.includes(`.${name}`)))
-    .join('\n')
 }
 
 let root: ReturnType<typeof createRoot> | undefined
@@ -34,8 +40,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function mountNode(node: RemixNode) {
+function mountNode(node: RemixNode, widthPx = 920) {
   const container = document.createElement('div')
+  Object.assign(container.style, {
+    width: `${widthPx}px`,
+    boxSizing: 'border-box',
+  })
   document.body.append(container)
   root = createRoot(container)
   const render = (next: RemixNode) => {
@@ -148,6 +158,20 @@ function buildFixture(transformations: readonly StepTransformation[]) {
     'step_prior.LotStatus': 'AVAILABLE',
   }
   return { doc, step, stepLiveSync, samplePayload }
+}
+
+function parseBezierEndpoints(d: string): { x1: number; y1: number; x2: number; y2: number } {
+  const match =
+    /^M\s+([\d.-]+)\s+([\d.-]+)\s+C\s+[\d.-]+\s+[\d.-]+,\s+[\d.-]+\s+[\d.-]+,\s+([\d.-]+)\s+([\d.-]+)$/.exec(
+      d.trim(),
+    )
+  expect(match).not.toBeNull()
+  return {
+    x1: Number(match![1]),
+    y1: Number(match![2]),
+    x2: Number(match![3]),
+    y2: Number(match![4]),
+  }
 }
 
 describe('OP1-A3d-3b-1 WireMapper left Available values, Banner, container query, and dashed missing-source overlay', () => {
@@ -340,36 +364,47 @@ describe('OP1-A3d-3b-1 WireMapper left Available values, Banner, container query
         onRemoveTransformation={vi.fn()}
         onUpdateIterateOver={vi.fn()}
       />,
+      920,
     )
 
-    // Fallback SVG renders both valid (solid color.brand) and missing (dashed color.danger) wires
-    const svg = container.querySelector<SVGSVGElement>(
-      'svg[aria-label*="Visual variable mapping wires"]',
-    )
-    expect(svg).not.toBeNull()
-    expect(svg!.getAttribute('aria-label')).toContain('2 connected')
+    // Wait for real ResizeObserver measurement in Chromium so measured SVG overlay renders
+    await waitUntil(() => {
+      const svg = container.querySelector<SVGSVGElement>(
+        'svg[aria-label="Visual variable mapping wires (2 connected)"]',
+      )
+      if (!svg) {
+        return false
+      }
+      const width = Number.parseFloat((svg.getAttribute('viewBox') ?? '').split(/\s+/)[2] ?? '0')
+      return width > 200 && svg.querySelectorAll('path').length === 2
+    })
 
-    const paths = Array.from(svg!.querySelectorAll<SVGPathElement>('path'))
+    const measuredSvg = container.querySelector<SVGSVGElement>(
+      'svg[aria-label="Visual variable mapping wires (2 connected)"]',
+    )!
+    const paths = Array.from(measuredSvg.querySelectorAll<SVGPathElement>('path'))
     expect(paths.length).toBe(2)
 
-    const missingPath = svg!.querySelector<SVGPathElement>('path[data-missing-wire="true"]')
-    expect(missingPath).not.toBeNull()
-    expect(missingPath!.getAttribute('stroke')).toBe(color.danger)
-    expect(missingPath!.getAttribute('stroke-dasharray')).toBe('4 4')
-    const missingGroup = missingPath!.closest('g')!
+    const measuredMissing = measuredSvg.querySelector<SVGPathElement>(
+      'path[data-missing-wire="true"]',
+    )!
+    expect(measuredMissing).not.toBeNull()
+    expect(measuredMissing.getAttribute('stroke')).toBe(color.danger)
+    expect(measuredMissing.getAttribute('stroke-dasharray')).toBe('4 4')
+    const missingGroup = measuredMissing.closest('g')!
     expect(missingGroup.getAttribute('data-missing-wire')).toBe('true')
     const missingCircles = Array.from(missingGroup.querySelectorAll('circle'))
     expect(missingCircles.length).toBe(2)
     expect(missingCircles.every((c) => c.getAttribute('fill') === color.danger)).toBe(true)
 
-    const validPath = paths.find((p) => p !== missingPath)!
-    expect(validPath.getAttribute('stroke')).toBe(color.brand)
-    expect(validPath.getAttribute('stroke-dasharray')).toBeNull()
-    const validCircles = Array.from(validPath.closest('g')!.querySelectorAll('circle'))
+    const measuredValid = paths.find((p) => p !== measuredMissing)!
+    expect(measuredValid.getAttribute('stroke')).toBe(color.brand)
+    expect(measuredValid.getAttribute('stroke-dasharray')).toBeNull()
+    const validCircles = Array.from(measuredValid.closest('g')!.querySelectorAll('circle'))
     expect(validCircles.length).toBe(2)
     expect(validCircles.every((c) => c.getAttribute('fill') === color.brand)).toBe(true)
 
-    // Measured DOM overlay anchors the missing wire at the pinned Missing source row's y-midpoint
+    // Verify measured SVG endpoints anchor directly to real DOM row midpoints in Chromium
     const mapperRoot = container.querySelector<HTMLElement>('[aria-label="Visual Wire Mapper"]')!
     const splitGrid = mapperRoot.lastElementChild as HTMLDivElement
     const missingRow = container.querySelector<HTMLElement>(
@@ -379,61 +414,43 @@ describe('OP1-A3d-3b-1 WireMapper left Available values, Banner, container query
     const dst0 = container.querySelector<HTMLElement>('tr[data-wire-target="OrderNo"]')!
     const dst1 = container.querySelector<HTMLElement>('tr[data-wire-target="LegacyCode"]')!
 
-    const rect = (left: number, top: number, width: number, height: number): DOMRect =>
-      ({
-        left,
-        top,
-        width,
-        height,
-        right: left + width,
-        bottom: top + height,
-        x: left,
-        y: top,
-        toJSON: () => ({}),
-      }) as DOMRect
+    const gridRect = splitGrid.getBoundingClientRect()
+    const missingRect = missingRow.getBoundingClientRect()
+    const validRect = validRow.getBoundingClientRect()
+    const dst0Rect = dst0.getBoundingClientRect()
+    const dst1Rect = dst1.getBoundingClientRect()
 
-    vi.spyOn(splitGrid, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 800, 400))
-    vi.spyOn(missingRow, 'getBoundingClientRect').mockReturnValue(rect(10, 40, 300, 20))
-    vi.spyOn(validRow, 'getBoundingClientRect').mockReturnValue(rect(10, 140, 300, 20))
-    vi.spyOn(dst0, 'getBoundingClientRect').mockReturnValue(rect(420, 60, 340, 40))
-    vi.spyOn(dst1, 'getBoundingClientRect').mockReturnValue(rect(420, 160, 340, 40))
+    const missingPts = parseBezierEndpoints(measuredMissing.getAttribute('d') ?? '')
+    expect(Math.abs(missingPts.x1 - (missingRect.right - gridRect.left))).toBeLessThanOrEqual(2)
+    expect(
+      Math.abs(missingPts.y1 - (missingRect.top + missingRect.height / 2 - gridRect.top)),
+    ).toBeLessThanOrEqual(2)
+    expect(Math.abs(missingPts.x2 - (dst1Rect.left - gridRect.left))).toBeLessThanOrEqual(2)
+    expect(
+      Math.abs(missingPts.y2 - (dst1Rect.top + dst1Rect.height / 2 - gridRect.top)),
+    ).toBeLessThanOrEqual(2)
 
-    window.dispatchEvent(new Event('resize'))
-    await Promise.resolve()
-    root!.flush()
+    const validPts = parseBezierEndpoints(measuredValid.getAttribute('d') ?? '')
+    expect(Math.abs(validPts.x1 - (validRect.right - gridRect.left))).toBeLessThanOrEqual(2)
+    expect(
+      Math.abs(validPts.y1 - (validRect.top + validRect.height / 2 - gridRect.top)),
+    ).toBeLessThanOrEqual(2)
+    expect(Math.abs(validPts.x2 - (dst0Rect.left - gridRect.left))).toBeLessThanOrEqual(2)
+    expect(
+      Math.abs(validPts.y2 - (dst0Rect.top + dst0Rect.height / 2 - gridRect.top)),
+    ).toBeLessThanOrEqual(2)
 
-    const measuredSvg = container.querySelector<SVGSVGElement>(
-      'svg[aria-label="Visual variable mapping wires (2 connected)"]',
-    )!
-    const measuredMissing = measuredSvg.querySelector<SVGPathElement>(
-      'path[data-missing-wire="true"]',
-    )!
-    expect(measuredMissing).not.toBeNull()
-    // Pin row midpoint y1 = 40 + 20/2 = 50; dst1 midpoint y2 = 160 + 40/2 = 180
-    expect(measuredMissing.getAttribute('d')).toMatch(/^M 310 50 C .+ 420 180$/)
-    expect(measuredMissing.getAttribute('stroke')).toBe(color.danger)
-    expect(measuredMissing.getAttribute('stroke-dasharray')).toBe('4 4')
+    // Real Chromium @container (min-width: 720px): wide shows side-by-side overlay, narrow hides overlay
+    expect(getComputedStyle(mapperRoot).containerType).toBe('inline-size')
+    expect(getComputedStyle(measuredSvg).display).not.toBe('none')
+    expect(dst0Rect.left).toBeGreaterThan(validRect.right)
 
-    const measuredValid = Array.from(measuredSvg.querySelectorAll<SVGPathElement>('path')).find(
-      (p) => p !== measuredMissing,
-    )!
-    // OrderNumber row midpoint y1 = 140 + 20/2 = 150; dst0 midpoint y2 = 60 + 40/2 = 80
-    expect(measuredValid.getAttribute('d')).toMatch(/^M 310 150 C .+ 420 80$/)
-    expect(measuredValid.getAttribute('stroke')).toBe(color.brand)
-    expect(measuredValid.getAttribute('stroke-dasharray')).toBeNull()
-
-    // Layout CSS uses container-type: inline-size and @container (min-width: 720px), not @media (min-width: 680px)
-    const rootCss = rulesFor(mapperRoot)
-    const gridCss = rulesFor(splitGrid)
-    const overlayCss = rulesFor(measuredSvg)
-    expect(rootCss).toContain('container-type: inline-size')
-    expect(gridCss).toContain('@container (min-width: 720px)')
-    expect(gridCss).not.toContain('@media (min-width: 680px)')
-    expect(overlayCss).toContain('@container (min-width: 720px)')
-    expect(overlayCss).not.toContain('@media (min-width: 680px)')
+    container.style.width = '640px'
+    await waitUntil(() => getComputedStyle(measuredSvg).display === 'none')
+    expect(getComputedStyle(measuredSvg).display).toBe('none')
   })
 
-  it('AT4: renders zero transform select controls and connects armed source as raw path without transform wrapper', () => {
+  it('AT4: renders zero transform select controls and connects armed source as raw path without transform wrapper', async () => {
     const { doc, step, stepLiveSync, samplePayload } = buildFixture([
       { source: 'trim(DeletedField)', target: 'LegacyCode', extra: {} },
     ])
@@ -448,9 +465,11 @@ describe('OP1-A3d-3b-1 WireMapper left Available values, Banner, container query
         onRemoveTransformation={vi.fn()}
         onUpdateIterateOver={vi.fn()}
       />,
+      920,
     )
+    await nextFrames(2)
 
-    // Zero TRANSFORM_OPTIONS <select> controls exist in the DOM
+    // Zero TRANSFORM_OPTIONS <select> controls exist in the DOM at wide width
     expect(container.querySelectorAll('select').length).toBe(0)
 
     // Arm a usable source and wire it to the target that previously held trim(DeletedField)

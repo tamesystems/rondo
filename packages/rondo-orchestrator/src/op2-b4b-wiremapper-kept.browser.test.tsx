@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -8,17 +7,28 @@ import type { StepLiveSyncState } from './step-mappings-model.ts'
 import { renderAvailableValuesTable } from './wire-mapper-tables.tsx'
 import { WireMapper } from './WireMapper.tsx'
 
-const insertedRules: string[] = []
-CSSStyleSheet.prototype.insertRule = (rule: string) => {
-  insertedRules.push(rule)
-  return 0
+function nextFrames(count = 3): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
 }
 
-function rulesFor(el: Element): string {
-  const classes = Array.from(el.classList)
-  return insertedRules
-    .filter((rule) => classes.some((name) => rule.includes(`.${name}`)))
-    .join('\n')
+async function waitUntil(predicate: () => boolean, maxAttempts = 30): Promise<void> {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (predicate()) {
+      return
+    }
+    await nextFrames(2)
+  }
 }
 
 let root: ReturnType<typeof createRoot> | undefined
@@ -30,8 +40,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function mount(node: RemixNode): HTMLElement {
+function mount(node: RemixNode, widthPx = 900): HTMLElement {
   const container = document.createElement('div')
+  Object.assign(container.style, {
+    width: `${widthPx}px`,
+    boxSizing: 'border-box',
+  })
   document.body.append(container)
   root = createRoot(container)
   root.render(node)
@@ -74,10 +88,7 @@ const stepLiveSync: StepLiveSyncState = {
   availableOutputs: [],
 }
 
-function mountMapper(readOnly = false, width = 360) {
-  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
-    () => new DOMRect(0, 0, width, 300),
-  )
+async function mountMapper(readOnly = false, width = 360) {
   const onUpsert = vi.fn()
   const onRemove = vi.fn()
   const container = mount(
@@ -90,8 +101,14 @@ function mountMapper(readOnly = false, width = 360) {
       onRemoveTransformation={onRemove}
       onUpdateIterateOver={vi.fn()}
     />,
+    width,
   )
-  root!.flush()
+  await waitUntil(() => {
+    if (readOnly || width >= 680) {
+      return container.querySelectorAll('select').length === 0
+    }
+    return container.querySelectorAll('select').length >= 3
+  })
   return { container, onUpsert, onRemove }
 }
 
@@ -153,38 +170,7 @@ describe('OP2-B4b KeptAsSavedSection disclosure', () => {
 })
 
 describe('OP2-B4b WireMapper', () => {
-  it('AT2: focusing a source row highlights it, its target row and the connected wire', () => {
-    const rect = (x: number, y: number, width: number, height: number) =>
-      new DOMRect(x, y, width, height)
-    const layout = function (this: Element) {
-      if (this instanceof HTMLTableRowElement) {
-        return this.dataset['wireSource'] ? rect(0, 40, 200, 30) : rect(400, 40, 300, 30)
-      }
-      if (this.querySelector('table') && !this.querySelector('[aria-label="Visual Wire Mapper"]')) {
-        const paired = this.querySelectorAll('table').length === 2
-        if (paired) {
-          return rect(0, 0, 700, 300)
-        }
-        return this.querySelector('[data-wire-source]')
-          ? rect(0, 0, 200, 300)
-          : rect(400, 0, 300, 300)
-      }
-      return rect(0, 0, 0, 0)
-    }
-    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(layout)
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        readonly run: () => void
-        constructor(run: () => void) {
-          this.run = run
-        }
-        observe() {
-          queueMicrotask(this.run)
-        }
-        disconnect() {}
-      },
-    )
+  it('AT2: focusing a source row highlights it, its target row and the connected wire', async () => {
     const container = mount(
       <WireMapper
         doc={doc}
@@ -194,8 +180,9 @@ describe('OP2-B4b WireMapper', () => {
         onRemoveTransformation={vi.fn()}
         onUpdateIterateOver={vi.fn()}
       />,
+      900,
     )
-    root!.flush()
+    await waitUntil(() => container.querySelectorAll<SVGGElement>('svg g').length === 2)
     sourceRow(container, 'OrderNumber').dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
     root!.flush()
     expect(sourceRow(container, 'OrderNumber').hasAttribute('data-highlighted')).toBe(true)
@@ -204,25 +191,28 @@ describe('OP2-B4b WireMapper', () => {
     ).toBe(true)
     const wires = Array.from(container.querySelectorAll<SVGGElement>('svg g'))
     expect(wires.map((g) => g.style.opacity)).toEqual(['1', '0.22'])
-    vi.unstubAllGlobals()
   })
 
-  it('AT3: keeps the armed banner sticky and lane headers level', () => {
-    const { container } = mountMapper()
+  it('AT3: keeps the armed banner sticky and lane headers level', async () => {
+    const { container } = await mountMapper(false, 900)
     arm(container, 'OrderNumber')
+    await nextFrames(2)
     const banner = container.querySelector('[role="status"]')!.parentElement!
-    expect(rulesFor(banner)).toMatch(/position:\s*sticky/)
-    expect(rulesFor(banner.parentElement!)).toMatch(/flex-direction:\s*column/)
+    expect(getComputedStyle(banner).position).toBe('sticky')
+    expect(getComputedStyle(banner.parentElement!).flexDirection).toBe('column')
     const spans = Array.from(container.querySelectorAll('span'))
     const headers = ['Available values', 'Step inputs'].map(
       (title) => spans.find((s) => s.textContent === title)!.parentElement!,
     )
     expect(headers[0]!.className).toBe(headers[1]!.className)
-    expect(rulesFor(headers[0]!)).toMatch(/min-height:\s*32px/)
+    expect(headers[0]!.getBoundingClientRect().height).toBeGreaterThanOrEqual(32)
+    expect(
+      Math.abs(headers[0]!.getBoundingClientRect().top - headers[1]!.getBoundingClientRect().top),
+    ).toBeLessThanOrEqual(1)
   })
 
-  it('AT3: assigns and clears a source from the per-row picker without arming', () => {
-    const { container, onUpsert, onRemove } = mountMapper()
+  it('AT3: assigns and clears a source from the per-row picker without arming', async () => {
+    const { container, onUpsert, onRemove } = await mountMapper(false, 360)
     pick(picker(container, 'Spare')!, 'Branch')
     expect(onUpsert).toHaveBeenLastCalledWith(undefined, {
       source: 'Branch',
@@ -241,52 +231,60 @@ describe('OP2-B4b WireMapper', () => {
     })
   })
 
-  it('AT3: using the picker while armed does not connect the armed source', () => {
-    const { container, onUpsert } = mountMapper()
+  it('AT3: using the picker while armed does not connect the armed source', async () => {
+    const { container, onUpsert } = await mountMapper(false, 360)
     arm(container, 'OrderNumber')
     picker(container, 'Spare')!.click()
     root!.flush()
     expect(onUpsert).not.toHaveBeenCalled()
   })
 
-  it('AT3: offers no picker when read-only or wide', () => {
-    expect(mountMapper(true).container.querySelectorAll('select')).toHaveLength(0)
+  it('AT3: offers no picker when read-only or wide', async () => {
+    const ro = await mountMapper(true, 360)
+    expect(ro.container.querySelectorAll('select')).toHaveLength(0)
     root!.dispose()
     document.body.replaceChildren()
-    expect(mountMapper(false, 900).container.querySelectorAll('select')).toHaveLength(0)
+    const wide = await mountMapper(false, 900)
+    expect(wide.container.querySelectorAll('select')).toHaveLength(0)
   })
 
-  it('AT4: marks Type, Sample and Where usable as secondary columns that hide when narrow', () => {
+  it('AT4: marks Type, Sample and Where usable as secondary columns that hide when narrow', async () => {
     const container = mount(
-      renderAvailableValuesTable({
-        items: [
-          {
-            group: 'Inputs',
-            name: 'Branch',
-            path: 'Branch',
-            scopeLabel: 'Input',
-            type: 'String',
-            isArray: false,
-            sample: 'M30',
-            stepId: undefined,
-            whereUsable: undefined,
-          },
-        ],
-        onArmSource: vi.fn(),
-        onToggleGroup: vi.fn(),
-      }),
+      <div style={{ containerType: 'inline-size', width: '100%' }}>
+        {renderAvailableValuesTable({
+          items: [
+            {
+              group: 'Inputs',
+              name: 'Branch',
+              path: 'Branch',
+              scopeLabel: 'Input',
+              type: 'String',
+              isArray: false,
+              sample: 'M30',
+              stepId: undefined,
+              whereUsable: undefined,
+            },
+          ],
+          onArmSource: vi.fn(),
+          onToggleGroup: vi.fn(),
+        })}
+      </div>,
+      1200,
     )
+    await nextFrames(2)
     const secondary = (sel: string) =>
       Array.from(container.querySelectorAll(sel), (c) => c.hasAttribute('data-col-priority'))
     expect(secondary('thead th')).toEqual([false, false, true, true, true])
     expect(secondary('tr[data-row] td')).toEqual([false, false, true, true, true])
-    expect(
-      container
-        .querySelector('tr[data-row] td[data-col-priority]')!
-        .getAttribute('data-col-priority'),
-    ).toBe('secondary')
-    const css = rulesFor(container.querySelector('table')!)
-    expect(css).toMatch(/max-width:\s*1099px/)
-    expect(css).toMatch(/max-width:\s*560px/)
+    const secondaryCell = container.querySelector<HTMLElement>(
+      'tr[data-row] td[data-col-priority]',
+    )!
+    expect(secondaryCell.getAttribute('data-col-priority')).toBe('secondary')
+    expect(getComputedStyle(secondaryCell).display).not.toBe('none')
+
+    // Real Chromium @container (max-width: 560px) hides secondary columns when narrow
+    container.style.width = '500px'
+    await waitUntil(() => getComputedStyle(secondaryCell).display === 'none')
+    expect(getComputedStyle(secondaryCell).display).toBe('none')
   })
 })

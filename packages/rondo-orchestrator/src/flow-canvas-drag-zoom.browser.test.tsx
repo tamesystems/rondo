@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -18,31 +17,21 @@ import {
   type WorkbenchAsyncTicket,
 } from './core.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-// oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
-const insertRule = CSSStyleSheet.prototype.insertRule
-CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
-  try {
-    return insertRule.call(this, rule, index)
-  } catch {
-    return 0
-  }
-}
-
 const CONTEXT = { sessionId: 1, docLoadId: 1 }
 
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
+function nextFrames(count = 2): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
 }
 
 function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
@@ -93,45 +82,6 @@ function ticketFor(doc: OrchestrationWorkbenchDoc): WorkbenchAsyncTicket {
   }
 }
 
-const HOST_LEFT = 40
-const HOST_TOP = 20
-const CARD_HEIGHT = 56
-const ROW_STEP = CARD_HEIGHT + 10
-const FIRST_ROW_TOP = CARD_HEIGHT + 10
-const GRAB_X = 30
-const GRAB_Y = 18
-
-function stubRootDragGeometry(dragStepId: string, zoom: number): void {
-  const hostRect = makeRect(HOST_LEFT, HOST_TOP, 800 * zoom, 700 * zoom)
-  const sourceRect = makeRect(
-    HOST_LEFT,
-    HOST_TOP + FIRST_ROW_TOP * zoom,
-    220 * zoom,
-    CARD_HEIGHT * zoom,
-  )
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    if (this.getAttribute('data-flow-stage-host') === 'true') {
-      return hostRect
-    }
-    if (this.getAttribute('data-flow-stage-scroll') === 'true') {
-      return hostRect
-    }
-    if (this.getAttribute('data-step-id') === dragStepId) {
-      return sourceRect
-    }
-    return makeRect(0, 0, 0, 0)
-  })
-}
-
-function pointForIndex(index: number, zoom: number): { readonly x: number; readonly y: number } {
-  return {
-    x: HOST_LEFT + GRAB_X * zoom,
-    y: HOST_TOP + (FIRST_ROW_TOP + GRAB_Y + index * ROW_STEP) * zoom,
-  }
-}
-
 const roots: ReturnType<typeof createRoot>[] = []
 
 afterEach(() => {
@@ -150,15 +100,20 @@ interface MountedFlow {
   readonly ticket: WorkbenchAsyncTicket
 }
 
-function mountFlow(
+async function mountFlow(
   steps: readonly Record<string, unknown>[],
   zoom: 85 | 100 | 115 = 100,
-): MountedFlow {
+): Promise<MountedFlow> {
   const doc = openDragDoc(steps)
   const draft = viewOrchestrationDraft(doc)
   const ticket = ticketFor(doc)
   const commands: CanvasCommand[] = []
   const container = document.createElement('div')
+  Object.assign(container.style, {
+    width: '900px',
+    height: '760px',
+    boxSizing: 'border-box',
+  })
   document.body.append(container)
   const root = createRoot(container)
   roots.push(root)
@@ -173,6 +128,7 @@ function mountFlow(
     />,
   )
   root.flush()
+  await nextFrames(2)
   if (zoom !== 100) {
     const zoomButton = [...container.querySelectorAll('button')].find(
       (button) => button.textContent?.trim() === `${zoom}%`,
@@ -180,8 +136,16 @@ function mountFlow(
     expect(zoomButton).toBeDefined()
     zoomButton?.click()
     root.flush()
+    await nextFrames(2)
   }
   return { container, root, commands, doc, ticket }
+}
+
+function centerOf(el: HTMLElement): { readonly x: number; readonly y: number } {
+  const rect = el.getBoundingClientRect()
+  expect(rect.width).toBeGreaterThan(0)
+  expect(rect.height).toBeGreaterThan(0)
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
 }
 
 function stepIdsIn(container: HTMLElement): readonly string[] {
@@ -205,18 +169,19 @@ function applyRecordedMove(flow: MountedFlow, command: CanvasCommand | undefined
 }
 
 async function verifyZoomDragCommit(percent: 85 | 115): Promise<void> {
-  const zoom = percent / 100
   const steps = [
     { id: 'step-a', name: 'Step A', type: 'Notification' },
     { id: 'step-b', name: 'Step B', type: 'Notification' },
   ]
-  const flow = mountFlow(steps, percent)
-  stubRootDragGeometry('step-a', zoom)
-  const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-a"]')
-  expect(card).not.toBeNull()
-  const origin = pointForIndex(0, zoom)
-  const target = pointForIndex(1, zoom)
-  card?.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
+  const flow = await mountFlow(steps, percent)
+  const cardA = flow.container.querySelector<HTMLElement>('[data-step-id="step-a"]')!
+  const cardB = flow.container.querySelector<HTMLElement>('[data-step-id="step-b"]')!
+  expect(cardA).not.toBeNull()
+  expect(cardB).not.toBeNull()
+
+  const origin = centerOf(cardA)
+  const target = centerOf(cardB)
+  cardA.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
   window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
   window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
   flow.root.flush()
@@ -253,23 +218,25 @@ describe('M10 E1 Flow drag commits the last shown candidate', () => {
       { id: 'step-b', name: 'Step B', type: 'Notification', tag: 'B' },
       { id: 'step-c', name: 'Step C', type: 'Notification', tag: 'C' },
     ]
-    const flow = mountFlow(steps)
-    stubRootDragGeometry('step-a', 1)
-    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-a"]')
-    expect(card).not.toBeNull()
-    const origin = pointForIndex(0, 1)
+    const flow = await mountFlow(steps)
+    const cardA = flow.container.querySelector<HTMLElement>('[data-step-id="step-a"]')!
+    const cardB = flow.container.querySelector<HTMLElement>('[data-step-id="step-b"]')!
+    const cardC = flow.container.querySelector<HTMLElement>('[data-step-id="step-c"]')!
+    expect(cardA).not.toBeNull()
+    const origin = centerOf(cardA)
+    const mid = centerOf(cardB)
+    const end = centerOf(cardC)
     const wire = viewOrchestrationDraft(flow.doc).rawSnapshot
     const rawRows = wire['orchestrationSteps'] as readonly Record<string, unknown>[]
 
-    card?.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
-    const shownMid = pointForIndex(1, 1)
-    window.dispatchEvent(pointerEvent('pointermove', shownMid.x, shownMid.y))
+    cardA.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
+    window.dispatchEvent(pointerEvent('pointermove', mid.x, mid.y))
     flow.root.flush()
     expect(stepIdsIn(flow.container)).toEqual(['step-b', 'step-a', 'step-c'])
 
-    // Raw distances favor the end candidate (32 px against 34 px), but the shown candidate keeps
-    // the 6 CSS px stickiness advantage.
-    const nearerOther = { x: shownMid.x, y: HOST_TOP + 184 }
+    // Move 1px past the midpoint toward step-c: raw distance favors the end candidate by 2 CSS px,
+    // but the shown candidate keeps its 6 CSS px stickiness advantage.
+    const nearerOther = { x: mid.x, y: (mid.y + end.y) / 2 + 1 }
     window.dispatchEvent(pointerEvent('pointermove', nearerOther.x, nearerOther.y))
     flow.root.flush()
     expect(stepIdsIn(flow.container)).toEqual(['step-b', 'step-a', 'step-c'])
@@ -312,14 +279,13 @@ describe('M10 E6 Flow drag dispatches one command only for a changed drop', () =
     ]
   }
 
-  it('dispatches exactly one move command for a changed drag', () => {
-    const flow = mountFlow(basicSteps())
-    stubRootDragGeometry('step-a', 1)
-    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-a"]')
-    expect(card).not.toBeNull()
-    const origin = pointForIndex(0, 1)
-    const target = pointForIndex(1, 1)
-    card?.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
+  it('dispatches exactly one move command for a changed drag', async () => {
+    const flow = await mountFlow(basicSteps())
+    const cardA = flow.container.querySelector<HTMLElement>('[data-step-id="step-a"]')!
+    const cardB = flow.container.querySelector<HTMLElement>('[data-step-id="step-b"]')!
+    const origin = centerOf(cardA)
+    const target = centerOf(cardB)
+    cardA.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
     window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
     window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
     flow.root.flush()
@@ -328,13 +294,11 @@ describe('M10 E6 Flow drag dispatches one command only for a changed drop', () =
     expect(flow.commands[0]?.action.kind).toBe('move')
   })
 
-  it('dispatches no command when the shown candidate is the origin', () => {
-    const flow = mountFlow(basicSteps())
-    stubRootDragGeometry('step-a', 1)
-    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-a"]')
-    expect(card).not.toBeNull()
-    const origin = pointForIndex(0, 1)
-    card?.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
+  it('dispatches no command when the shown candidate is the origin', async () => {
+    const flow = await mountFlow(basicSteps())
+    const cardA = flow.container.querySelector<HTMLElement>('[data-step-id="step-a"]')!
+    const origin = centerOf(cardA)
+    cardA.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
     window.dispatchEvent(pointerEvent('pointermove', origin.x, origin.y + 5))
     window.dispatchEvent(pointerEvent('pointerup', origin.x, origin.y + 5))
     flow.root.flush()
@@ -342,15 +306,14 @@ describe('M10 E6 Flow drag dispatches one command only for a changed drop', () =
     expect(flow.commands).toEqual([])
   })
 
-  it('dispatches no command on Escape or pointer cancel', () => {
+  it('dispatches no command on Escape or pointer cancel', async () => {
     for (const ending of ['escape', 'cancel'] as const) {
-      const flow = mountFlow(basicSteps())
-      stubRootDragGeometry('step-a', 1)
-      const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-a"]')
-      expect(card).not.toBeNull()
-      const origin = pointForIndex(0, 1)
-      const target = pointForIndex(1, 1)
-      card?.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
+      const flow = await mountFlow(basicSteps())
+      const cardA = flow.container.querySelector<HTMLElement>('[data-step-id="step-a"]')!
+      const cardB = flow.container.querySelector<HTMLElement>('[data-step-id="step-b"]')!
+      const origin = centerOf(cardA)
+      const target = centerOf(cardB)
+      cardA.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
       window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
       flow.root.flush()
       if (ending === 'escape') {

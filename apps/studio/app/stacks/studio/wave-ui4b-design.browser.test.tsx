@@ -337,6 +337,36 @@ describe('Wave UI-4b Studio design in real Chromium', () => {
         ?.getAttribute('aria-pressed'),
     ).toBe('false')
   })
+
+  it('marks an off-target E1 frame size with a warning icon and keeps the on-target readout plain', async () => {
+    const findReadout = (container: HTMLElement, text: string) =>
+      [...container.querySelectorAll<HTMLElement>('[data-studio-scenario-bar] span')].find(
+        (el) => el.textContent === text,
+      )
+
+    // Narrow viewport forces the 1000px E1 frame below target width
+    await page.viewport(860, 800)
+    const { container } = mountStudio('e1')
+    await waitUntil(() =>
+      [...container.querySelectorAll<HTMLElement>('[data-studio-scenario-bar] span')].some(
+        (el) => el.getAttribute('title') === 'Frame is not at the 1000px E1 target',
+      ),
+    )
+    const offTarget = [
+      ...container.querySelectorAll<HTMLElement>('[data-studio-scenario-bar] span'),
+    ].find((el) => el.getAttribute('title') === 'Frame is not at the 1000px E1 target')
+    expect(offTarget).toBeDefined()
+    expect(offTarget?.textContent).toMatch(/^\d+\s*\/\s*1000px$/)
+    expect(offTarget?.querySelector('svg')).not.toBeNull()
+
+    // Widen viewport so the 1000px E1 frame reaches its full target width
+    await page.viewport(1600, 800)
+    await waitUntil(() => findReadout(container, '1000px E1') !== undefined)
+    const onTarget = findReadout(container, '1000px E1')
+    expect(onTarget).toBeDefined()
+    expect(onTarget?.querySelector('svg')).toBeNull()
+    expect(onTarget?.getAttribute('title')).toBeNull()
+  })
 })
 
 describe('Wave R2-5b in real Chromium: SnapshotsModal', () => {

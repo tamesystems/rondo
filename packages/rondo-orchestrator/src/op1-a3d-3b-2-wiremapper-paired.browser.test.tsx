@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -6,8 +5,29 @@ import { parseOrchestrationMetadata, type StepTransformation } from './graph-ir.
 import type { StepLiveSyncState } from './step-mappings-model.ts'
 import { WireMapper } from './WireMapper.tsx'
 
-// happy-dom cannot parse `@layer` rules Remix inserts for `css()`.
-CSSStyleSheet.prototype.insertRule = () => 0
+function nextFrames(count = 3): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
+async function waitUntil(predicate: () => boolean, maxAttempts = 30): Promise<void> {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (predicate()) {
+      return
+    }
+    await nextFrames(2)
+  }
+}
 
 let root: ReturnType<typeof createRoot> | undefined
 
@@ -18,8 +38,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function mountNode(node: RemixNode) {
+function mountNode(node: RemixNode, widthPx = 920) {
   const container = document.createElement('div')
+  Object.assign(container.style, {
+    width: `${widthPx}px`,
+    boxSizing: 'border-box',
+  })
   document.body.append(container)
   root = createRoot(container)
   const render = (next: RemixNode) => {
@@ -104,19 +128,6 @@ function buildFixture(
   }
   return { doc, step, stepLiveSync, samplePayload }
 }
-
-const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
-  ({
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  }) as DOMRect
 
 describe('OP1-A3d-3b-2 WireMapper right Step inputs table, keyboard/pointer wiring, paired highlight, and Map matching names', () => {
   it('AT1: renders Step inputs ScrollingTable with all §5.3 columns, StatusBadges, Remove mapping on removed input, and zero legacy target-card controls', () => {
@@ -349,6 +360,7 @@ describe('OP1-A3d-3b-2 WireMapper right Step inputs table, keyboard/pointer wiri
         onRemoveTransformation={vi.fn()}
         onUpdateIterateOver={vi.fn()}
       />,
+      920,
     )
 
     const srcOrder = container.querySelector<HTMLTableRowElement>(
@@ -392,28 +404,14 @@ describe('OP1-A3d-3b-2 WireMapper right Step inputs table, keyboard/pointer wiri
     root!.flush()
     expect(onUpsert).not.toHaveBeenCalled()
 
-    // Measure SVG overlay to test paired row + wire highlighting
-    const mapperRoot = container.querySelector<HTMLElement>('[aria-label="Visual Wire Mapper"]')!
-    const splitGrid = mapperRoot.lastElementChild as HTMLDivElement
-    vi.spyOn(splitGrid, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 820, 420))
-    vi.spyOn(srcMissing, 'getBoundingClientRect').mockReturnValue(makeRect(10, 40, 300, 24))
-    vi.spyOn(srcOrder, 'getBoundingClientRect').mockReturnValue(makeRect(10, 100, 300, 24))
-    vi.spyOn(srcBranch, 'getBoundingClientRect').mockReturnValue(makeRect(10, 160, 300, 24))
-    vi.spyOn(dstOrder, 'getBoundingClientRect').mockReturnValue(makeRect(440, 80, 340, 24))
-    vi.spyOn(dstBranch, 'getBoundingClientRect').mockReturnValue(makeRect(440, 140, 340, 24))
-    vi.spyOn(dstLegacy, 'getBoundingClientRect').mockReturnValue(makeRect(440, 200, 340, 24))
-
-    window.dispatchEvent(new Event('resize'))
-    await Promise.resolve()
-    root!.flush()
-
+    // Wait for real ResizeObserver SVG wire measurement in Chromium
     const wireGroups = () =>
       Array.from(
         container.querySelectorAll<SVGGElement>(
           'svg[aria-label="Visual variable mapping wires (3 connected)"] g',
         ),
       )
-    expect(wireGroups().length).toBe(3)
+    await waitUntil(() => wireGroups().length === 3)
     expect(wireGroups().map((g) => g.style.opacity)).toEqual(['1', '1', '1'])
 
     // Hover left row OrderNumber -> highlights both rows and keeps OrderNumber wire opaque while dimming others

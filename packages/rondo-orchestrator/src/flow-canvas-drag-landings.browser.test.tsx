@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -15,7 +14,6 @@ import {
   type CanvasCommand,
   type CardMetrics,
   type OrchestrationWorkbenchDoc,
-  type Point,
 } from './core.ts'
 import {
   openTestOrchestration,
@@ -24,12 +22,6 @@ import {
   TEST_EDIT_CONTEXT,
 } from './testing.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-CSSStyleSheet.prototype.insertRule = () => 0
-
-const STAGE_WIDTH = 1000
-const STAGE_HEIGHT = 20_000
-const GRAB: Point = { x: 100, y: 100 }
 const FLOW_METRICS: CardMetrics = {
   cardHeight: 56,
   rowGap: 10,
@@ -39,39 +31,23 @@ const FLOW_METRICS: CardMetrics = {
   laneLabelHeight: 16,
 }
 
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
+function nextFrames(count = 3): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
 }
 
 function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
   return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
-}
-
-function stubStageGeometry(dragStepId: string, stageWidth: number): void {
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    if (this.getAttribute('data-flow-stage-scroll') === 'true') {
-      return makeRect(0, 0, stageWidth, STAGE_HEIGHT)
-    }
-    if (this.getAttribute('data-flow-stage-host') === 'true') {
-      return makeRect(0, 0, stageWidth, STAGE_HEIGHT)
-    }
-    if (this.getAttribute('data-drag-id') === dragStepId) {
-      return makeRect(0, 0, 20, 20)
-    }
-    return makeRect(0, 0, 0, 0)
-  })
 }
 
 const roots: ReturnType<typeof createRoot>[] = []
@@ -84,14 +60,21 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-function mountFlow(
+async function mountFlow(
   opened: OrchestrationWorkbenchDoc,
-  dragStepId: string,
   stageWidth: number,
-): { readonly container: HTMLElement; readonly commands: readonly CanvasCommand[]; flush(): void } {
-  stubStageGeometry(dragStepId, stageWidth)
+): Promise<{
+  readonly container: HTMLElement
+  readonly commands: readonly CanvasCommand[]
+  flush(): void
+}> {
   const commands: CanvasCommand[] = []
   const container = document.createElement('div')
+  Object.assign(container.style, {
+    width: `${stageWidth}px`,
+    height: '900px',
+    boxSizing: 'border-box',
+  })
   document.body.append(container)
   const root = createRoot(container)
   roots.push(root)
@@ -107,6 +90,7 @@ function mountFlow(
     />,
   )
   root.flush()
+  await nextFrames(4)
   return { container, commands, flush: () => root.flush() }
 }
 
@@ -172,43 +156,65 @@ describe('R12 slice 9b Flow drag landing separation', () => {
     }
     expect(trueEnd.label).toBe('Move to end of True branch')
     expect(beforeAfter.label).toBe('Move before After')
-    const arrangement = arrangementForWidth(STAGE_WIDTH)
-    expect(arrangement).toBe('lanes')
-    const cardWidth = flowDragCardWidth({
-      tree,
-      candidates,
-      metrics: FLOW_METRICS,
-      width: STAGE_WIDTH,
-      arrangement,
-    })
-    const landings = flowLandings({
-      tree,
-      key: dragKey,
-      candidates,
-      metrics: FLOW_METRICS,
-      cardWidth,
-      arrangement,
-    })
+
     const cases: readonly (readonly [string, typeof trueEnd])[] = [
       ['end of True lane', trueEnd],
       ['before next root sibling', beforeAfter],
     ]
     for (const [name, candidate] of cases) {
+      const flow = await mountFlow(opened, 1080)
+      const scrollEl = flow.container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')!
+      const worldEl = flow.container.querySelector<HTMLElement>('[data-flow-stage-world="true"]')!
+      const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-move"]')!
+      expect(scrollEl).not.toBeNull()
+      expect(worldEl).not.toBeNull()
+      expect(card).not.toBeNull()
+
+      const stageWidth = scrollEl.getBoundingClientRect().width
+      const arrangement = arrangementForWidth(stageWidth)
+      expect(arrangement).toBe('lanes')
+
+      const cardRect = card.getBoundingClientRect()
+      const worldRect = worldEl.getBoundingClientRect()
+      const metrics: CardMetrics = {
+        ...FLOW_METRICS,
+        cardHeight: Number.parseFloat(card.style.height) || cardRect.height,
+      }
+      const cardWidth = flowDragCardWidth({
+        tree,
+        candidates,
+        metrics,
+        width: stageWidth,
+        arrangement,
+      })
+      const landings = flowLandings({
+        tree,
+        key: dragKey,
+        candidates,
+        metrics,
+        cardWidth,
+        arrangement,
+      })
       const landing = landings.positions.get(candidate.id)
       expect(landing, `${name} landing`).toBeDefined()
       if (landing === undefined) {
         continue
       }
-      const target = { x: landing.x + GRAB.x, y: landing.y + GRAB.y }
-      const flow = mountFlow(opened, 'step-move', STAGE_WIDTH)
-      const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-move"]')
-      expect(card, `${name} card`).not.toBeNull()
-      card?.dispatchEvent(pointerEvent('pointerdown', GRAB.x, GRAB.y))
+
+      const grabOffsetX = cardRect.width / 2
+      const grabOffsetY = cardRect.height / 2
+      const origin = { x: cardRect.left + grabOffsetX, y: cardRect.top + grabOffsetY }
+      const target = {
+        x: worldRect.left + landing.x + grabOffsetX,
+        y: worldRect.top + landing.y + grabOffsetY,
+      }
+      card.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
       window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
       flow.flush()
       window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
       flow.flush()
       await Promise.resolve()
+
       expect(flow.commands, `${name} command count`).toHaveLength(1)
       const command = flow.commands[0]
       expect(command?.action, `${name} action`).toEqual({

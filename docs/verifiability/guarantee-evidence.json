@@ -2174,7 +2174,7 @@
             "name": "counts mappings, defaults and rows needing attention separately"
           },
           {
-            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-1-wiremapper-left.test.tsx",
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-1-wiremapper-left.browser.test.tsx",
             "name": "labels the repeat choices with the current single-run behavior"
           },
           {
@@ -2246,35 +2246,35 @@
             "name": "AT3: renders Step inputs in ScrollingTable with 5 columns, §5.3 StatusBadges, verbatim transforms with zero select controls, Enter connect, Delete remove, and hover/focus highlight"
           },
           {
-            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-1-wiremapper-left.test.tsx",
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-1-wiremapper-left.browser.test.tsx",
             "name": "AT1: renders Available values ScrollingTable with collapsible §1.6 groups, disabled Where usable rows, and pinned Missing source row"
           },
           {
-            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-1-wiremapper-left.test.tsx",
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-1-wiremapper-left.browser.test.tsx",
             "name": "AT2: arms usable value via click or Enter with info Banner, cancels on Cancel or Escape without propagating, and blocks arming when readOnly"
           },
           {
-            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-1-wiremapper-left.test.tsx",
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-1-wiremapper-left.browser.test.tsx",
             "name": "AT3: draws missing-source wires dashed in color.danger from the pinned row, valid wires solid in color.brand, and uses @container (min-width: 720px)"
           },
           {
-            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-1-wiremapper-left.test.tsx",
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-1-wiremapper-left.browser.test.tsx",
             "name": "AT4: renders zero transform select controls and connects armed source as raw path without transform wrapper"
           },
           {
-            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.test.tsx",
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.browser.test.tsx",
             "name": "AT1: renders Step inputs ScrollingTable with all §5.3 columns, StatusBadges, Remove mapping on removed input, and zero legacy target-card controls"
           },
           {
-            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.test.tsx",
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.browser.test.tsx",
             "name": "AT2: connects via keyboard Enter arm-and-target preserving defaultValue and extra, removes via Delete, and blocks both when readOnly"
           },
           {
-            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.test.tsx",
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.browser.test.tsx",
             "name": "AT3: connects via pointer drag ignoring disabled/missing/readOnly, and synchronizes paired row and wire highlights on hover and focus"
           },
           {
-            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.test.tsx",
+            "file": "packages/rondo-orchestrator/src/op1-a3d-3b-2-wiremapper-paired.browser.test.tsx",
             "name": "AT4: maps all matching names via Map N matching names toolbar button and omits it when 0 match or readOnly"
           },
           {
@@ -3525,7 +3525,7 @@
             "name": "keeps every stored field through a cross-branch drag of each valid type and refuses an unknown type on Save"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
             "name": "dispatches exactly one move command for a changed drag"
           },
           {
@@ -3621,7 +3621,7 @@
             "name": "landing separation property: declared candidate landings are more than 12 px apart for generated trees and every fixture"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.browser.test.tsx",
             "name": "reaches end of True lane and before the next root sibling as separate pointer moves"
           },
           {
@@ -3890,7 +3890,7 @@
             "name": "keeps every stored field through a cross-branch drag of each valid type and refuses an unknown type on Save"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
             "name": "keeps the shown candidate when the release is nearer another candidate within stickiness"
           },
           {
@@ -3930,7 +3930,7 @@
             "name": "landing separation property: declared candidate landings are more than 12 px apart for generated trees and every fixture"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.browser.test.tsx",
             "name": "reaches end of True lane and before the next root sibling as separate pointer moves"
           }
         ]
@@ -4027,7 +4027,7 @@
             "name": "landing separation property: declared candidate landings are more than 12 px apart for generated trees and every fixture"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.browser.test.tsx",
             "name": "reaches end of True lane and before the next root sibling as separate pointer moves"
           }
         ],
@@ -4568,15 +4568,15 @@
             "name": "inserts one encoded row at a slot, allocates numeric stepIds, selects it, and refuses overflow"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
             "name": "dispatches exactly one move command for a changed drag"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
             "name": "dispatches no command when the shown candidate is the origin"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
             "name": "dispatches no command on Escape or pointer cancel"
           },
           {
@@ -4704,11 +4704,11 @@
             "name": "chooses over projected landings at zoom and scroll"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
             "name": "commits the target chosen at the grabbed point at 85% zoom"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
             "name": "commits the target chosen at the grabbed point at 115% zoom"
           },
           {
@@ -4740,7 +4740,7 @@
             "name": "computes stacked tree landings without DOM probes and enters empty and nested lanes"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
             "name": "keeps the shown candidate when the release is nearer another candidate within stickiness"
           },
           {
@@ -4788,7 +4788,7 @@
             "name": "landing separation property: declared candidate landings are more than 12 px apart for generated trees and every fixture"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.browser.test.tsx",
             "name": "reaches end of True lane and before the next root sibling as separate pointer moves"
           }
         ],
