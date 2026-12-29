@@ -235,7 +235,10 @@ describe('R12 slice 10c read-only children of non-Rule steps', () => {
     roots.push(root)
     root.render(<OrchestratorStudio studioClient={readClient} />)
     root.flush()
-    await flushMicrotasks()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.querySelector('[data-step-id="stored-child"]')).not.toBeNull()
+    })
     await nextFrames(3)
     root.flush()
     if (container.textContent?.includes('Show Inspector')) {

@@ -119,7 +119,10 @@ async function mountStudio(rows: readonly Record<string, unknown>[]): Promise<{
   const root = createRoot(container)
   root.render(<OrchestratorStudio studioClient={readClient} />)
   root.flush()
-  await flushMicrotasks()
+  await vi.waitFor(() => {
+    root.flush()
+    expect(container.querySelector('[data-step-id]')).not.toBeNull()
+  })
   await nextFrames(3)
   root.flush()
   return { container, root }

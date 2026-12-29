@@ -134,7 +134,10 @@ describe('<OrchestratorStudio /> drag in real Chromium', () => {
     roots.push(root)
     root.render(<OrchestratorStudio studioClient={createOfflineStudioClient()} />)
     root.flush()
-    await flushMicrotasks()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.querySelector('[data-step-id="step_lookup_lot"]')).not.toBeNull()
+    })
     await nextFrames(4)
     root.flush()
 
@@ -337,7 +340,10 @@ describe('<OrchestratorStudio /> drag in real Chromium', () => {
       roots.push(root)
       root.render(<OrchestratorStudio studioClient={readClient} studioWriteClient={writeClient} />)
       root.flush()
-      await flushMicrotasks()
+      await vi.waitFor(() => {
+        root.flush()
+        expect(container.querySelector('[data-step-id="existing_true"]')).not.toBeNull()
+      })
       await nextFrames(4)
       root.flush()
       return { container, root, requests, savedDocs }
@@ -365,21 +371,34 @@ describe('<OrchestratorStudio /> drag in real Chromium', () => {
     async function saveToStudio(
       container: HTMLElement,
       root: ReturnType<typeof createRoot>,
+      waitForResult: () => void,
     ): Promise<void> {
       clickButton(container, 'Lifecycle and publishing')
-      await flushMicrotasks()
-      root.flush()
+      await vi.waitFor(() => {
+        root.flush()
+        const btn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+          b.textContent?.includes('Save to JDV920'),
+        )
+        expect(btn).toBeDefined()
+      })
       clickButton(container, 'Save to JDV920')
-      await flushMicrotasks()
-      await flushMicrotasks()
-      root.flush()
+      await vi.waitFor(() => {
+        root.flush()
+        waitForResult()
+      })
     }
 
-    const valid = await mountW1([targetRule, ...validRows, rootSibling])
+    const runSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    const valid = await mountW1(
+      [targetRule, ...validRows, rootSibling],
+      `ORCH_W1_DRAG_VALID_${runSuffix}`,
+    )
     for (const row of validRows) {
       await dragIntoTrueBranch(valid.container, valid.root, row.id)
     }
-    await saveToStudio(valid.container, valid.root)
+    await saveToStudio(valid.container, valid.root, () => {
+      expect(valid.requests).toHaveLength(1)
+    })
 
     expect(valid.requests).toHaveLength(1)
     const posted = JSON.parse(String(valid.requests[0]?.body['metaData'])) as Record<
@@ -409,9 +428,15 @@ describe('<OrchestratorStudio /> drag in real Chromium', () => {
     // Use a distinct OMW object name for the second save so the unconfirmed IndexedDB claim
     // left by the first save (whose read-back never reflects the write) does not block Save.
     valid.root.dispose()
-    const unknown = await mountW1([targetRule, unknownRow, rootSibling], 'ORCH_W1_UNKNOWN')
+    const unknown = await mountW1(
+      [targetRule, unknownRow, rootSibling],
+      `ORCH_W1_DRAG_UNKNOWN_${runSuffix}`,
+    )
     await dragIntoTrueBranch(unknown.container, unknown.root, 'step_unknown')
-    await saveToStudio(unknown.container, unknown.root)
+    await saveToStudio(unknown.container, unknown.root, () => {
+      expect(unknown.savedDocs).toHaveLength(1)
+      expect(unknown.container.textContent).toContain('Refused to save ORCH payload')
+    })
 
     expect(unknown.requests).toHaveLength(0)
     expect(unknown.savedDocs).toHaveLength(1)
@@ -480,7 +505,10 @@ describe('<OrchestratorStudio /> drag in real Chromium', () => {
     roots.push(root)
     root.render(<OrchestratorStudio studioClient={malformedClient} />)
     root.flush()
-    await flushMicrotasks()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.querySelector('[data-step-id="step_lookup_lot"]')).not.toBeNull()
+    })
     await nextFrames(4)
     root.flush()
 
@@ -536,7 +564,10 @@ describe('<OrchestratorStudio /> drag in real Chromium', () => {
     roots.push(root)
     root.render(<OrchestratorStudio studioClient={createOfflineStudioClient()} />)
     root.flush()
-    await flushMicrotasks()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.querySelector('[data-step-id="step_lookup_lot"]')).not.toBeNull()
+    })
     await nextFrames(4)
     root.flush()
 

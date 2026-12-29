@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot, type Handle } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -38,42 +37,48 @@ import {
   testTicket,
 } from './testing.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-CSSStyleSheet.prototype.insertRule = () => 0
-
 const STAGE_WIDTH = 6000
 const STAGE_HEIGHT = 20_000
-const GRAB: Point = { x: 100, y: 100 }
-const METRICS: CardMetrics = {
-  cardHeight: 56,
+const GRAB: Point = { x: 40, y: 20 }
+const BASE_METRICS = {
   rowGap: 10,
   laneGap: 16,
   branchGap: 8,
   horizontalPadding: 10,
   laneLabelHeight: 16,
-}
-const ARRANGEMENT = arrangementForWidth(STAGE_WIDTH)
-
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
-}
+} as const
 
 function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
+  return new PointerEvent(type, {
+    clientX,
+    clientY,
+    button,
+    buttons: type === 'pointerup' ? 0 : 1,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  })
 }
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((done) => setTimeout(done, 25))
+}
+
+function nextRealFrames(count = 4): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
 }
 
 function parsePx(value: string): number {
@@ -98,16 +103,6 @@ function layoutBoxes(layout: LayoutResult): Map<string, Box> {
     boxes.set(key, { x: box.x, y: box.y, width: box.width, height: box.height })
   }
   return boxes
-}
-
-function layoutForTree(tree: FlowTree): LayoutResult {
-  const cardWidth = flowCardWidth({
-    tree,
-    metrics: METRICS,
-    width: STAGE_WIDTH,
-    arrangement: ARRANGEMENT,
-  })
-  return layoutFlow({ tree, metrics: METRICS, cardWidth, arrangement: ARRANGEMENT })
 }
 
 function renderedBox(element: HTMLElement): Box {
@@ -138,10 +133,10 @@ function renderedBoxes(container: HTMLElement): Map<string, Box> {
 }
 
 function expectBoxClose(actual: Box, expected: Box, label: string): void {
-  expect(actual.x, `${label} x`).toBeCloseTo(expected.x, 4)
-  expect(actual.y, `${label} y`).toBeCloseTo(expected.y, 4)
-  expect(actual.width, `${label} width`).toBeCloseTo(expected.width, 4)
-  expect(actual.height, `${label} height`).toBeCloseTo(expected.height, 4)
+  expect(actual.x, `${label} x`).toBeCloseTo(expected.x, 1)
+  expect(actual.y, `${label} y`).toBeCloseTo(expected.y, 1)
+  expect(actual.width, `${label} width`).toBeCloseTo(expected.width, 1)
+  expect(actual.height, `${label} height`).toBeCloseTo(expected.height, 1)
 }
 
 function expectBoxesEqual(
@@ -195,13 +190,13 @@ function expectConnectorsTouchBoxes(container: HTMLElement, label: string): void
   const touchesBottom = (point: Point): boolean =>
     boxes.some(
       (box) =>
-        Math.abs(point.x - (box.x + box.width / 2)) < 0.02 &&
-        Math.abs(point.y - (box.y + box.height)) < 0.02,
+        Math.abs(point.x - (box.x + box.width / 2)) < 0.05 &&
+        Math.abs(point.y - (box.y + box.height)) < 0.05,
     )
   const touchesTop = (point: Point): boolean =>
     boxes.some(
       (box) =>
-        Math.abs(point.x - (box.x + box.width / 2)) < 0.02 && Math.abs(point.y - box.y) < 0.02,
+        Math.abs(point.x - (box.x + box.width / 2)) < 0.05 && Math.abs(point.y - box.y) < 0.05,
     )
   for (const polyline of connectorPolylines(container)) {
     const points = polylinePoints(polyline)
@@ -236,11 +231,11 @@ function expectEdgesEqual(container: HTMLElement, layout: LayoutResult, label: s
       if (actualPoint !== undefined) {
         expect(actualPoint.x, `${label} polyline ${index} point ${pointIndex} x`).toBeCloseTo(
           expectedPoint.x,
-          2,
+          1,
         )
         expect(actualPoint.y, `${label} polyline ${index} point ${pointIndex} y`).toBeCloseTo(
           expectedPoint.y,
-          2,
+          1,
         )
       }
     }
@@ -339,6 +334,11 @@ interface MountedFlow {
   readonly container: HTMLElement
   readonly commands: readonly CanvasCommand[]
   readonly opened: OrchestrationWorkbenchDoc
+  readonly stageWidth: number
+  readonly metrics: CardMetrics
+  readonly worldOrigin: Point
+  layoutForTree(tree: FlowTree): LayoutResult
+  pointerDownOn(card: HTMLElement): PointerEvent
   currentOpened(): OrchestrationWorkbenchDoc
   replaceOpened(next: OrchestrationWorkbenchDoc): void
   flush(): void
@@ -363,38 +363,21 @@ afterEach(() => {
     savedMatchMedia = undefined
   }
   document.body.innerHTML = ''
+  document.body.style.margin = ''
 })
-
-function stubStageGeometry(dragStepId: string, stageWidth = STAGE_WIDTH): void {
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    if (this.getAttribute('data-flow-stage-scroll') === 'true') {
-      return makeRect(0, 0, stageWidth, STAGE_HEIGHT)
-    }
-    if (this.getAttribute('data-flow-stage-host') === 'true') {
-      return makeRect(0, 0, stageWidth, STAGE_HEIGHT)
-    }
-    if (this.getAttribute('data-drag-id') === dragStepId) {
-      return makeRect(0, 0, 20, 20)
-    }
-    return makeRect(0, 0, 0, 0)
-  })
-}
 
 async function mountFlow(
   opened: OrchestrationWorkbenchDoc,
-  dragStepId: string,
   options?: {
     readonly workObserver?: object | undefined
     readonly applyCommands?: boolean | undefined
-    readonly stubGeometry?: boolean | undefined
     readonly stageWidth?: number | undefined
+    readonly stageHeight?: number | undefined
   },
 ): Promise<MountedFlow> {
-  if (options?.stubGeometry !== false) {
-    stubStageGeometry(dragStepId, options?.stageWidth)
-  }
+  document.body.style.margin = '0'
+  const stageW = options?.stageWidth ?? STAGE_WIDTH
+  const stageH = options?.stageHeight ?? STAGE_HEIGHT
   let current = opened
   const commands: CanvasCommand[] = []
   let refresh: (() => void) | undefined
@@ -427,19 +410,57 @@ async function mountFlow(
     }
   }
   const container = document.createElement('div')
+  Object.assign(container.style, {
+    width: `${stageW}px`,
+    height: `${stageH}px`,
+    display: 'flex',
+    flexDirection: 'column',
+    boxSizing: 'border-box',
+  })
   document.body.append(container)
   const root = createRoot(container)
   roots.push(root)
   root.render(<Host />)
   root.flush()
-  await flushMicrotasks()
+  await nextRealFrames(4)
   root.flush()
-  await flushMicrotasks()
+  await nextRealFrames(2)
   root.flush()
+
+  const scrollEl = container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')!
+  const worldEl = container.querySelector<HTMLElement>('[data-flow-stage-world="true"]')!
+  const sampleEl = container.querySelector<HTMLElement>('[data-flow-card-sample="true"]')
+  const anyCard = container.querySelector<HTMLElement>('[data-step-key]')
+  const measuredStageWidth = scrollEl.clientWidth || scrollEl.getBoundingClientRect().width
+  const measuredCardHeight =
+    (sampleEl ? sampleEl.getBoundingClientRect().height : 0) ||
+    (anyCard ? Number.parseFloat(anyCard.style.height) : 56) ||
+    56
+  const metrics: CardMetrics = { ...BASE_METRICS, cardHeight: measuredCardHeight }
+  const arrangement = arrangementForWidth(measuredStageWidth)
+  const worldRect = worldEl.getBoundingClientRect()
+  const worldOrigin: Point = { x: worldRect.left, y: worldRect.top }
+
   return {
     container,
     commands,
     opened,
+    stageWidth: measuredStageWidth,
+    metrics,
+    worldOrigin,
+    layoutForTree(tree: FlowTree): LayoutResult {
+      const cardWidth = flowCardWidth({
+        tree,
+        metrics,
+        width: measuredStageWidth,
+        arrangement,
+      })
+      return layoutFlow({ tree, metrics, cardWidth, arrangement })
+    },
+    pointerDownOn(card: HTMLElement): PointerEvent {
+      const rect = card.getBoundingClientRect()
+      return pointerEvent('pointerdown', rect.left + GRAB.x, rect.top + GRAB.y)
+    },
     currentOpened: () => current,
     replaceOpened(next) {
       current = next
@@ -468,28 +489,32 @@ function distance(left: Point, right: Point): number {
   return Math.hypot(left.x - right.x, left.y - right.y)
 }
 
-function driveTargets(tree: FlowTree, dragKey: StepKey): readonly DriveTarget[] {
+function driveTargets(flow: MountedFlow, tree: FlowTree, dragKey: StepKey): readonly DriveTarget[] {
+  const arrangement = arrangementForWidth(flow.stageWidth)
   const candidates = declareMoves(tree, dragKey)
   const cardWidth = flowDragCardWidth({
     tree,
     candidates,
-    metrics: METRICS,
-    width: STAGE_WIDTH,
-    arrangement: ARRANGEMENT,
+    metrics: flow.metrics,
+    width: flow.stageWidth,
+    arrangement,
   })
   const result = flowLandings({
     tree,
     key: dragKey,
     candidates,
-    metrics: METRICS,
+    metrics: flow.metrics,
     cardWidth,
-    arrangement: ARRANGEMENT,
+    arrangement,
   })
   const points = new Map<string, Point>()
   for (const candidate of candidates) {
     const landing = result.positions.get(candidate.id)
     if (landing !== undefined) {
-      points.set(candidate.id, { x: landing.x + GRAB.x, y: landing.y + GRAB.y })
+      points.set(candidate.id, {
+        x: flow.worldOrigin.x + landing.x + GRAB.x,
+        y: flow.worldOrigin.y + landing.y + GRAB.y,
+      })
     }
   }
   const targets: DriveTarget[] = []
@@ -519,12 +544,8 @@ function driveTargets(tree: FlowTree, dragKey: StepKey): readonly DriveTarget[] 
   return targets
 }
 
-function pointerEventAtOrigin() {
-  return pointerEvent('pointerdown', GRAB.x, GRAB.y)
-}
-
 function openDoc(name: string, steps: readonly Record<string, unknown>[]) {
-  const opened = openTestOrchestration(
+  return openTestOrchestration(
     {
       name,
       shortName: name,
@@ -534,7 +555,6 @@ function openDoc(name: string, steps: readonly Record<string, unknown>[]) {
     },
     name,
   )
-  return opened
 }
 
 function crossBranchDoc(name = 'ORCH_Reflow'): OrchestrationWorkbenchDoc {
@@ -569,12 +589,13 @@ function nestedRuleDoc(): OrchestrationWorkbenchDoc {
   ])
 }
 
-function crossBranchTargets(opened: OrchestrationWorkbenchDoc): {
+function crossBranchTargets(flow: MountedFlow): {
   readonly dragKey: StepKey
   readonly secondKey: StepKey
   readonly targets: readonly DriveTarget[]
   readonly falseTarget: DriveTarget
 } {
+  const opened = flow.opened
   const draft = viewOrchestrationDraft(opened)
   const tree = buildFlowTree(draft.rawSnapshot, opened.stepIndex)
   const dragKey = stepKeyForStepId(opened, 'step-t')
@@ -584,7 +605,7 @@ function crossBranchTargets(opened: OrchestrationWorkbenchDoc): {
   if (dragKey === undefined || secondKey === undefined) {
     throw new Error('Expected cross-branch step keys')
   }
-  const targets = driveTargets(tree, dragKey)
+  const targets = driveTargets(flow, tree, dragKey)
   const falseTarget = targets.find((target) => {
     const move = target.candidate.move
     return (
@@ -637,11 +658,11 @@ function createReflowCounters() {
 }
 
 function samePosition(left: Box, right: Box): boolean {
-  return left.x === right.x && left.y === right.y
+  return Math.abs(left.x - right.x) < 1e-4 && Math.abs(left.y - right.y) < 1e-4
 }
 
 function betweenOnAxis(value: number, from: number, to: number): boolean {
-  return from === to || strictlyBetween(value, from, to)
+  return Math.abs(from - to) < 1e-4 || strictlyBetween(value, from, to)
 }
 
 function expectMovedStrictlyBetween(
@@ -707,10 +728,43 @@ const ENDINGS = [
 
 type Ending = (typeof ENDINGS)[number]
 
+function originPointFor(flow: MountedFlow): Point {
+  const opened = flow.opened
+  const draft = viewOrchestrationDraft(opened)
+  const tree = buildFlowTree(draft.rawSnapshot, opened.stepIndex)
+  const dragKey = stepKeyForStepId(opened, 'step-t')
+  if (dragKey === undefined) {
+    throw new Error('Expected drag key')
+  }
+  const arrangement = arrangementForWidth(flow.stageWidth)
+  const candidates = declareMoves(tree, dragKey)
+  const cardWidth = flowDragCardWidth({
+    tree,
+    candidates,
+    metrics: flow.metrics,
+    width: flow.stageWidth,
+    arrangement,
+  })
+  const result = flowLandings({
+    tree,
+    key: dragKey,
+    candidates,
+    metrics: flow.metrics,
+    cardWidth,
+    arrangement,
+  })
+  const originCandidate = candidates.find((candidate) => candidate.move === null)
+  const origin =
+    originCandidate === undefined ? undefined : result.positions.get(originCandidate.id)
+  if (origin === undefined) {
+    throw new Error('Expected origin landing')
+  }
+  return { x: flow.worldOrigin.x + origin.x + GRAB.x, y: flow.worldOrigin.y + origin.y + GRAB.y }
+}
+
 async function performEnding(
   ending: Ending,
   flow: MountedFlow,
-  opened: OrchestrationWorkbenchDoc,
   falseTarget: DriveTarget,
 ): Promise<void> {
   switch (ending) {
@@ -718,7 +772,7 @@ async function performEnding(
       window.dispatchEvent(pointerEvent('pointerup', falseTarget.point.x, falseTarget.point.y))
       return
     case 'origin release': {
-      const originTarget = originPointFor(opened)
+      const originTarget = originPointFor(flow)
       window.dispatchEvent(pointerEvent('pointermove', originTarget.x, originTarget.y))
       window.dispatchEvent(pointerEvent('pointerup', originTarget.x, originTarget.y))
       return
@@ -764,9 +818,7 @@ describe('R12 slice 11b Flow live reflow', () => {
         fixture.metaData.name,
       )
       const counters = createReflowCounters()
-      const flow = await mountFlow(opened, fixture.dragStepId, {
-        workObserver: counters.workObserver,
-      })
+      const flow = await mountFlow(opened, { workObserver: counters.workObserver })
       const dragKey = stepKeyForStepId(opened, fixture.dragStepId)
       expect(dragKey, `${name} drag key`).toBeDefined()
       if (dragKey === undefined) {
@@ -775,7 +827,7 @@ describe('R12 slice 11b Flow live reflow', () => {
       }
       const draft = viewOrchestrationDraft(opened)
       const tree = buildFlowTree(draft.rawSnapshot, opened.stepIndex)
-      const targets = driveTargets(tree, dragKey)
+      const targets = driveTargets(flow, tree, dragKey)
       expect(targets.length, `${name} has three isolated choices`).toBeGreaterThanOrEqual(3)
       const card = flow.container.querySelector<HTMLElement>(
         `[data-step-id="${fixture.dragStepId}"]`,
@@ -786,7 +838,7 @@ describe('R12 slice 11b Flow live reflow', () => {
         continue
       }
       counters.reset()
-      card.dispatchEvent(pointerEventAtOrigin())
+      card.dispatchEvent(flow.pointerDownOn(card))
       for (const target of targets.slice(0, 3)) {
         window.dispatchEvent(pointerEvent('pointermove', target.point.x, target.point.y))
         await flushMicrotasks()
@@ -809,26 +861,26 @@ describe('R12 slice 11b Flow live reflow', () => {
 
   it('tweens sibling cards and draws connectors from tweened boxes to the layout boxes at the end', async () => {
     const opened = crossBranchDoc()
-    const { dragKey, falseTarget } = crossBranchTargets(opened)
+    const flow = await mountFlow(opened)
+    const { dragKey, falseTarget } = crossBranchTargets(flow)
     const clock = installFakeClock()
     activeClock = clock
     const ledger = installDragResourceLedger()
     activeLedger = ledger
-    const flow = await mountFlow(opened, 'step-t')
     const draft = viewOrchestrationDraft(opened)
     const baseTree = buildFlowTree(draft.rawSnapshot, opened.stepIndex)
-    const baseLayout = layoutForTree(baseTree)
+    const baseLayout = flow.layoutForTree(baseTree)
     const oldBoxes = renderedBoxes(flow.container)
     expectBoxesEqual(oldBoxes, layoutBoxes(baseLayout), 'origin boxes')
-    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')!
     expect(card).not.toBeNull()
     const t0 = clock.now()
-    card?.dispatchEvent(pointerEventAtOrigin())
+    card.dispatchEvent(flow.pointerDownOn(card))
     window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
     flow.flush()
     clock.set(t0 + 90)
     clock.flushFrame()
-    const targetLayout = layoutForTree(falseTarget.candidate.state())
+    const targetLayout = flow.layoutForTree(falseTarget.candidate.state())
     const targetBoxes = layoutBoxes(targetLayout)
     const midpoint = renderedBoxes(flow.container)
     expect(
@@ -845,7 +897,8 @@ describe('R12 slice 11b Flow live reflow', () => {
 
   it('retargets a mid-tween choice change from the current positions with one active tween', async () => {
     const opened = crossBranchDoc()
-    const { dragKey, falseTarget, targets } = crossBranchTargets(opened)
+    const flow = await mountFlow(opened)
+    const { dragKey, falseTarget, targets } = crossBranchTargets(flow)
     const secondTarget = targets.find((target) => target.candidate.id !== falseTarget.candidate.id)
     expect(secondTarget).toBeDefined()
     if (secondTarget === undefined) {
@@ -855,16 +908,15 @@ describe('R12 slice 11b Flow live reflow', () => {
     activeClock = clock
     const ledger = installDragResourceLedger()
     activeLedger = ledger
-    const flow = await mountFlow(opened, 'step-t')
     const draft = viewOrchestrationDraft(opened)
     const baseTree = buildFlowTree(draft.rawSnapshot, opened.stepIndex)
     const oldBoxes = renderedBoxes(flow.container)
-    const layoutOld = layoutBoxes(layoutForTree(baseTree))
+    const layoutOld = layoutBoxes(flow.layoutForTree(baseTree))
     expectBoxesEqual(oldBoxes, layoutOld, 'origin boxes')
-    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')!
     expect(card).not.toBeNull()
     const t0 = clock.now()
-    card?.dispatchEvent(pointerEventAtOrigin())
+    card.dispatchEvent(flow.pointerDownOn(card))
     window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
     flow.flush()
     clock.set(t0 + 90)
@@ -872,7 +924,7 @@ describe('R12 slice 11b Flow live reflow', () => {
     const beforeRetarget = renderedBoxes(flow.container)
     expectConnectorsTouchBoxes(flow.container, 'first midpoint')
     expect(ledger.pendingFrames).toBe(1)
-    const targetALayout = layoutBoxes(layoutForTree(falseTarget.candidate.state()))
+    const targetALayout = layoutBoxes(flow.layoutForTree(falseTarget.candidate.state()))
     expect(
       expectMovedStrictlyBetween(
         layoutOld,
@@ -887,7 +939,7 @@ describe('R12 slice 11b Flow live reflow', () => {
     const afterRetarget = renderedBoxes(flow.container)
     expectBoxesKept(dragKey, beforeRetarget, afterRetarget, 'retarget keeps')
     expect(ledger.pendingFrames).toBe(1)
-    const targetBLayout = layoutForTree(secondTarget.candidate.state())
+    const targetBLayout = flow.layoutForTree(secondTarget.candidate.state())
     const targetBBoxes = layoutBoxes(targetBLayout)
     clock.set(t0 + 180)
     clock.flushFrame()
@@ -913,20 +965,20 @@ describe('R12 slice 11b Flow live reflow', () => {
   it('jumps straight to the new layout with reduced motion and schedules no tween', async () => {
     stubReducedMotion(true)
     const opened = crossBranchDoc()
-    const { falseTarget } = crossBranchTargets(opened)
+    const flow = await mountFlow(opened)
+    const { falseTarget } = crossBranchTargets(flow)
     const clock = installFakeClock()
     activeClock = clock
     const ledger = installDragResourceLedger()
     activeLedger = ledger
-    const flow = await mountFlow(opened, 'step-t')
-    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')!
     expect(card).not.toBeNull()
-    card?.dispatchEvent(pointerEventAtOrigin())
+    card.dispatchEvent(flow.pointerDownOn(card))
     window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
     flow.flush()
     expect(ledger.pendingFrames).toBe(0)
     expect(clock.pending()).toBe(0)
-    const targetLayout = layoutForTree(falseTarget.candidate.state())
+    const targetLayout = flow.layoutForTree(falseTarget.candidate.state())
     expectBoxesEqual(renderedBoxes(flow.container), layoutBoxes(targetLayout), 'reduced boxes')
     expectEdgesEqual(flow.container, targetLayout, 'reduced edges')
     clock.advance(50)
@@ -941,31 +993,29 @@ describe('R12 slice 11b Flow live reflow', () => {
   })
 
   it('leaves the listener, timer, frame and tween ledger clean after every ending', async () => {
-    stubStageGeometry('step-t')
     for (const ending of ENDINGS) {
       const opened =
         ending === 'document change' ? crossBranchDoc('ORCH_ReflowA') : crossBranchDoc()
+      const counters = createReflowCounters()
+      const flow = await mountFlow(opened, {
+        applyCommands: true,
+        workObserver: counters.workObserver,
+      })
       const clock = installFakeClock()
       activeClock = clock
       const ledger = installDragResourceLedger()
       activeLedger = ledger
-      const counters = createReflowCounters()
-      const flow = await mountFlow(opened, 'step-t', {
-        applyCommands: true,
-        workObserver: counters.workObserver,
-        stubGeometry: false,
-      })
-      const { falseTarget } = crossBranchTargets(opened)
-      const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+      const { falseTarget } = crossBranchTargets(flow)
+      const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')!
       expect(card, `${ending} card`).not.toBeNull()
       counters.reset()
       const t0 = clock.now()
-      card?.dispatchEvent(pointerEventAtOrigin())
+      card.dispatchEvent(flow.pointerDownOn(card))
       window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
       clock.set(t0 + 90)
       clock.flushFrame()
       expect(counters.snapshot().cardRenders, `${ending} no card content renders in drag`).toBe(0)
-      await performEnding(ending, flow, opened, falseTarget)
+      await performEnding(ending, flow, falseTarget)
       if (ending !== 'unmount') {
         await flushMicrotasks()
         flow.flush()
@@ -979,7 +1029,7 @@ describe('R12 slice 11b Flow live reflow', () => {
           ending === 'commit' || ending === 'document change' ? flow.currentOpened() : opened
         const expectedDraft = viewOrchestrationDraft(expectedOpened)
         const expectedTree = buildFlowTree(expectedDraft.rawSnapshot, expectedOpened.stepIndex)
-        const expectedLayout = layoutForTree(expectedTree)
+        const expectedLayout = flow.layoutForTree(expectedTree)
         expectBoxesEqual(
           renderedBoxes(flow.container),
           layoutBoxes(expectedLayout),
@@ -1000,6 +1050,7 @@ describe('R12 slice 11b Flow live reflow', () => {
       ledger.restore()
       activeClock = undefined
       clock.restore()
+      document.body.innerHTML = ''
     }
   })
 
@@ -1014,17 +1065,18 @@ describe('R12 slice 11b Flow live reflow', () => {
     if (dragKey === undefined || outerKey === undefined) {
       return
     }
-    const stageWidth = 968
+    const flow = await mountFlow(opened, { stageWidth: 968, stageHeight: 1600 })
+    const stageWidth = flow.stageWidth
     const arrangement = arrangementForWidth(stageWidth)
     const candidates = declareMoves(tree, dragKey)
     const pinnedWidth = flowDragCardWidth({
       tree,
       candidates,
-      metrics: METRICS,
+      metrics: flow.metrics,
       width: stageWidth,
       arrangement,
     })
-    expect(pinnedWidth).toBeCloseTo((948 - 32) / 3, 10)
+    expect(pinnedWidth).toBeCloseTo((stageWidth - 20 - 32) / 3, 5)
     const target = candidates.find(
       (candidate) =>
         candidate.move !== null &&
@@ -1038,7 +1090,7 @@ describe('R12 slice 11b Flow live reflow', () => {
     const targetTree = target.state()
     const targetStaticWidth = flowCardWidth({
       tree: targetTree,
-      metrics: METRICS,
+      metrics: flow.metrics,
       width: stageWidth,
       arrangement,
     })
@@ -1047,7 +1099,7 @@ describe('R12 slice 11b Flow live reflow', () => {
       tree,
       key: dragKey,
       candidates,
-      metrics: METRICS,
+      metrics: flow.metrics,
       cardWidth: pinnedWidth,
       arrangement,
     })
@@ -1056,12 +1108,14 @@ describe('R12 slice 11b Flow live reflow', () => {
     if (landing === undefined) {
       return
     }
-    const targetPoint = { x: landing.x + GRAB.x, y: landing.y + GRAB.y }
+    const targetPoint = {
+      x: flow.worldOrigin.x + landing.x + GRAB.x,
+      y: flow.worldOrigin.y + landing.y + GRAB.y,
+    }
     const clock = installFakeClock()
     activeClock = clock
     const ledger = installDragResourceLedger()
     activeLedger = ledger
-    const flow = await mountFlow(opened, 'rule-inner', { stageWidth })
     const cardWidths = (): readonly number[] =>
       [...flow.container.querySelectorAll<HTMLElement>('[data-step-key]')].map((card) =>
         parsePx(card.style.width),
@@ -1073,7 +1127,7 @@ describe('R12 slice 11b Flow live reflow', () => {
     const baseLabel = labelElement(outerKey, 'false')
     const targetLayout = layoutFlow({
       tree: targetTree,
-      metrics: METRICS,
+      metrics: flow.metrics,
       cardWidth: pinnedWidth,
       arrangement,
     })
@@ -1092,15 +1146,15 @@ describe('R12 slice 11b Flow live reflow', () => {
       const widths = cardWidths()
       expect(widths.length).toBeGreaterThan(0)
       for (const width of widths) {
-        expect(width).toBeCloseTo(pinnedWidth, 4)
+        expect(width).toBeCloseTo(pinnedWidth, 1)
       }
     }
     const baseLabelBox = renderedBox(baseLabel)
     expectPinnedWidths()
-    const card = flow.container.querySelector<HTMLElement>('[data-step-id="rule-inner"]')
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="rule-inner"]')!
     expect(card).not.toBeNull()
     const t0 = clock.now()
-    card?.dispatchEvent(pointerEventAtOrigin())
+    card.dispatchEvent(flow.pointerDownOn(card))
     window.dispatchEvent(pointerEvent('pointermove', targetPoint.x, targetPoint.y))
     flow.flush()
     clock.set(t0 + 90)
@@ -1128,100 +1182,77 @@ describe('R12 slice 11b Flow live reflow', () => {
 
   it('anchors drag coordinates to stage world when centered and offset by -termTrim', async () => {
     const opened = crossBranchDoc()
-    const { dragKey, falseTarget } = crossBranchTargets(opened)
+    // Wide stage (2000px > 2 * maxCardWidth) naturally centers the world horizontally and offsets top by -termTrim in Chromium.
+    const flow = await mountFlow(opened, { stageWidth: 2000, stageHeight: 900 })
+    const { dragKey, falseTarget } = crossBranchTargets(flow)
     const draft = viewOrchestrationDraft(opened)
     const baseTree = buildFlowTree(draft.rawSnapshot, opened.stepIndex)
-    const baseLayout = layoutForTree(baseTree)
+    const baseLayout = flow.layoutForTree(baseTree)
     const stepTBox = layoutBoxes(baseLayout).get(dragKey)
     expect(stepTBox).toBeDefined()
     if (stepTBox === undefined) {
       return
     }
-    const worldLeft = 220
-    const worldTop = 125
-    const hostLeft = 100
-    const hostTop = 253
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-      this: HTMLElement,
-    ) {
-      if (this.getAttribute('data-flow-stage-scroll') === 'true') {
-        return makeRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT)
-      }
-      if (this.getAttribute('data-flow-stage-host') === 'true') {
-        return makeRect(hostLeft, hostTop, STAGE_WIDTH, STAGE_HEIGHT)
-      }
-      if (this.getAttribute('data-flow-stage-world') === 'true') {
-        return makeRect(worldLeft, worldTop, baseLayout.size.width, baseLayout.size.height)
-      }
-      if (this.getAttribute('data-drag-id') === dragKey) {
-        return makeRect(
-          worldLeft + stepTBox.x,
-          worldTop + stepTBox.y,
-          stepTBox.width,
-          stepTBox.height,
-        )
-      }
-      return makeRect(0, 0, 0, 0)
-    })
-    const flow = await mountFlow(opened, 'step-t', { stubGeometry: false })
-    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+    const hostEl = flow.container.querySelector<HTMLElement>('[data-flow-stage-host="true"]')!
+    const worldEl = flow.container.querySelector<HTMLElement>('[data-flow-stage-world="true"]')!
+    const hostRect = hostEl.getBoundingClientRect()
+    const worldRect = worldEl.getBoundingClientRect()
+    // Real Chromium layout centers the world inside the wider host and trims top terminal margin.
+    expect(worldRect.left).toBeGreaterThan(hostRect.left + 20)
+    expect(worldRect.top).toBeLessThan(hostRect.top)
+
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')!
     expect(card).not.toBeNull()
-    const grabClientX = worldLeft + stepTBox.x + 40
-    const grabClientY = worldTop + stepTBox.y + 20
-    card?.dispatchEvent(pointerEvent('pointerdown', grabClientX, grabClientY))
-    // Small move (+20, -10) must stay on origin and never jump 128px upward.
+    const grabClientX = worldRect.left + stepTBox.x + GRAB.x
+    const grabClientY = worldRect.top + stepTBox.y + GRAB.y
+    card.dispatchEvent(pointerEvent('pointerdown', grabClientX, grabClientY))
+    // Small move (+20, -10) must stay on origin and never jump upward by -termTrim.
     window.dispatchEvent(pointerEvent('pointermove', grabClientX + 20, grabClientY - 10))
     flow.flush()
-    expect(card?.getAttribute('data-dragging')).toBe('true')
-    const world = flow.container.querySelector<HTMLElement>('[data-flow-stage-world="true"]')
-    expect(world?.getAttribute('data-flow-dragging')).toBe('true')
+    expect(card.getAttribute('data-dragging')).toBe('true')
+    expect(worldEl.getAttribute('data-flow-dragging')).toBe('true')
     const afterSmallMove = renderedBoxes(flow.container).get(dragKey)
-    expect(afterSmallMove?.x).toBeCloseTo(stepTBox.x, 2)
-    expect(afterSmallMove?.y).toBeCloseTo(stepTBox.y, 2)
+    expect(afterSmallMove?.x).toBeCloseTo(stepTBox.x, 1)
+    expect(afterSmallMove?.y).toBeCloseTo(stepTBox.y, 1)
+
     // Moving to the False branch coordinates relative to worldLeft/worldTop previews & commits.
-    const falseBox = layoutBoxes(layoutForTree(falseTarget.candidate.state())).get(dragKey)
-    expect(falseBox).toBeDefined()
-    if (falseBox !== undefined) {
-      const targetX = worldLeft + falseBox.x + 40
-      const targetY = worldTop + falseBox.y + 20
-      window.dispatchEvent(pointerEvent('pointermove', targetX, targetY))
-      flow.flush()
-      const truePill = flow.container.querySelector('[data-lane-label="true"] [data-branch-pill]')
-      const falsePill = flow.container.querySelector('[data-lane-label="false"] [data-branch-pill]')
-      expect(truePill?.textContent).toBe('True (0)')
-      expect(falsePill?.textContent).toBe('False (2)')
-      window.dispatchEvent(pointerEvent('pointerup', targetX, targetY))
-      flow.flush()
-      expect(flow.commands).toHaveLength(1)
-      expect(flow.commands[0]?.action).toEqual({
-        kind: 'move',
-        key: dragKey,
-        to: falseTarget.candidate.move,
-      })
-    }
-    expect(world?.getAttribute('data-flow-dragging')).toBeNull()
+    window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
+    flow.flush()
+    const truePill = flow.container.querySelector('[data-lane-label="true"] [data-branch-pill]')
+    const falsePill = flow.container.querySelector('[data-lane-label="false"] [data-branch-pill]')
+    expect(truePill?.textContent).toBe('True (0)')
+    expect(falsePill?.textContent).toBe('False (2)')
+    window.dispatchEvent(pointerEvent('pointerup', falseTarget.point.x, falseTarget.point.y))
+    flow.flush()
+    expect(flow.commands).toHaveLength(1)
+    expect(flow.commands[0]?.action).toEqual({
+      kind: 'move',
+      key: dragKey,
+      to: falseTarget.candidate.move,
+    })
+    expect(worldEl.getAttribute('data-flow-dragging')).toBeNull()
     flow.dispose()
   })
 
   it('keeps live reflow active when grabbing an unfocused card and browser focus fires after pointerdown', async () => {
     const opened = crossBranchDoc()
-    const { dragKey, falseTarget } = crossBranchTargets(opened)
-    const flow = await mountFlow(opened, 'step-t')
-    const startEl = flow.container.querySelector<HTMLElement>('[data-flow-node="start"]')
-    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+    const flow = await mountFlow(opened)
+    const { dragKey, falseTarget } = crossBranchTargets(flow)
+    const startEl = flow.container.querySelector<HTMLElement>('[data-flow-node="start"]')!
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')!
     expect(startEl).not.toBeNull()
     expect(card).not.toBeNull()
-    startEl?.dispatchEvent(new FocusEvent('focus', { bubbles: false }))
+    startEl.dispatchEvent(new FocusEvent('focus', { bubbles: false }))
     flow.flush()
 
-    card?.dispatchEvent(pointerEventAtOrigin())
+    card.dispatchEvent(flow.pointerDownOn(card))
     // Simulate real browser focusing the grabbed unfocused card right after pointerdown.
-    card?.dispatchEvent(new FocusEvent('focus', { bubbles: false }))
+    card.dispatchEvent(new FocusEvent('focus', { bubbles: false }))
     flow.flush()
 
     window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
     flow.flush()
-    expect(card?.getAttribute('data-dragging')).toBe('true')
+    expect(card.getAttribute('data-dragging')).toBe('true')
     expect(
       flow.container
         .querySelector('[data-flow-stage-world="true"]')
@@ -1245,17 +1276,17 @@ describe('R12 slice 11b Flow live reflow', () => {
 
   it('cancels and disposes the active drag gesture when tree structure changes mid-drag on the same document', async () => {
     const opened = crossBranchDoc()
-    const { secondKey, falseTarget } = crossBranchTargets(opened)
+    const flow = await mountFlow(opened)
+    const { secondKey, falseTarget } = crossBranchTargets(flow)
     const ledger = installDragResourceLedger()
     activeLedger = ledger
-    const flow = await mountFlow(opened, 'step-t')
-    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')!
     expect(card).not.toBeNull()
-    card?.dispatchEvent(pointerEventAtOrigin())
+    card.dispatchEvent(flow.pointerDownOn(card))
     window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
     flow.flush()
     expect(document.querySelector('[data-drag-floating="true"]')).not.toBeNull()
-    expect(card?.getAttribute('data-dragging')).toBe('true')
+    expect(card.getAttribute('data-dragging')).toBe('true')
 
     // Apply a structural edit on the same document (same omwObjectName and sourceFingerprint,
     // different flowTreeStructureKey) mid-drag, e.g. an undo or delete.
@@ -1273,7 +1304,7 @@ describe('R12 slice 11b Flow live reflow', () => {
     flow.flush()
 
     expect(document.querySelector('[data-drag-floating="true"]')).toBeNull()
-    expect(card?.getAttribute('data-dragging')).toBeNull()
+    expect(card.getAttribute('data-dragging')).toBeNull()
     expect(
       flow.container
         .querySelector('[data-flow-stage-world="true"]')
@@ -1293,7 +1324,8 @@ describe('R12 slice 11b Flow live reflow', () => {
 
   it('flushes deferred roving tabindex on Escape cancel and emits deterministic edge identities', async () => {
     const opened = crossBranchDoc()
-    const { dragKey, secondKey, falseTarget } = crossBranchTargets(opened)
+    const flow = await mountFlow(opened)
+    const { dragKey, secondKey, falseTarget } = crossBranchTargets(flow)
     const ruleKey = stepKeyForStepId(opened, 'rule-1')
     expect(ruleKey).toBeDefined()
     if (ruleKey === undefined) {
@@ -1303,7 +1335,6 @@ describe('R12 slice 11b Flow live reflow', () => {
     activeClock = clock
     const ledger = installDragResourceLedger()
     activeLedger = ledger
-    const flow = await mountFlow(opened, 'step-t')
     const readEdgeIds = (): readonly string[] =>
       connectorPolylines(flow.container)
         .map(
@@ -1320,14 +1351,14 @@ describe('R12 slice 11b Flow live reflow', () => {
     ].sort()
     expect(readEdgeIds()).toEqual(restEdges)
 
-    const startEl = flow.container.querySelector<HTMLElement>('[data-flow-node="start"]')
-    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
-    expect(startEl?.tabIndex).toBe(0)
-    expect(card?.tabIndex).toBe(-1)
+    const startEl = flow.container.querySelector<HTMLElement>('[data-flow-node="start"]')!
+    const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')!
+    expect(startEl.tabIndex).toBe(0)
+    expect(card.tabIndex).toBe(-1)
 
     const t0 = clock.now()
-    card?.dispatchEvent(pointerEventAtOrigin())
-    card?.dispatchEvent(new FocusEvent('focus', { bubbles: false }))
+    card.dispatchEvent(flow.pointerDownOn(card))
+    card.dispatchEvent(new FocusEvent('focus', { bubbles: false }))
     flow.flush()
     window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
     flow.flush()
@@ -1347,8 +1378,8 @@ describe('R12 slice 11b Flow live reflow', () => {
     flow.flush()
     finishFrames(clock, ledger)
 
-    expect(startEl?.tabIndex).toBe(-1)
-    expect(card?.tabIndex).toBe(0)
+    expect(startEl.tabIndex).toBe(-1)
+    expect(card.tabIndex).toBe(0)
     expect(readEdgeIds()).toEqual(restEdges)
     expect(flow.commands).toEqual([])
     flow.dispose()
@@ -1358,17 +1389,17 @@ describe('R12 slice 11b Flow live reflow', () => {
     stubReducedMotion(false)
     for (const replacement of ['different-doc', 'mutated-tree'] as const) {
       const opened = crossBranchDoc('ORCH_RestoreGuard')
-      const { falseTarget } = crossBranchTargets(opened)
+      const flow = await mountFlow(opened)
+      const { falseTarget } = crossBranchTargets(flow)
       const clock = installFakeClock()
       activeClock = clock
       const ledger = installDragResourceLedger()
       activeLedger = ledger
-      const flow = await mountFlow(opened, 'step-t')
-      const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')
+      const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')!
       expect(card).not.toBeNull()
 
       const t0 = clock.now()
-      card?.dispatchEvent(pointerEventAtOrigin())
+      card.dispatchEvent(flow.pointerDownOn(card))
       window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
       clock.set(t0 + 180)
       clock.flushFrame()
@@ -1402,7 +1433,7 @@ describe('R12 slice 11b Flow live reflow', () => {
       ).toBe(0)
       const nextDraft = viewOrchestrationDraft(nextOpened)
       const nextTree = buildFlowTree(nextDraft.rawSnapshot, nextOpened.stepIndex)
-      const expectedLayout = layoutForTree(nextTree)
+      const expectedLayout = flow.layoutForTree(nextTree)
       expectBoxesEqual(
         renderedBoxes(flow.container),
         layoutBoxes(expectedLayout),
@@ -1413,38 +1444,7 @@ describe('R12 slice 11b Flow live reflow', () => {
       flow.dispose()
       ledger.restore()
       clock.restore()
+      document.body.innerHTML = ''
     }
   })
 })
-
-function originPointFor(opened: OrchestrationWorkbenchDoc): Point {
-  const draft = viewOrchestrationDraft(opened)
-  const tree = buildFlowTree(draft.rawSnapshot, opened.stepIndex)
-  const dragKey = stepKeyForStepId(opened, 'step-t')
-  if (dragKey === undefined) {
-    throw new Error('Expected drag key')
-  }
-  const candidates = declareMoves(tree, dragKey)
-  const cardWidth = flowDragCardWidth({
-    tree,
-    candidates,
-    metrics: METRICS,
-    width: STAGE_WIDTH,
-    arrangement: ARRANGEMENT,
-  })
-  const result = flowLandings({
-    tree,
-    key: dragKey,
-    candidates,
-    metrics: METRICS,
-    cardWidth,
-    arrangement: ARRANGEMENT,
-  })
-  const originCandidate = candidates.find((candidate) => candidate.move === null)
-  const origin =
-    originCandidate === undefined ? undefined : result.positions.get(originCandidate.id)
-  if (origin === undefined) {
-    throw new Error('Expected origin landing')
-  }
-  return { x: origin.x + GRAB.x, y: origin.y + GRAB.y }
-}

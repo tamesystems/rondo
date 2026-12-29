@@ -328,7 +328,7 @@ async function mountStudio(rows: readonly Record<string, unknown>[]): Promise<{
   readonly requests: { readonly url: string; readonly body: Record<string, unknown> }[]
   readonly savedDocs: unknown[]
 }> {
-  const name = 'ORCH_W1'
+  const name = `ORCH_W4_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   const base = createOfflineStudioClient()
   const item = {
     componentId: 'orchestration' as const,
@@ -413,7 +413,11 @@ async function mountStudio(rows: readonly Record<string, unknown>[]): Promise<{
   roots.push(root)
   root.render(<OrchestratorStudio studioClient={readClient} studioWriteClient={writeClient} />)
   root.flush()
-  await flushMicrotasks()
+  await vi.waitFor(() => {
+    root.flush()
+    expect(container.querySelector('[data-flow-node="start"]')).not.toBeNull()
+    expect(container.querySelector('[data-step-id]')).not.toBeNull()
+  })
   await nextFrames(4)
   root.flush()
   return { container, root, requests, savedDocs }
@@ -976,12 +980,18 @@ describe('R12 slice 12 keyboard canvas', () => {
     root.flush()
 
     clickButton(container, 'Lifecycle and publishing')
-    await flushMicrotasks()
-    root.flush()
+    await vi.waitFor(() => {
+      root.flush()
+      const saveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.includes('Save to JDV920'),
+      )
+      expect(saveBtn).toBeDefined()
+    })
     clickButton(container, 'Save to JDV920')
-    await flushMicrotasks()
-    await flushMicrotasks()
-    root.flush()
+    await vi.waitFor(() => {
+      root.flush()
+      expect(requests).toHaveLength(1)
+    })
 
     expect(requests).toHaveLength(1)
     const posted = JSON.parse(String(requests[0]?.body['metaData'])) as Record<string, unknown>

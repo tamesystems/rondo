@@ -56,7 +56,7 @@ diagram-only analysis options keep `rules-16` retained heap near the 9 MiB raw f
 
 ## Work counters (CI ratchet)
 
-`packages/rondo-orchestrator/src/canvas-work.test.tsx` records today's counts per fixture in
+`packages/rondo-orchestrator/src/canvas-work.browser.test.tsx` records today's counts per fixture in
 `docs/verifiability/canvas-counters-baseline.json` and fails if any counter exceeds its baseline.
 
 | Fixture | Steps | Drag candidates | Speculative candidate renders | Speculative candidate cards | Measurement renders | Layout visits | Card renders per drag frame | Analyses per selection | Surviving listeners after 10 cancelled drags |

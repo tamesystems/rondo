@@ -1,12 +1,9 @@
-// @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { installDragResourceLedger } from '@tamesystems/rondo-ui/testing'
 
+import baseline from '../../../docs/verifiability/canvas-counters-baseline.json' with { type: 'json' }
 import {
   CANVAS_FIXTURE_NAMES,
   canvasFixtureDocument,
@@ -20,23 +17,42 @@ import {
 import { declaredMoveCount } from './testing.ts'
 import { OrchestratorStudio } from './OrchestratorStudio.tsx'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-// oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
-const insertRule = CSSStyleSheet.prototype.insertRule
-CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
-  try {
-    return insertRule.call(this, rule, index)
-  } catch {
-    return 0
-  }
-}
-
 function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
+  return new PointerEvent(type, {
+    clientX,
+    clientY,
+    button,
+    buttons: type === 'pointerup' ? 0 : 1,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  })
 }
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((done) => setTimeout(done, 25))
+}
+
+function nextFrames(count = 4): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
+function centerOf(el: HTMLElement): { readonly x: number; readonly y: number } {
+  const rect = el.getBoundingClientRect()
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
 }
 
 async function waitFor(check: () => boolean, label: string): Promise<void> {
@@ -49,78 +65,27 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
   throw new Error(`Timed out waiting for ${label}`)
 }
 
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
-}
-
-function probeHostOf(element: HTMLElement): HTMLElement | undefined {
-  let current: HTMLElement | null = element
-  while (current !== null) {
-    if (current.style.position === 'fixed' && current.style.left === '-10000px') {
-      return current
-    }
-    current = current.parentElement
-  }
-  return undefined
-}
-
-function stubDragRects(dragKey: string): void {
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    const probe = probeHostOf(this)
-    const dragId = this.getAttribute('data-drag-id')
-    if (probe !== undefined) {
-      if (this === probe) {
-        return makeRect(0, 0, 600, 400)
-      }
-      if (dragId === dragKey) {
-        const cards = Array.from(probe.querySelectorAll('[data-drag-id]'))
-        const index = cards.indexOf(this)
-        const span = Math.max(cards.length - 1, 1)
-        return makeRect(40 + (index / span) * 500, 100, 20, 20)
-      }
-      return makeRect(0, 0, 0, 0)
-    }
-    if (dragId === dragKey) {
-      return makeRect(100, 100, 20, 20)
-    }
-    if (this.querySelector(`[data-drag-id="${dragKey}"]`) !== null) {
-      return makeRect(0, 0, 600, 400)
-    }
-    return makeRect(0, 0, 0, 0)
-  })
-}
-
 async function dispatchDrag(
   card: HTMLElement,
   root: { flush(): void },
-  moves: readonly number[],
+  start: { readonly x: number; readonly y: number },
+  moves: readonly { readonly x: number; readonly y: number }[],
   ending: 'cancel' | 'drop',
 ): Promise<void> {
-  card.dispatchEvent(pointerEvent('pointerdown', 110, 100))
-  for (const x of moves) {
-    window.dispatchEvent(pointerEvent('pointermove', x, 100))
+  card.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+  for (const point of moves) {
+    window.dispatchEvent(pointerEvent('pointermove', point.x, point.y))
     await flushMicrotasks()
     root.flush()
   }
   if (ending === 'cancel') {
-    window.dispatchEvent(
+    const target = document.activeElement ?? document.body
+    target.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
     )
   } else {
-    const last = moves[moves.length - 1] ?? 110
-    window.dispatchEvent(pointerEvent('pointerup', last, 100))
+    const last = moves[moves.length - 1] ?? start
+    window.dispatchEvent(pointerEvent('pointerup', last.x, last.y))
   }
   await flushMicrotasks()
   root.flush()
@@ -150,6 +115,7 @@ describe('R12 canvas work counters baseline', () => {
     }
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+    document.body.style.margin = ''
     globalThis.localStorage?.clear()
   })
 
@@ -160,7 +126,9 @@ describe('R12 canvas work counters baseline', () => {
     const doc = canvasFixtureDocument(fixture)
     const dragCandidateCount = declaredMoveCount(doc.rawSnapshot, fixture.dragStepId)
     const counters = createCanvasWorkCounters()
+    document.body.style.margin = '0'
     const container = document.createElement('div')
+    Object.assign(container.style, { width: '1280px', height: '800px' })
     document.body.append(container)
     const studio = createRoot(container)
     roots.push(studio)
@@ -176,15 +144,24 @@ describe('R12 canvas work counters baseline', () => {
       `${name} Studio flow`,
     )
     studio.flush()
-    let lastAnalysisCount = counters.snapshot().analysisRequests
-    for (let settle = 0; settle < 4; settle += 1) {
+    await nextFrames(4)
+    let lastSig = ''
+    let stableTicks = 0
+    for (let settle = 0; settle < 20; settle += 1) {
       await flushMicrotasks()
+      await nextFrames(2)
       studio.flush()
-      const nextAnalysisCount = counters.snapshot().analysisRequests
-      if (nextAnalysisCount === lastAnalysisCount && settle > 0) {
-        break
+      const snap = counters.snapshot()
+      const nextSig = `${snap.analysisRequests}:${snap.layoutVisits}`
+      if (nextSig === lastSig) {
+        stableTicks += 1
+        if (stableTicks >= 3) {
+          break
+        }
+      } else {
+        stableTicks = 0
+        lastSig = nextSig
       }
-      lastAnalysisCount = nextAnalysisCount
     }
     const card = container.querySelector<HTMLElement>(`[data-step-id="${fixture.dragStepId}"]`)
     expect(card).not.toBeNull()
@@ -196,27 +173,22 @@ describe('R12 canvas work counters baseline', () => {
     if (dragKey === null) {
       throw new Error(`missing drag key for ${fixture.dragStepId}`)
     }
-    stubDragRects(dragKey)
-    const hostCards = Array.from(container.querySelectorAll('[data-drag-id]'))
+    const hostCards = Array.from(container.querySelectorAll<HTMLElement>('[data-drag-id]'))
     const dragIndex = hostCards.findIndex(
       (element) => element.getAttribute('data-drag-id') === dragKey,
     )
     expect(dragIndex).toBeGreaterThanOrEqual(0)
-    const span = Math.max(fixture.counts.steps - 1, 1)
-    const centerFor = (index: number) => 40 + (index / span) * 500 + 10
-    const originCenter = centerFor(dragIndex)
+    const span = Math.max(hostCards.length - 1, 1)
+    const originPoint = centerOf(card)
     const otherTargets = [0.35, 0.7, 0.9]
       .map((fraction) => Math.floor(span * fraction))
       .filter((index) => index !== dragIndex)
       .slice(0, 2)
+      .map((index) => centerOf(hostCards[index]!))
     expect(otherTargets).toHaveLength(2)
+
     counters.reset()
-    await dispatchDrag(
-      card,
-      studio,
-      [originCenter, centerFor(otherTargets[0] ?? 0), centerFor(otherTargets[1] ?? 0)],
-      'cancel',
-    )
+    await dispatchDrag(card, studio, originPoint, [originPoint, ...otherTargets], 'cancel')
     const dragCounts = counters.snapshot()
     expect(dragCounts.speculativeCandidateRenders).toBe(0)
     expect(dragCounts.measurementRenders).toBe(0)
@@ -226,8 +198,8 @@ describe('R12 canvas work counters baseline', () => {
     let survivingWindowListenersAfterCancelledDrags = 0
     try {
       for (let index = 0; index < CANCELLED_DRAGS; index += 1) {
-        card.dispatchEvent(pointerEvent('pointerdown', 110, 100))
-        window.dispatchEvent(pointerEvent('pointercancel', 110, 100))
+        card.dispatchEvent(pointerEvent('pointerdown', originPoint.x, originPoint.y))
+        window.dispatchEvent(pointerEvent('pointercancel', originPoint.x, originPoint.y))
         await flushMicrotasks()
         studio.flush()
       }
@@ -269,21 +241,9 @@ describe('R12 canvas work counters baseline', () => {
     async (name) => {
       const fixture = loadCanvasFixture(name)
       const counts = await measureFixture(fixture, name)
-      const baselinePath = resolve(
-        import.meta.dirname,
-        '..',
-        '..',
-        '..',
-        'docs',
-        'verifiability',
-        'canvas-counters-baseline.json',
-      )
-      const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as {
-        readonly cancelledDrags: number
-        readonly fixtures: Readonly<Record<string, Record<string, number>>>
-      }
+      const fixturesBaseline = baseline.fixtures as Readonly<Record<string, Record<string, number>>>
       expect(baseline.cancelledDrags).toBe(CANCELLED_DRAGS)
-      const fixtureBaseline = baseline.fixtures[name]
+      const fixtureBaseline = fixturesBaseline[name]
       expect(fixtureBaseline).toBeDefined()
       for (const [key, value] of Object.entries(counts)) {
         const recorded = fixtureBaseline?.[key]
