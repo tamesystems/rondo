@@ -1,0 +1,25 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_DATABROWSE_F9860_DENIED_LIVE",
+  "kind": "ordinary",
+  "expected": "failure",
+  "status": 403,
+  "capturedAt": "2026-12-29T12:06:00.314Z",
+  "environment": "JPS920",
+  "response": {
+    "message": "{\"errors\":[{\"TITLE\":\"Security\",\"DESC\":\"You are not authorized to access this table or view. (F9860)\"}]}{\"sysErrors\":[{\"TITLE\":\"Security Violation\",\"DESC\":\"Access Denied to: F9860\"}]}",
+    "exception": "IOException",
+    "timeStamp": "2026-12-29T12:06:00.314+0000",
+    "errorText": "Server returned HTTP response code: 403 for URL: https://[REDACTED]/jde/FormServiceRequest",
+    "errorDetails": {
+      "errors": [
+        {
+          "TITLE": "Security",
+          "DESC": "You are not authorized to access this table or view. (F9860)"
+        }
+      ]
+    },
+    "status": "ERROR",
+    "exceptionId": "b0f5ab14-a282-4105-af31-81e14f773f4e"
+  }
+}

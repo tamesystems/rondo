@@ -337,18 +337,24 @@ function collectErrorArrayMessages(raw: unknown, out: string[]): void {
 
 function collectReplyErrorMessages(reply: unknown, formPrefix: string): string[] {
   const messages: string[] = []
-  const topMsg = extractAisErrorMessage(reply)
-  if (topMsg) {
-    pushUniqueMessage(messages, topMsg)
+  if (isRecord(reply)) {
+    const errorDetails = reply['errorDetails']
+    if (isRecord(errorDetails)) {
+      collectErrorArrayMessages(errorDetails['errors'], messages)
+      collectErrorArrayMessages(errorDetails['sysErrors'], messages)
+    }
+    collectErrorArrayMessages(reply['sysErrors'], messages)
+    collectErrorArrayMessages(reply['errors'], messages)
+    const formNode = findFormNode(reply, formPrefix)
+    if (formNode) {
+      collectErrorArrayMessages(formNode['errors'], messages)
+    }
   }
-  if (!isRecord(reply)) {
-    return messages
-  }
-  collectErrorArrayMessages(reply['sysErrors'], messages)
-  collectErrorArrayMessages(reply['errors'], messages)
-  const formNode = findFormNode(reply, formPrefix)
-  if (formNode) {
-    collectErrorArrayMessages(formNode['errors'], messages)
+  if (messages.length === 0) {
+    const topMsg = extractAisErrorMessage(reply)
+    if (topMsg) {
+      pushUniqueMessage(messages, topMsg)
+    }
   }
   return messages
 }

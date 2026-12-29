@@ -3457,7 +3457,7 @@
       },
       "gaps": [
         {
-          "reason": "Live JDE evidence captures on target Tools 9.2.7.2 and least-privilege non-SYSADMIN BA roles (R9 item 27) require an external 9.2.7.2 environment; per-release artifact-to-evidence manifest (release-evidence-manifest.json) and ecosystem-verify-tarballs in release-checks are shipped (GC-8.2).",
+          "reason": "Live JDE evidence captures on target Tools 9.2.7.2 (R9 item 27) require an external 9.2.7.2 environment; Tools 9.2.26.2 least-privilege non-SYSADMIN F0005/F9210/F9200/F9860 allowed + F00950W table-level F9860 HTTP 403 and ORCH UDO View Security denial fixtures, per-release artifact-to-evidence manifest (release-evidence-manifest.json), and ecosystem-verify-tarballs in release-checks are shipped.",
           "owner": "rondo-qa",
           "tracking": "docs/ROADMAP.md"
         }

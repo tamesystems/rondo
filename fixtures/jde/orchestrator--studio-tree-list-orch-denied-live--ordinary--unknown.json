@@ -1,0 +1,10 @@
+{
+  "page": "orchestrator",
+  "orchestration": "STUDIO_TREE_LIST_ORCH_DENIED_LIVE",
+  "kind": "ordinary",
+  "expected": "unknown",
+  "status": 200,
+  "capturedAt": "2026-12-29T12:06:01.000Z",
+  "environment": "JPS920",
+  "response": []
+}

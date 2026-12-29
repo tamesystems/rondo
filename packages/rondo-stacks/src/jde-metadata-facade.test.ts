@@ -7,6 +7,7 @@ import {
   AisSessionExpiredError,
   DATA_SERVICE,
   JARGON_SERVICE,
+  parseDiscoverResponse,
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
 
@@ -528,5 +529,44 @@ describe('Studio live JDE metadata façade', () => {
         }),
       ])
     }
+
+    // Replay real live F00950W table-level Data Browser Security HTTP 403 denial on F9860
+    const f9860Denied = loadFixture(
+      'stacks--ais-databrowse-f9860-denied-live--ordinary--failure.json',
+    )
+    const deniedReplyFacade = createStudioJdeMetadataFacade({
+      enterpriseOne: makeEnterpriseOne({
+        callAISService: async () => f9860Denied,
+      }),
+    })
+    const deniedReplyRes = await deniedReplyFacade.searchCatalogObjects('F4108')
+    expect(deniedReplyRes.status).toBe('denied')
+    if (deniedReplyRes.status === 'denied') {
+      expect(deniedReplyRes.code).toBe('SECURITY_DENIED')
+      expect(deniedReplyRes.message).toBe(
+        'Security: You are not authorized to access this table or view. (F9860)',
+      )
+      expect(deniedReplyRes.fallback?.some((item) => item.objectName === 'F4108')).toBe(true)
+    }
+
+    const deniedThrowFacade = createStudioJdeMetadataFacade({
+      enterpriseOne: makeEnterpriseOne({
+        callAISService: async () => {
+          throw new Error(
+            `HTTP 403: ${(f9860Denied as { readonly errorDetails: { readonly errors: readonly { readonly DESC: string }[] } }).errorDetails.errors[0]?.DESC ?? ''}`,
+          )
+        },
+      }),
+    })
+    const deniedThrowRes = await deniedThrowFacade.searchCatalogObjects('F4108')
+    expect(deniedThrowRes.status).toBe('denied')
+    if (deniedThrowRes.status === 'denied') {
+      expect(deniedThrowRes.code).toBe('SECURITY_DENIED')
+      expect(deniedThrowRes.fallback?.some((item) => item.objectName === 'F4108')).toBe(true)
+    }
+
+    // Replay real live F00950W ORCH UDO View Security denial (`GET /jderest/discover` returns `{}`)
+    const discoverDenied = loadFixture('stacks--ais-discover-denied-live--ordinary--unknown.json')
+    expect(parseDiscoverResponse(discoverDenied)).toEqual([])
   })
 })

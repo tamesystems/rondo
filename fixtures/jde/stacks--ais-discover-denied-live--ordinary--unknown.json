@@ -1,0 +1,10 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_DISCOVER_DENIED_LIVE",
+  "kind": "ordinary",
+  "expected": "unknown",
+  "status": 200,
+  "capturedAt": "2026-12-29T12:07:00.000Z",
+  "environment": "JPS920",
+  "response": {}
+}
