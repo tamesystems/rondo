@@ -375,6 +375,7 @@ interface CanvasStageOptions {
   readonly onToggleDockedPreview?: (() => void) | undefined
   readonly onToggleDrawerContext?: (() => void) | undefined
   readonly onCanvasHostRef: (el: HTMLElement) => void
+  readonly moveSelectedAnchor: { current: HTMLButtonElement | undefined }
   readonly onSelect: (next: StackSelection) => void
   readonly onDragPointerDown: (
     target: StackDragTarget,
@@ -1088,12 +1089,12 @@ function renderCanvasControlStrip(options: {
   readonly onToggleDockedPreview?: (() => void) | undefined
   readonly onToggleDrawerContext?: (() => void) | undefined
   readonly onMoveSelected?: ((anchor: HTMLElement) => void) | undefined
+  readonly moveSelectedAnchor: { current: HTMLButtonElement | undefined }
   readonly moveSelectedDisabled?: boolean | undefined
 }): RemixNode {
   const { viewport, scenario, measuredFrameWidth, controlWidth } = options
   const narrowCafeOne =
     viewport === 'cafeone' && measuredFrameWidth !== undefined && measuredFrameWidth < CAFEONE_WIDTH
-  let moveAnchorEl: HTMLButtonElement | undefined
   return (
     <div
       mix={[canvasControlStrip, observeWidth(options.onControlWidth)]}
@@ -1118,11 +1119,11 @@ function renderCanvasControlStrip(options: {
             disabled={options.moveSelectedDisabled === true}
             ariaLabel="Move selected item to…"
             buttonRef={(el) => {
-              moveAnchorEl = el
+              options.moveSelectedAnchor.current = el
             }}
             onPress={() => {
-              if (moveAnchorEl !== undefined) {
-                options.onMoveSelected?.(moveAnchorEl)
+              if (options.moveSelectedAnchor.current !== undefined) {
+                options.onMoveSelected?.(options.moveSelectedAnchor.current)
               }
             }}
           >
@@ -1405,6 +1406,7 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
         onToggleDockedPreview: opts.onToggleDockedPreview,
         onToggleDrawerContext: opts.onToggleDrawerContext,
         onMoveSelected: moveSelected.onMoveSelected,
+        moveSelectedAnchor: opts.moveSelectedAnchor,
         moveSelectedDisabled: moveSelected.disabled,
       })}
       <div mix={[canvasWorkSplit, isSplitPreview ? canvasWorkSplitOpen : undefined]}>
@@ -1801,6 +1803,7 @@ interface StudioState {
   dragGuard: ScopedAsyncGuard
   scriptLintGuard: ScopedAsyncGuard
   canvasHostEl: HTMLElement | undefined
+  moveSelectedAnchor: { current: HTMLButtonElement | undefined }
   canvasProbeRender: ((candidateSpec: StackSpec) => RemixNode) | undefined
   moveMenu: StudioMoveMenuState | undefined
   moveAnnouncement: string | undefined
@@ -1930,6 +1933,7 @@ function createInitialStudioState(props?: Partial<VisualStudioProps>): StudioSta
     dragGuard: createScopedAsyncGuard(),
     scriptLintGuard: createScopedAsyncGuard(),
     canvasHostEl: undefined,
+    moveSelectedAnchor: { current: undefined },
     canvasProbeRender: undefined,
     moveMenu: undefined,
     moveAnnouncement: undefined,
@@ -3925,6 +3929,7 @@ function buildCanvasStageOptions(
     onCanvasHostRef: (el) => {
       st.canvasHostEl = el
     },
+    moveSelectedAnchor: st.moveSelectedAnchor,
     onSelect: setSelection,
     onDragPointerDown: (target, event, sourceEl) =>
       startCanvasDragSession({

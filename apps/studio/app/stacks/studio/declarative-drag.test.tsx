@@ -1,43 +1,14 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { describe, expect, it } from 'vite-plus/test'
 
 import {
   applyStackPatch,
-  dragTargetKey,
   enumerateDragCandidates,
   HELD_ORDERS_STACK,
   type StackDragTarget,
 } from '@tamesystems/rondo-stacks'
 
-import {
-  createDomSampler,
-  d,
-  pickClosestId,
-  startDeclarativeDrag,
-  type Candidate,
-} from './declarative-drag.ts'
-
-afterEach(() => {
-  document.body.innerHTML = ''
-})
-
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
-}
-
-function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
-}
+import { pickClosestId } from './declarative-drag.ts'
 
 describe('Declarative Dragging (D2) engine', () => {
   it('enumerates valid candidate StackSpecs for fields, columns, blocks, and cards', () => {
@@ -135,140 +106,5 @@ describe('Declarative Dragging (D2) engine', () => {
     expect(pickClosestId(points, { x: 240, y: 40 }, 'slot-0', 6)).toBe('slot-1')
     // Dragging down into row 2 picks slot-2 cleanly
     expect(pickClosestId(points, { x: 110, y: 130 }, 'slot-1', 6)).toBe('slot-2')
-  })
-
-  it('runs speculative Remix 3 sampling, floats under pointer, commits on drop, and cancels on Escape', () => {
-    const host = document.createElement('div')
-    const source = document.createElement('div')
-    const dragKey = dragTargetKey({
-      kind: 'field',
-      cardId: 'search',
-      formId: 'filter-form',
-      fieldId: 'branch',
-    })
-    source.setAttribute('data-drag-id', dragKey)
-    host.append(source)
-    document.body.append(host)
-
-    // Stub rects for host, source, and speculative probe slots (slot-0 at x=0, slot-1 at x=300)
-    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 200))
-    vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 200, 60))
-
-    const candidates: readonly Candidate<{ readonly id: string }, string>[] = [
-      { id: 'slot-0', label: 'Slot 0', move: null, state: () => 'first' },
-      { id: 'slot-1', label: 'Slot 1', move: { id: 'slot-1' }, state: () => 'second' },
-    ]
-    const spec = d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin')
-    expect(spec.floating).toBe(true)
-
-    const rectSpy = vi
-      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-      .mockImplementation(function (this: HTMLElement) {
-        const slotAttr = this.getAttribute('data-test-slot')
-        if (slotAttr === 'first') {
-          return makeRect(-10000, 0, 200, 60)
-        }
-        if (slotAttr === 'second') {
-          return makeRect(-9700, 0, 200, 60)
-        }
-        if (this.style.left === '-10000px') {
-          return makeRect(-10000, 0, 600, 200)
-        }
-        return makeRect(0, 0, 600, 200)
-      })
-    const renderCandidate = (state: string) => (
-      <div data-drag-id={dragKey} data-test-slot={state}>
-        {state}
-      </div>
-    )
-    const sampler = createDomSampler<{ readonly id: string }, string>({
-      hostEl: host,
-      dragKey,
-      renderCandidate,
-    })
-
-    const onPreview = vi.fn()
-    const onCommit = vi.fn()
-    const onCancel = vi.fn()
-
-    // 1. Sub-threshold click (< 4px) never triggers drag
-    startDeclarativeDrag({
-      event: pointerEvent('pointerdown', 50, 30),
-      sourceEl: source,
-      hostEl: host,
-      dragKey,
-      candidates,
-      sampler,
-      dragSpec: spec,
-      onPreview,
-      onCommit,
-      onCancel,
-    })
-    window.dispatchEvent(pointerEvent('pointermove', 52, 30))
-    window.dispatchEvent(pointerEvent('pointerup', 52, 30))
-    expect(onPreview).not.toHaveBeenCalled()
-    expect(onCommit).not.toHaveBeenCalled()
-
-    // 2. Dragging across to slot-1 floats the clone, previews 'second', and commits on pointerup
-    startDeclarativeDrag({
-      event: pointerEvent('pointerdown', 50, 30),
-      sourceEl: source,
-      hostEl: host,
-      dragKey,
-      candidates,
-      sampler,
-      dragSpec: spec,
-      onPreview,
-      onCommit,
-      onCancel,
-    })
-    window.dispatchEvent(pointerEvent('pointermove', 340, 30))
-    expect(document.querySelector('[data-drag-floating="true"]')).not.toBeNull()
-    expect(onPreview).toHaveBeenLastCalledWith('second', dragKey)
-
-    window.dispatchEvent(pointerEvent('pointerup', 340, 30))
-    expect(document.querySelector('[data-drag-floating="true"]')).toBeNull()
-    expect(onCommit).toHaveBeenCalledWith('second', { id: 'slot-1' })
-
-    // The drop suppresses only a click on the dragged source element; unrelated clicks pass through.
-    const clickTarget = document.createElement('button')
-    document.body.append(clickTarget)
-    const bubbleClicks = vi.fn()
-    window.addEventListener('click', bubbleClicks)
-    const unrelatedClick = new MouseEvent('click', { bubbles: true, cancelable: true })
-    clickTarget.dispatchEvent(unrelatedClick)
-    expect(unrelatedClick.defaultPrevented).toBe(false)
-    expect(bubbleClicks).toHaveBeenCalledTimes(1)
-    const suppressedClick = new MouseEvent('click', { bubbles: true, cancelable: true })
-    source.dispatchEvent(suppressedClick)
-    expect(suppressedClick.defaultPrevented).toBe(true)
-    expect(bubbleClicks).toHaveBeenCalledTimes(1)
-    const nextClick = new MouseEvent('click', { bubbles: true, cancelable: true })
-    source.dispatchEvent(nextClick)
-    expect(nextClick.defaultPrevented).toBe(false)
-    expect(bubbleClicks).toHaveBeenCalledTimes(2)
-    window.removeEventListener('click', bubbleClicks)
-
-    // 3. Pressing Escape mid-drag cancels cleanly without committing
-    onCommit.mockClear()
-    startDeclarativeDrag({
-      event: pointerEvent('pointerdown', 50, 30),
-      sourceEl: source,
-      hostEl: host,
-      dragKey,
-      candidates,
-      sampler,
-      dragSpec: spec,
-      onPreview,
-      onCommit,
-      onCancel,
-    })
-    window.dispatchEvent(pointerEvent('pointermove', 340, 30))
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    expect(document.querySelector('[data-drag-floating="true"]')).toBeNull()
-    expect(onCancel).toHaveBeenCalledTimes(1)
-    expect(onCommit).not.toHaveBeenCalled()
-
-    rectSpy.mockRestore()
   })
 })

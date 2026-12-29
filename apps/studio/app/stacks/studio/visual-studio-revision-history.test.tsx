@@ -111,41 +111,6 @@ function findButtonByAria(container: ParentNode, label: string): HTMLButtonEleme
   )
 }
 
-function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
-}
-
-function rectOf(left: number, top = 100, width = 80, height = 32): DOMRect {
-  return {
-    x: left,
-    y: top,
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    toJSON: () => ({}),
-  } as DOMRect
-}
-
-function stubCardDragRects(): void {
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    const key = this.dataset?.['dragId']
-    if (key === 'card:card-a' || key === 'card:card-b') {
-      const parent = this.parentElement
-      const siblings = parent
-        ? Array.from(parent.querySelectorAll<HTMLElement>('[data-drag-id^="card:"]'))
-        : []
-      const idx = Math.max(0, siblings.indexOf(this))
-      return rectOf((idx + 1) * 100, 100, 80, 32)
-    }
-    return rectOf(0, 0, 600, 400)
-  })
-}
-
 function mountControlledStudio(
   initialSpec: StackSpec,
   options: {
@@ -320,65 +285,6 @@ describe('Studio Slice 3A-2: unified revision guard, unified history, and copy-t
     deferredUnmount.resolve({ requestedItems: [{ szDict: 'LITM', colTitle: '2nd Item Number' }] })
     await flushUi()
     expect(studio3.onChange).not.toHaveBeenCalled()
-  })
-
-  it('AT2: clears dragPreviewSpec and activeDragId immediately on stack switch or revision advance mid-drag and ignores subsequent drag callbacks', () => {
-    stubCardDragRects()
-    const specA = baseSpec('stack-a', 'Stack Alpha')
-    const studio = mountControlledStudio(specA)
-    cleanups.push(studio.dispose)
-
-    const pillA = studio.container.querySelector<HTMLElement>('[data-drag-id="card:card-a"]')
-    expect(pillA).not.toBeNull()
-    pillA?.dispatchEvent(pointerEvent('pointerdown', 120, 110))
-    window.dispatchEvent(pointerEvent('pointermove', 220, 110))
-    studio.root.flush()
-
-    // Drag preview is active for stack-a; now switch to stack-b mid-drag
-    const specB: StackSpec = {
-      version: 1,
-      meta: { id: 'stack-b', title: 'Stack Gamma Doc' },
-      initialCard: 'card-g',
-      initialState: {},
-      orchestrations: {},
-      cards: [{ id: 'card-g', title: 'Card Gamma', blocks: [] }],
-    }
-    studio.rerender(specB)
-
-    // Canvas must immediately show Stack Gamma Doc / Card Gamma, never Stack Alpha's dragPreviewSpec
-    expect(studio.container.textContent).toContain('Stack Gamma Doc')
-    expect(studio.container.textContent).not.toContain('Card Alpha')
-    expect(studio.container.querySelector('[data-drag-active="true"]')).toBeNull()
-
-    // Subsequent pointermove / pointerup from the old drag must not repaint Stack Alpha or commit
-    window.dispatchEvent(pointerEvent('pointermove', 120, 110))
-    window.dispatchEvent(pointerEvent('pointerup', 120, 110))
-    studio.root.flush()
-    expect(studio.container.textContent).toContain('Stack Gamma Doc')
-    expect(studio.container.textContent).not.toContain('Card Alpha')
-    expect(studio.onChange).not.toHaveBeenCalled()
-
-    // Same-document revision advance mid-drag also clears drag preview and ignores further pointermove
-    studio.rerender(specA)
-    const pillA2 = studio.container.querySelector<HTMLElement>('[data-drag-id="card:card-a"]')
-    pillA2?.dispatchEvent(pointerEvent('pointerdown', 120, 110))
-    window.dispatchEvent(pointerEvent('pointermove', 220, 110))
-    studio.root.flush()
-
-    const editedA: StackSpec = {
-      ...specA,
-      meta: { ...specA.meta, title: 'Stack Alpha Mid-Drag Edit' },
-    }
-    studio.rerender(editedA)
-    expect(studio.container.textContent).toContain('Stack Alpha Mid-Drag Edit')
-    expect(studio.container.querySelector('[data-drag-active="true"]')).toBeNull()
-
-    window.dispatchEvent(pointerEvent('pointermove', 220, 110))
-    studio.root.flush()
-    expect(studio.container.textContent).toContain('Stack Alpha Mid-Drag Edit')
-    window.dispatchEvent(pointerEvent('pointerup', 220, 110))
-    studio.root.flush()
-    expect(studio.onChange).not.toHaveBeenCalled()
   })
 
   it('AT3: clears stale scriptFindings immediately when script is edited or stack switches to another non-empty script while lint is pending', async () => {

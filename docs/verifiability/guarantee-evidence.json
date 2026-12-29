@@ -3850,23 +3850,23 @@
       "evidence": {
         "tests": [
           {
-            "file": "apps/studio/app/stacks/studio/declarative-drag.test.tsx",
+            "file": "apps/studio/app/stacks/studio/declarative-drag.browser.test.tsx",
             "name": "runs speculative Remix 3 sampling, floats under pointer, commits on drop, and cancels on Escape"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "commits the shown card move and preserves every stored field"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "commits the shown block move and preserves every stored field"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "commits the shown field move and preserves every stored field"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "commits the shown column move and preserves every stored field"
           },
           {
@@ -3951,23 +3951,23 @@
             "name": "D2 Declarative Dragging candidates never lose, duplicate, or cycle steps across root & Rule branches"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "compares pointer, Move to... and keyboard card commands"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "compares pointer, Move to... and keyboard block commands"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "compares pointer, Move to... and keyboard field commands"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "compares pointer, Move to... and keyboard column commands"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "keyboard shortcuts choose only commands declared by the pointer drag"
           },
           {
@@ -3979,11 +3979,11 @@
             "name": "picks neighbouring candidates in one lane and reports the edge"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "offers the same Move to... menu from the visible canvas control and block toolbar"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "keyboard Alt+ArrowDown picks the neighbouring candidate in the same lane"
           },
           {
@@ -4140,19 +4140,19 @@
             "name": "conserves exact action multiset and supports reversible reordering across all drag candidates"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "commits the shown card move and preserves every stored field"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "commits the shown block move and preserves every stored field"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "commits the shown field move and preserves every stored field"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "commits the shown column move and preserves every stored field"
           },
           {
@@ -4244,19 +4244,19 @@
             "name": "requires every orchestrator edit commit to pass one checked commit API with a revision ticket and current-document updater"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "refuses a stale card pill drag after the document changes"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "refuses a stale column drag after the document changes"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "refuses a stale menu edit after the document changes"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "refuses a stale keyboard edit from an open Move to... menu"
           },
           {
@@ -4380,7 +4380,7 @@
             "name": "AT1: discards stale onGenerateCard after stack edit, stack switch, or unmount and surfaces notice when mounted"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-revision-history.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves.browser.test.tsx",
             "name": "AT2: clears dragPreviewSpec and activeDragId immediately on stack switch or revision advance mid-drag and ignores subsequent drag callbacks"
           },
           {
@@ -4468,35 +4468,35 @@
             "name": "unmounts mid-drag without leaving listeners or committing"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "leaves zero listeners, timers, frames and probes after drop"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "leaves zero listeners, timers, frames and probes after escape"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "leaves zero listeners, timers, frames and probes after pointercancel"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "leaves zero listeners, timers, frames and probes after outside release"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "leaves zero listeners, timers, frames and probes after window blur"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "leaves zero listeners, timers, frames and probes after window resize"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "leaves zero resources after a menu edit and cancel"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "failing control: the resource ledger detects a leaked listener and timer"
           },
           {
@@ -4508,7 +4508,7 @@
             "name": "E5 leaves the listener, timer, frame and probe ledger clean after every ending"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "keeps post-drag click suppression scoped across studios and still swallows the dragged source click"
           },
           {
@@ -4536,19 +4536,19 @@
             "name": "emits zero commands when clicking the already-selected step"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "records one command for a changed pointer drag and none for no-op, origin or cancel"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "records one command for a menu choice and one for a keyboard choice"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "offers the same Move to... menu from the visible canvas control and block toolbar"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "keyboard Alt+ArrowDown picks the neighbouring candidate in the same lane"
           },
           {
@@ -4668,19 +4668,19 @@
             "name": "passes when the local export renders with zero mutations"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "sends zero requests during design, preview and sampling"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "sends zero requests when the canvas is in the sandbox simulation scenario"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-probe.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-probe.browser.test.tsx",
             "name": "sends zero requests during probe sampling and preview"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-probe.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-probe.browser.test.tsx",
             "name": "stays within the committed probe-render ceiling for every item kind"
           }
         ],
@@ -4712,15 +4712,15 @@
             "name": "commits the target chosen at the grabbed point at 115% zoom"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "commits the candidate nearest the grabbed point at the only supported scale"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-moves.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-moves-contract.browser.test.tsx",
             "name": "states why VisualStudio zoom cases do not apply"
           },
           {
-            "file": "apps/studio/app/stacks/studio/visual-studio-probe.test.tsx",
+            "file": "apps/studio/app/stacks/studio/visual-studio-probe.browser.test.tsx",
             "name": "renders the probe exactly like the canvas for scenario, viewport and preview data"
           },
           {

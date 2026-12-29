@@ -176,6 +176,7 @@ function mountStudio(
     container,
     root,
     onChange,
+    rerender: render,
     currentSpec: () => latestSpec,
     dispose,
   }
@@ -585,5 +586,90 @@ describe('VisualStudio pointer drag, Escape cancel, keyboard moves & focus in re
     const reopened = studio.container.querySelector<HTMLElement>('aside[aria-label="Inspector"]')!
     expect(reopened).not.toBeNull()
     expect(reopened.textContent).toContain('Alpha Name')
+  })
+
+  it('AT2: clears dragPreviewSpec and activeDragId immediately on stack switch or revision advance mid-drag and ignores subsequent drag callbacks', async () => {
+    await page.viewport(1360, 860)
+    const specA: StackSpec = {
+      version: 1,
+      meta: { id: 'stack-a', title: 'Stack Alpha' },
+      initialCard: 'card-a',
+      initialState: { query: '' },
+      orchestrations: {},
+      cards: [
+        {
+          id: 'card-a',
+          title: 'Card Alpha',
+          blocks: [],
+        },
+        {
+          id: 'card-b',
+          title: 'Card Beta',
+          blocks: [],
+        },
+      ],
+    }
+    const studio = mountStudio(specA, { focusMode: false })
+    await waitForStudioSettled(studio.container)
+
+    const pillA = studio.container.querySelector<HTMLElement>('[data-drag-id="card:card-a"]')!
+    const pillB = studio.container.querySelector<HTMLElement>('[data-drag-id="card:card-b"]')!
+    expect(pillA).not.toBeNull()
+    expect(pillB).not.toBeNull()
+    const startA = centerOf(pillA)
+    const destB = centerOf(pillB)
+    pillA.dispatchEvent(pointerEvent('pointerdown', startA.x, startA.y))
+    window.dispatchEvent(pointerEvent('pointermove', destB.x, destB.y))
+    studio.root.flush()
+
+    // Drag preview is active for stack-a; now switch to stack-b mid-drag
+    const specB: StackSpec = {
+      version: 1,
+      meta: { id: 'stack-b', title: 'Stack Gamma Doc' },
+      initialCard: 'card-g',
+      initialState: {},
+      orchestrations: {},
+      cards: [{ id: 'card-g', title: 'Card Gamma', blocks: [] }],
+    }
+    studio.rerender(specB)
+
+    // Canvas must immediately show Stack Gamma Doc / Card Gamma, never Stack Alpha's dragPreviewSpec
+    expect(studio.container.textContent).toContain('Stack Gamma Doc')
+    expect(studio.container.textContent).not.toContain('Card Alpha')
+    expect(studio.container.querySelector('[data-drag-active="true"]')).toBeNull()
+
+    // Subsequent pointermove / pointerup from the old drag must not repaint Stack Alpha or commit
+    window.dispatchEvent(pointerEvent('pointermove', startA.x, startA.y))
+    window.dispatchEvent(pointerEvent('pointerup', startA.x, startA.y))
+    studio.root.flush()
+    expect(studio.container.textContent).toContain('Stack Gamma Doc')
+    expect(studio.container.textContent).not.toContain('Card Alpha')
+    expect(studio.onChange).not.toHaveBeenCalled()
+
+    // Same-document revision advance mid-drag also clears drag preview and ignores further pointermove
+    studio.rerender(specA)
+    await nextFrames(2)
+    const pillA2 = studio.container.querySelector<HTMLElement>('[data-drag-id="card:card-a"]')!
+    const pillB2 = studio.container.querySelector<HTMLElement>('[data-drag-id="card:card-b"]')!
+    const startA2 = centerOf(pillA2)
+    const destB2 = centerOf(pillB2)
+    pillA2.dispatchEvent(pointerEvent('pointerdown', startA2.x, startA2.y))
+    window.dispatchEvent(pointerEvent('pointermove', destB2.x, destB2.y))
+    studio.root.flush()
+
+    const editedA: StackSpec = {
+      ...specA,
+      meta: { ...specA.meta, title: 'Stack Alpha Mid-Drag Edit' },
+    }
+    studio.rerender(editedA)
+    expect(studio.container.textContent).toContain('Stack Alpha Mid-Drag Edit')
+    expect(studio.container.querySelector('[data-drag-active="true"]')).toBeNull()
+
+    window.dispatchEvent(pointerEvent('pointermove', destB2.x, destB2.y))
+    studio.root.flush()
+    expect(studio.container.textContent).toContain('Stack Alpha Mid-Drag Edit')
+    window.dispatchEvent(pointerEvent('pointerup', destB2.x, destB2.y))
+    studio.root.flush()
+    expect(studio.onChange).not.toHaveBeenCalled()
   })
 })

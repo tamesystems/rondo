@@ -1,6 +1,6 @@
-// @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { page } from 'vite-plus/test/browser'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
@@ -14,16 +14,6 @@ import {
 import { installDragResourceLedger, type DragResourceLedger } from '@tamesystems/rondo-ui/testing'
 
 import { VisualStudio } from './VisualStudio.tsx'
-
-// oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
-const insertRule = CSSStyleSheet.prototype.insertRule
-CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
-  try {
-    return insertRule.call(this, rule, index)
-  } catch {
-    return 0
-  }
-}
 
 interface DragSpyState {
   pointerMoves: unknown[][]
@@ -68,22 +58,18 @@ vi.mock('./declarative-drag.ts', async (importOriginal) => {
   }
 })
 
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
-}
-
 function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
+  return new PointerEvent(type, {
+    clientX,
+    clientY,
+    button,
+    buttons: type === 'pointerup' ? 0 : 1,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  })
 }
 
 function keyEvent(key: string, options: KeyboardEventInit = {}): KeyboardEvent {
@@ -94,49 +80,28 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-function probeHostOf(element: HTMLElement): HTMLElement | undefined {
-  let current: HTMLElement | null = element
-  while (current !== null) {
-    if (current.style.position === 'fixed' && current.style.left === '-10000px') {
-      return current
-    }
-    current = current.parentElement
-  }
-  return undefined
-}
-
-function dragKindPrefix(dragKey: string): string {
-  return `${dragKey.split(':')[0]}:`
-}
-
-function stubDragRects(dragKey: string): void {
-  const prefix = dragKindPrefix(dragKey)
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    const probe = probeHostOf(this)
-    const dragId = this.getAttribute('data-drag-id')
-    if (probe !== undefined) {
-      if (this === probe) {
-        return makeRect(-10000, 0, 800, 800)
+function nextFrames(count = 3): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
       }
-      if (dragId === dragKey) {
-        const siblings = Array.from(
-          probe.querySelectorAll<HTMLElement>(`[data-drag-id^="${prefix}"]`),
-        )
-        const index = siblings.indexOf(this)
-        return makeRect(-10000 + (index + 1) * 100, 100, 80, 40)
-      }
-      return makeRect(-10000, 100, 0, 0)
     }
-    if (dragId === dragKey) {
-      return makeRect(100, 100, 80, 40)
-    }
-    if (this.querySelector(`[data-drag-id="${dragKey}"]`) !== null) {
-      return makeRect(0, 0, 800, 600)
-    }
-    return makeRect(0, 0, 0, 0)
+    requestAnimationFrame(tick)
   })
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function centerOf(el: HTMLElement): { x: number; y: number } {
+  const rect = el.getBoundingClientRect()
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
 }
 
 function fixture(): StackSpec {
@@ -346,8 +311,8 @@ interface CaseKind {
   readonly name: 'card' | 'block' | 'field' | 'column'
   readonly target: StackDragTarget
   readonly dragKey: string
-  readonly targetDomIndex: number
-  readonly targetCandidateId: string
+  readonly targetDragKey: string
+  readonly targetEdge?: 'bottom' | 'center'
   readonly expected: (spec: StackSpec) => StackSpec
   readonly command: Record<string, unknown>
   readonly commands: readonly Record<string, unknown>[]
@@ -361,8 +326,7 @@ function cases(): readonly CaseKind[] {
       name: 'card',
       target: { kind: 'card', cardId: 'card-a' },
       dragKey: 'card:card-a',
-      targetDomIndex: 1,
-      targetCandidateId: 'slot-1',
+      targetDragKey: 'card:card-b',
       expected: (spec) => moveCardTo(spec, 'card-a', 1),
       command: { op: 'reorderCard', cardId: 'card-a', toIndex: 1 },
       commands: [{ op: 'reorderCard', cardId: 'card-a', toIndex: 1 }],
@@ -373,8 +337,8 @@ function cases(): readonly CaseKind[] {
       name: 'block',
       target: { kind: 'block', cardId: 'card-a', blockId: 'section-a' },
       dragKey: 'block:card-a:section-a',
-      targetDomIndex: 2,
-      targetCandidateId: 'container:root:2',
+      targetDragKey: 'block:card-a:table-a',
+      targetEdge: 'bottom',
       expected: (spec) => moveBlockTo(spec, 'card-a', 'section-a', 2),
       command: {
         op: 'moveBlockToContainer',
@@ -407,8 +371,7 @@ function cases(): readonly CaseKind[] {
       name: 'field',
       target: { kind: 'field', cardId: 'card-a', formId: 'form-a', fieldId: 'field-a' },
       dragKey: 'field:card-a:field-a',
-      targetDomIndex: 1,
-      targetCandidateId: 'form:form-a:1',
+      targetDragKey: 'field:card-a:field-b',
       expected: (spec) => moveFieldTo(spec, 'card-a', 'form-a', 'field-a', 1),
       command: {
         op: 'transferFormField',
@@ -443,8 +406,7 @@ function cases(): readonly CaseKind[] {
       name: 'column',
       target: { kind: 'column', cardId: 'card-a', tableId: 'table-a', columnKey: 'col-a' },
       dragKey: 'column:card-a:table-a:col-a',
-      targetDomIndex: 1,
-      targetCandidateId: 'slot-1',
+      targetDragKey: 'column:card-a:table-a:col-b',
       expected: (spec) => moveColumnTo(spec, 'card-a', 'table-a', 'col-a', 1),
       command: {
         op: 'reorderTableColumn',
@@ -498,12 +460,20 @@ function mountStudio(
   initialSpec: StackSpec,
   options: { readonly enterpriseOne?: EnterpriseOne } = {},
 ): MountedStudio {
+  document.body.style.margin = '0'
   const { client } = createFakeOrchestrationClient(() => ({}))
   const enterpriseOne: EnterpriseOne = options.enterpriseOne ?? {
     client,
     user: { userId: 'VISUAL_STUDIO_TEST', environment: 'JDV920' },
   }
   const container = document.createElement('div')
+  Object.assign(container.style, {
+    width: '1360px',
+    height: '920px',
+    display: 'flex',
+    flexDirection: 'column',
+    boxSizing: 'border-box',
+  })
   document.body.append(container)
   const root = createRoot(container)
   const onChange = vi.fn()
@@ -512,6 +482,7 @@ function mountStudio(
       <VisualStudio
         spec={spec}
         enterpriseOne={enterpriseOne}
+        initialFocusMode={true}
         onChange={(next) => {
           onChange(next)
           render(next)
@@ -533,35 +504,59 @@ function mountStudio(
   }
 }
 
+function dragPoints(
+  studio: MountedStudio,
+  entry: CaseKind,
+): {
+  readonly source: HTMLElement
+  readonly start: { readonly x: number; readonly y: number }
+  readonly target: { readonly x: number; readonly y: number }
+} {
+  const source = studio.container.querySelector<HTMLElement>(`[data-drag-id="${entry.dragKey}"]`)
+  const targetEl = studio.container.querySelector<HTMLElement>(
+    `[data-drag-id="${entry.targetDragKey}"]`,
+  )
+  if (!source) {
+    throw new Error(`Missing drag source ${entry.dragKey}`)
+  }
+  if (!targetEl) {
+    throw new Error(`Missing drag target ${entry.targetDragKey}`)
+  }
+  const sourceRect = source.getBoundingClientRect()
+  const targetRect = targetEl.getBoundingClientRect()
+  const start =
+    entry.name === 'block' ? { x: sourceRect.left + 48, y: sourceRect.top + 18 } : centerOf(source)
+  const target =
+    entry.targetEdge === 'bottom'
+      ? { x: targetRect.left + 48, y: targetRect.bottom - 10 }
+      : centerOf(targetEl)
+  return { source, start, target }
+}
+
 function dragItem(
   studio: MountedStudio,
   _spec: StackSpec,
   entry: CaseKind,
   ending: 'drop' | 'escape' | 'pointercancel' | 'outside' | 'blur' | 'resize' = 'drop',
 ): void {
-  stubDragRects(entry.dragKey)
-  const source = studio.container.querySelector<HTMLElement>(`[data-drag-id="${entry.dragKey}"]`)
-  if (!source) {
-    throw new Error(`Missing drag source ${entry.dragKey}`)
-  }
-  source.dispatchEvent(pointerEvent('pointerdown', 120, 120))
-  const x = (entry.targetDomIndex + 1) * 100 + 20
-  window.dispatchEvent(pointerEvent('pointermove', x, 120))
+  const { source, start, target } = dragPoints(studio, entry)
+  source.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+  window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
   studio.root.flush()
   if (ending === 'drop') {
-    window.dispatchEvent(pointerEvent('pointerup', x, 120))
+    window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
   } else if (ending === 'escape') {
     window.dispatchEvent(keyEvent('Escape'))
   } else if (ending === 'pointercancel') {
-    window.dispatchEvent(pointerEvent('pointercancel', x, 120))
+    window.dispatchEvent(pointerEvent('pointercancel', target.x, target.y))
   } else if (ending === 'blur') {
     window.dispatchEvent(new Event('blur'))
   } else if (ending === 'resize') {
     window.dispatchEvent(new Event('resize'))
   } else {
-    window.dispatchEvent(pointerEvent('pointermove', 2000, 2000))
+    window.dispatchEvent(pointerEvent('pointermove', 5000, 5000))
     studio.root.flush()
-    window.dispatchEvent(pointerEvent('pointerup', 2000, 2000))
+    window.dispatchEvent(pointerEvent('pointerup', 5000, 5000))
   }
   studio.root.flush()
 }
@@ -593,7 +588,7 @@ describe('M10 VisualStudio moves', () => {
   const disposals: (() => void)[] = []
   const ledgers: DragResourceLedger[] = []
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const ledger of ledgers.splice(0)) {
       ledger.restore()
     }
@@ -605,11 +600,15 @@ describe('M10 VisualStudio moves', () => {
     dragSpy.probeRenders = 0
     dragSpy.samplerOpens = 0
     document.body.innerHTML = ''
+    document.body.style.margin = ''
+    await page.viewport(1280, 800)
   })
 
-  function open(initialSpec: StackSpec, options: { enterpriseOne?: EnterpriseOne } = {}) {
+  async function open(initialSpec: StackSpec, options: { enterpriseOne?: EnterpriseOne } = {}) {
+    await page.viewport(1360, 920)
     const studio = mountStudio(initialSpec, options)
     disposals.push(studio.dispose)
+    await nextFrames(4)
     return studio
   }
 
@@ -627,22 +626,16 @@ describe('M10 VisualStudio moves', () => {
     return found
   }
 
-  function assertShownMoveAndContent(entry: CaseKind): void {
+  async function assertShownMoveAndContent(entry: CaseKind): Promise<void> {
     const spec = fixture()
-    const studio = open(spec)
-    stubDragRects(entry.dragKey)
-    const source = studio.container.querySelector<HTMLElement>(`[data-drag-id="${entry.dragKey}"]`)
-    if (!source) {
-      throw new Error(`Missing source ${entry.dragKey}`)
-    }
-    source.dispatchEvent(pointerEvent('pointerdown', 120, 120))
-    const targetX = (entry.targetDomIndex + 1) * 100 + 20
-    window.dispatchEvent(pointerEvent('pointermove', targetX, 120))
+    const studio = await open(spec)
+    const { source, start, target } = dragPoints(studio, entry)
+    source.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+    window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
     studio.root.flush()
-    // Failing control for E1: the release coordinate favors another candidate, but the last
-    // shown candidate must still be committed.
-    const releaseX = targetX + 100
-    window.dispatchEvent(pointerEvent('pointerup', releaseX, 120))
+    // Failing control for E1: the release coordinate favors another candidate (origin),
+    // but the last shown candidate must still be committed.
+    window.dispatchEvent(pointerEvent('pointerup', start.x, start.y))
     studio.root.flush()
     expect(studio.onChange).toHaveBeenCalledTimes(1)
     const committed = studio.onChange.mock.calls[0]?.[0] as StackSpec
@@ -652,9 +645,9 @@ describe('M10 VisualStudio moves', () => {
     expect(entry.untouchedSiblings(committed)).toEqual(entry.untouchedSiblings(spec))
   }
 
-  function assertCandidateCommands(entry: CaseKind): void {
+  async function assertCandidateCommands(entry: CaseKind): Promise<void> {
     const spec = fixture()
-    const pointerStudio = open(spec)
+    const pointerStudio = await open(spec)
     dragItem(pointerStudio, spec, entry, 'drop')
     const pointerCommands = (dragSpy.pointerMoves[0] ?? []).filter(
       (command): command is object => command !== null,
@@ -663,7 +656,7 @@ describe('M10 VisualStudio moves', () => {
     expect(pointerStudio.onChange).toHaveBeenCalledTimes(1)
     expect(pointerStudio.onChange.mock.calls[0]?.[0]).toEqual(entry.expected(spec))
 
-    const menuStudio = open(spec)
+    const menuStudio = await open(spec)
     const menu = openMoveMenu(menuStudio, entry.dragKey)
     const items = menuItems(menu)
     expect(items).toHaveLength(pointerCommands.length)
@@ -678,7 +671,7 @@ describe('M10 VisualStudio moves', () => {
     expect(menuStudio.onChange).toHaveBeenCalledTimes(1)
     expect(menuStudio.onChange.mock.calls[0]?.[0]).toEqual(entry.expected(spec))
 
-    const keyboardStudio = open(spec)
+    const keyboardStudio = await open(spec)
     const menuAgain = openMoveMenu(keyboardStudio, entry.dragKey)
     const keyboardItem = menuItems(menuAgain)[wantedIndex]
     keyboardItem?.focus()
@@ -701,25 +694,19 @@ describe('M10 VisualStudio moves', () => {
   })
 
   describe('E2 declared candidates, one set', () => {
-    it('compares pointer, Move to... and keyboard card commands', () => {
-      assertCandidateCommands(caseOf('card'))
-    })
-    it('compares pointer, Move to... and keyboard block commands', () => {
-      assertCandidateCommands(caseOf('block'))
-    })
-    it('compares pointer, Move to... and keyboard field commands', () => {
-      assertCandidateCommands(caseOf('field'))
-    })
-    it('compares pointer, Move to... and keyboard column commands', () => {
-      assertCandidateCommands(caseOf('column'))
-    })
+    it('compares pointer, Move to... and keyboard card commands', () =>
+      assertCandidateCommands(caseOf('card')))
+    it('compares pointer, Move to... and keyboard block commands', () =>
+      assertCandidateCommands(caseOf('block')))
+    it('compares pointer, Move to... and keyboard field commands', () =>
+      assertCandidateCommands(caseOf('field')))
+    it('compares pointer, Move to... and keyboard column commands', () =>
+      assertCandidateCommands(caseOf('column')))
 
-    it('keyboard Alt+ArrowDown picks the neighbouring candidate in the same lane', () => {
+    it('keyboard Alt+ArrowDown picks the neighbouring candidate in the same lane', async () => {
       const spec = fixture()
-      const studio = open(spec)
+      const studio = await open(spec)
       const card = studio.container.querySelector<HTMLElement>('[data-drag-id="card:card-a"]')
-      const entry = cases().find((item) => item.name === 'card')!
-      stubDragRects(entry.dragKey)
       card?.focus()
       card?.dispatchEvent(keyEvent('ArrowDown', { altKey: true }))
       studio.root.flush()
@@ -736,16 +723,16 @@ describe('M10 VisualStudio moves', () => {
       expect(status?.textContent ?? '').toMatch(/edge|end|last/i)
     })
 
-    it('keyboard shortcuts choose only commands declared by the pointer drag', () => {
+    it('keyboard shortcuts choose only commands declared by the pointer drag', async () => {
       for (const entry of cases()) {
+        dragSpy.pointerMoves = []
         const spec = fixture()
-        const pointerStudio = open(spec)
+        const pointerStudio = await open(spec)
         dragItem(pointerStudio, spec, entry, 'drop')
         const pointerCommands = (dragSpy.pointerMoves[0] ?? []).filter(
           (command): command is object => command !== null,
         )
-        const keyboardStudio = open(spec)
-        stubDragRects(entry.dragKey)
+        const keyboardStudio = await open(spec)
         const item = keyboardStudio.container.querySelector<HTMLElement>(
           `[data-drag-id="${entry.dragKey}"]`,
         )
@@ -765,44 +752,38 @@ describe('M10 VisualStudio moves', () => {
   })
 
   describe('E4 stale commands are refused', () => {
-    it('refuses a stale card pill drag after the document changes', () => {
+    it('refuses a stale card pill drag after the document changes', async () => {
       const spec = fixture()
-      const studio = open(spec)
-      const entry = cases().find((item) => item.name === 'card')!
-      stubDragRects(entry.dragKey)
-      const pill = studio.container.querySelector<HTMLElement>('[data-drag-id="card:card-a"]')
-      pill?.dispatchEvent(pointerEvent('pointerdown', 120, 120))
-      const targetX = (entry.targetDomIndex + 1) * 100 + 20
-      window.dispatchEvent(pointerEvent('pointermove', targetX, 120))
+      const studio = await open(spec)
+      const entry = caseOf('card')
+      const { source, start, target } = dragPoints(studio, entry)
+      source.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+      window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
       studio.root.flush()
       studio.rerender(withCardTitle(spec, 'Changed while dragging'))
-      window.dispatchEvent(pointerEvent('pointerup', targetX, 120))
+      window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
       studio.root.flush()
       expect(studio.onChange).not.toHaveBeenCalled()
     })
 
-    it('refuses a stale column drag after the document changes', () => {
+    it('refuses a stale column drag after the document changes', async () => {
       const spec = fixture()
-      const studio = open(spec)
-      const entry = cases().find((item) => item.name === 'column')!
-      stubDragRects(entry.dragKey)
-      const column = studio.container.querySelector<HTMLElement>(
-        '[data-drag-id="column:card-a:table-a:col-a"]',
-      )
-      column?.dispatchEvent(pointerEvent('pointerdown', 120, 120))
-      const targetX = (entry.targetDomIndex + 1) * 100 + 20
-      window.dispatchEvent(pointerEvent('pointermove', targetX, 120))
+      const studio = await open(spec)
+      const entry = caseOf('column')
+      const { source, start, target } = dragPoints(studio, entry)
+      source.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+      window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
       studio.root.flush()
       studio.rerender(withCardTitle(spec, 'Changed column document'))
-      window.dispatchEvent(pointerEvent('pointerup', targetX, 120))
+      window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
       studio.root.flush()
       expect(studio.onChange).not.toHaveBeenCalled()
     })
 
-    it('refuses a stale menu edit after the document changes', () => {
+    it('refuses a stale menu edit after the document changes', async () => {
       const spec = fixture()
-      const studio = open(spec)
-      const entry = cases().find((item) => item.name === 'column')!
+      const studio = await open(spec)
+      const entry = caseOf('column')
       const menu = openMoveMenu(studio, entry.dragKey)
       studio.rerender(withCardTitle(spec, 'Changed before menu choose'))
       menuItems(menu)[0]?.click()
@@ -810,10 +791,10 @@ describe('M10 VisualStudio moves', () => {
       expect(studio.onChange).not.toHaveBeenCalled()
     })
 
-    it('refuses a stale keyboard edit from an open Move to... menu', () => {
+    it('refuses a stale keyboard edit from an open Move to... menu', async () => {
       const spec = fixture()
-      const studio = open(spec)
-      const entry = cases().find((item) => item.name === 'block')!
+      const studio = await open(spec)
+      const entry = caseOf('block')
       const menu = openMoveMenu(studio, entry.dragKey)
       studio.rerender(withCardTitle(spec, 'Changed before keyboard choose'))
       const item = menuItems(menu)[0]
@@ -829,11 +810,12 @@ describe('M10 VisualStudio moves', () => {
       ending: 'drop' | 'escape' | 'pointercancel' | 'outside' | 'blur' | 'resize',
     ): Promise<void> {
       const spec = fixture()
-      const studio = open(spec)
+      const studio = await open(spec)
       const entry = caseOf('field')
       const ledger = trackLedger()
       dragItem(studio, spec, entry, ending)
-      await flushMicrotasks()
+      await sleep(240)
+      await nextFrames(2)
       studio.root.flush()
       expect(ledger.listeners).toEqual([])
       expect(ledger.pendingTimeouts).toBe(0)
@@ -844,11 +826,7 @@ describe('M10 VisualStudio moves', () => {
           'dragging'
         ],
       ).toBeUndefined()
-      expect(
-        Array.from(document.querySelectorAll<HTMLElement>('*')).filter(
-          (el) => el.style.position === 'fixed' && el.style.left === '-10000px',
-        ),
-      ).toEqual([])
+      expect(document.querySelectorAll('[data-drag-probe="true"]')).toHaveLength(0)
       if (ending === 'drop') {
         expect(studio.onChange).toHaveBeenCalledTimes(1)
       } else {
@@ -869,21 +847,16 @@ describe('M10 VisualStudio moves', () => {
     it('leaves zero listeners, timers, frames and probes after window resize', () =>
       assertCleanEnding('resize'))
 
-    it('keeps post-drag click suppression scoped across studios and still swallows the dragged source click', () => {
+    it('keeps post-drag click suppression scoped across studios and still swallows the dragged source click', async () => {
       const spec = fixture()
-      const first = open(spec)
-      const second = open(spec)
+      const first = await open(spec)
+      const second = await open(spec)
       const entry = caseOf('field')
-      stubDragRects(entry.dragKey)
-      const source = first.container.querySelector<HTMLElement>(`[data-drag-id="${entry.dragKey}"]`)
-      if (!source) {
-        throw new Error('Missing dragged source')
-      }
-      source.dispatchEvent(pointerEvent('pointerdown', 120, 120))
-      const targetX = (entry.targetDomIndex + 1) * 100 + 20
-      window.dispatchEvent(pointerEvent('pointermove', targetX, 120))
+      const { source, start, target } = dragPoints(first, entry)
+      source.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+      window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
       first.root.flush()
-      window.dispatchEvent(pointerEvent('pointerup', targetX, 120))
+      window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
       first.root.flush()
       expect(first.onChange).toHaveBeenCalledTimes(1)
 
@@ -912,12 +885,13 @@ describe('M10 VisualStudio moves', () => {
 
     it('leaves zero resources after a menu edit and cancel', async () => {
       const spec = fixture()
-      const studio = open(spec)
-      const entry = cases().find((item) => item.name === 'card')!
+      const studio = await open(spec)
+      const entry = caseOf('card')
       const ledger = trackLedger()
       openMoveMenu(studio, entry.dragKey)
       window.dispatchEvent(keyEvent('Escape'))
       studio.root.flush()
+      await nextFrames(2)
       expect(studio.container.querySelector('[role="menu"]')).toBeNull()
       expect(ledger.listeners).toEqual([])
       expect(ledger.pendingTimeouts).toBe(0)
@@ -940,35 +914,36 @@ describe('M10 VisualStudio moves', () => {
   })
 
   describe('E6 one gesture, at most one command', () => {
-    it('records one command for a changed pointer drag and none for no-op, origin or cancel', () => {
+    it('records one command for a changed pointer drag and none for no-op, origin or cancel', async () => {
       const spec = fixture()
-      const studio = open(spec)
-      const entry = cases().find((item) => item.name === 'field')!
+      const studio = await open(spec)
+      const entry = caseOf('field')
       dragItem(studio, spec, entry, 'drop')
       expect(studio.onChange).toHaveBeenCalledTimes(1)
 
       studio.onChange.mockClear()
-      stubDragRects(entry.dragKey)
+      await nextFrames(2)
       const source = studio.container.querySelector<HTMLElement>(
         `[data-drag-id="${entry.dragKey}"]`,
       )!
-      source.dispatchEvent(pointerEvent('pointerdown', 120, 120))
-      window.dispatchEvent(pointerEvent('pointermove', 121, 120))
-      window.dispatchEvent(pointerEvent('pointerup', 121, 120))
+      const start = centerOf(source)
+      source.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+      window.dispatchEvent(pointerEvent('pointermove', start.x + 1, start.y))
+      window.dispatchEvent(pointerEvent('pointerup', start.x + 1, start.y))
       studio.root.flush()
       expect(studio.onChange).not.toHaveBeenCalled()
 
-      source.dispatchEvent(pointerEvent('pointerdown', 120, 120))
-      window.dispatchEvent(pointerEvent('pointermove', 120, 120))
+      source.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+      window.dispatchEvent(pointerEvent('pointermove', start.x, start.y))
       window.dispatchEvent(keyEvent('Escape'))
       studio.root.flush()
       expect(studio.onChange).not.toHaveBeenCalled()
     })
 
-    it('records one command for a menu choice and one for a keyboard choice', () => {
+    it('records one command for a menu choice and one for a keyboard choice', async () => {
       const spec = fixture()
-      const studio = open(spec)
-      const entry = cases().find((item) => item.name === 'block')!
+      const studio = await open(spec)
+      const entry = caseOf('block')
       const menu = openMoveMenu(studio, entry.dragKey)
       menuItems(menu)[0]?.click()
       studio.root.flush()
@@ -981,9 +956,9 @@ describe('M10 VisualStudio moves', () => {
       expect(studio.onChange).toHaveBeenCalledTimes(1)
     })
 
-    it('offers the same Move to... menu from the visible canvas control and block toolbar', () => {
+    it('offers the same Move to... menu from the visible canvas control and block toolbar', async () => {
       const spec = fixture()
-      const studio = open(spec)
+      const studio = await open(spec)
       const visibleButton = studio.container.querySelector<HTMLButtonElement>(
         'button[aria-label="Move selected item to…"]',
       )
@@ -994,7 +969,7 @@ describe('M10 VisualStudio moves', () => {
       const visibleMenu = studio.container.querySelector<HTMLElement>('[role="menu"]')
       expect(visibleMenu).not.toBeNull()
       const visibleCommands = menuCommands(visibleMenu!)
-      expect(visibleCommands).toEqual([cases().find((item) => item.name === 'card')!.command])
+      expect(visibleCommands).toEqual([caseOf('card').command])
       window.dispatchEvent(keyEvent('Escape'))
       studio.root.flush()
       expect(studio.onChange).not.toHaveBeenCalled()
@@ -1010,14 +985,12 @@ describe('M10 VisualStudio moves', () => {
       studio.root.flush()
       const blockMenu = studio.container.querySelector<HTMLElement>('[role="menu"]')
       expect(blockMenu).not.toBeNull()
-      expect(menuCommands(blockMenu!)).toEqual(
-        cases().find((item) => item.name === 'block')!.commands,
-      )
+      expect(menuCommands(blockMenu!)).toEqual(caseOf('block').commands)
     })
 
     it('restores focus to the dragged item after Move to... Escape, menu commit, stale rejection, and Alt+Arrow move', async () => {
       const spec = fixture()
-      const studio = open(spec)
+      const studio = await open(spec)
       const blockKey = 'block:card-a:section-a'
 
       // 1. Shift+F10 -> Escape returns focus to the triggering block.
@@ -1027,7 +1000,7 @@ describe('M10 VisualStudio moves', () => {
       expect(document.activeElement).toBe(firstItem)
       firstItem.dispatchEvent(keyEvent('Escape'))
       studio.root.flush()
-      await flushMicrotasks()
+      await nextFrames(2)
       expect(document.activeElement).toBe(
         studio.container.querySelector<HTMLElement>(`[data-drag-id="${blockKey}"]`),
       )
@@ -1039,7 +1012,7 @@ describe('M10 VisualStudio moves', () => {
       studio.rerender(withCardTitle(spec, 'Changed before menu commit'))
       staleItem.dispatchEvent(keyEvent('Enter'))
       studio.root.flush()
-      await flushMicrotasks()
+      await nextFrames(2)
       expect(studio.onChange).not.toHaveBeenCalled()
       expect(document.activeElement).toBe(
         studio.container.querySelector<HTMLElement>(`[data-drag-id="${blockKey}"]`),
@@ -1051,7 +1024,7 @@ describe('M10 VisualStudio moves', () => {
       commitItem.focus()
       commitItem.dispatchEvent(keyEvent('Enter'))
       studio.root.flush()
-      await flushMicrotasks()
+      await nextFrames(2)
       expect(studio.onChange).toHaveBeenCalledTimes(1)
       expect(document.activeElement).toBe(
         studio.container.querySelector<HTMLElement>(`[data-drag-id="${blockKey}"]`),
@@ -1062,7 +1035,7 @@ describe('M10 VisualStudio moves', () => {
       movedEl.focus()
       movedEl.dispatchEvent(keyEvent('ArrowUp', { altKey: true }))
       studio.root.flush()
-      await flushMicrotasks()
+      await nextFrames(2)
       expect(studio.onChange).toHaveBeenCalledTimes(2)
       expect(document.activeElement).toBe(
         studio.container.querySelector<HTMLElement>(`[data-drag-id="${blockKey}"]`),
@@ -1081,21 +1054,17 @@ describe('M10 VisualStudio moves', () => {
         user: { userId: 'EFFECT_LEDGER', environment: 'JDV920' },
       }
       const spec = fixture()
-      const studio = open(spec, { enterpriseOne })
-      const entry = cases().find((item) => item.name === 'field')!
-      stubDragRects(entry.dragKey)
-      const source = studio.container.querySelector<HTMLElement>(
-        `[data-drag-id="${entry.dragKey}"]`,
-      )!
-      source.dispatchEvent(pointerEvent('pointerdown', 120, 120))
-      window.dispatchEvent(pointerEvent('pointermove', 220, 120))
+      const studio = await open(spec, { enterpriseOne })
+      const { source, start, target } = dragPoints(studio, caseOf('field'))
+      source.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+      window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
       studio.root.flush()
       await flushMicrotasks()
       expect(fetchSpy).not.toHaveBeenCalled()
       expect(calls).toEqual([])
       expect(serviceCalls).toEqual([])
       expect(studio.onChange).not.toHaveBeenCalled()
-      window.dispatchEvent(pointerEvent('pointerup', 220, 120))
+      window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
       studio.root.flush()
       await flushMicrotasks()
       expect(fetchSpy).not.toHaveBeenCalled()
@@ -1118,44 +1087,37 @@ describe('M10 VisualStudio moves', () => {
         user: { userId: 'EFFECT_LEDGER_SANDBOX', environment: 'JDV920' },
       }
       const spec = fixture()
-      const studio = open(spec, { enterpriseOne })
+      const studio = await open(spec, { enterpriseOne })
       const sandboxButton = Array.from(studio.container.querySelectorAll('button')).find(
         (button) => (button.textContent ?? '').trim() === 'Sandbox live',
       )
       expect(sandboxButton).toBeDefined()
       sandboxButton?.click()
       studio.root.flush()
-      const entry = cases().find((item) => item.name === 'field')!
-      stubDragRects(entry.dragKey)
-      const source = studio.container.querySelector<HTMLElement>(
-        `[data-drag-id="${entry.dragKey}"]`,
-      )!
-      source.dispatchEvent(pointerEvent('pointerdown', 120, 120))
-      window.dispatchEvent(pointerEvent('pointermove', 220, 120))
+      await nextFrames(2)
+      const { source, start, target } = dragPoints(studio, caseOf('field'))
+      source.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+      window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
       studio.root.flush()
       await flushMicrotasks()
       expect(fetchSpy).not.toHaveBeenCalled()
       expect(calls).toEqual([])
       expect(serviceCalls).toEqual([])
-      window.dispatchEvent(pointerEvent('pointerup', 220, 120))
+      window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
       studio.root.flush()
       await flushMicrotasks()
     })
   })
 
   describe('E9 nearest state is shown', () => {
-    it('commits the candidate nearest the grabbed point at the only supported scale', () => {
+    it('commits the candidate nearest the grabbed point at the only supported scale', async () => {
       const spec = fixture()
-      const studio = open(spec)
-      const entry = cases().find((item) => item.name === 'column')!
-      stubDragRects(entry.dragKey)
-      const source = studio.container.querySelector<HTMLElement>(
-        `[data-drag-id="${entry.dragKey}"]`,
-      )!
-      source.dispatchEvent(pointerEvent('pointerdown', 120, 120))
-      window.dispatchEvent(pointerEvent('pointermove', 219, 120))
+      const studio = await open(spec)
+      const { source, start, target } = dragPoints(studio, caseOf('column'))
+      source.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+      window.dispatchEvent(pointerEvent('pointermove', target.x - 1, target.y))
       studio.root.flush()
-      window.dispatchEvent(pointerEvent('pointerup', 219, 120))
+      window.dispatchEvent(pointerEvent('pointerup', target.x - 1, target.y))
       studio.root.flush()
       expect(studio.onChange).toHaveBeenCalledTimes(1)
       expect(studio.onChange.mock.calls[0]?.[0]).toEqual(
@@ -1163,11 +1125,11 @@ describe('M10 VisualStudio moves', () => {
       )
     })
 
-    it('states why VisualStudio zoom cases do not apply', () => {
+    it('states why VisualStudio zoom cases do not apply', async () => {
       // VisualStudio has no zoom control or scale transform: supported zoom is exactly 1.
       // Viewport modes are width modes; the probe and drag use that same viewport.
       const spec = fixture()
-      const studio = open(spec)
+      const studio = await open(spec)
       const zoomControls = Array.from(studio.container.querySelectorAll('button')).filter(
         (button) => /zoom|fit width|fit selection/i.test(button.textContent ?? ''),
       )
@@ -1181,9 +1143,9 @@ describe('M10 VisualStudio moves', () => {
       return document.querySelector<HTMLElement>('[data-visual-studio-move-menu="true"]')
     }
 
-    it('offers Move targets, Duplicate, and Delete with Undo toast when right-clicking a field', () => {
+    it('offers Move targets, Duplicate, and Delete with Undo toast when right-clicking a field', async () => {
       const spec = fixture()
-      const studio = open(spec)
+      const studio = await open(spec)
       const fieldEl = studio.container.querySelector<HTMLElement>(
         '[data-drag-id="field:card-a:field-a"]',
       )!
@@ -1236,7 +1198,7 @@ describe('M10 VisualStudio moves', () => {
       expect(undoForm?.kind === 'form' ? undoForm.fields.map((f) => f.id) : []).toContain('field-a')
     })
 
-    it('opens Duplicate and Delete on right-click even when an item has zero move targets', () => {
+    it('opens Duplicate and Delete on right-click even when an item has zero move targets', async () => {
       const spec = fixture()
       const formBlock = spec.cards[0]!.blocks.find((b) => b.id === 'form-a')!
       const singleFieldSpec: StackSpec = {
@@ -1257,7 +1219,7 @@ describe('M10 VisualStudio moves', () => {
           ...spec.cards.slice(1),
         ],
       }
-      const studio = open(singleFieldSpec)
+      const studio = await open(singleFieldSpec)
       const soloField = studio.container.querySelector<HTMLElement>(
         '[data-drag-id="field:card-a:field-a"]',
       )!
@@ -1288,9 +1250,9 @@ describe('M10 VisualStudio moves', () => {
       expect(studio.container.textContent).toContain('Removed button')
     })
 
-    it('offers Duplicate without Delete on cards and keeps Shift+F10 Move to... free of actions', () => {
+    it('offers Duplicate without Delete on cards and keeps Shift+F10 Move to... free of actions', async () => {
       const spec = fixture()
-      const studio = open(spec)
+      const studio = await open(spec)
       const cardPill = studio.container.querySelector<HTMLElement>('[data-drag-id="card:card-a"]')!
       cardPill.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
       studio.root.flush()
@@ -1316,9 +1278,9 @@ describe('M10 VisualStudio moves', () => {
       expect(moveOnlyMenu.querySelector('[data-menu-action="delete"]')).toBeNull()
     })
 
-    it('supports keyboard activation of context menu actions and refuses stale actions', () => {
+    it('supports keyboard activation of context menu actions and refuses stale actions', async () => {
       const spec = fixture()
-      const studio = open(spec)
+      const studio = await open(spec)
       const fieldEl = studio.container.querySelector<HTMLElement>(
         '[data-drag-id="field:card-a:field-a"]',
       )!
