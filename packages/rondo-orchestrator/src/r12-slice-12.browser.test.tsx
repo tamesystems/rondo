@@ -1,7 +1,6 @@
-// @vitest-environment happy-dom
 import { createRoot, type Handle } from 'remix/component'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import { installTestWebLocks } from './test/web-locks.ts'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { page } from 'vite-plus/test/browser'
 
 import { FlowCanvas } from './FlowCanvas.tsx'
 import {
@@ -31,43 +30,47 @@ import {
   testTicket,
 } from './testing.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-CSSStyleSheet.prototype.insertRule = () => 0
-
 const STAGE_METRICS = {
   rowGap: 10,
   laneGap: 16,
   branchGap: 8,
   horizontalPadding: 10,
   laneLabelHeight: 16,
-  cardHeight: 56,
 } as const
-const STAGE_WIDTH = 800
-const HOST_LEFT = 40
-const HOST_TOP = 20
 const GRAB_X = 30
 const GRAB_Y = 18
 
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
-}
-
 function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
+  return new PointerEvent(type, {
+    clientX,
+    clientY,
+    button,
+    buttons: type === 'pointerup' ? 0 : 1,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  })
 }
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 25))
+}
+
+function nextFrames(count = 4): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
 }
 
 function pressKey(
@@ -165,42 +168,23 @@ interface MountedFlow {
 
 const roots: { dispose(): void }[] = []
 const originalConfirm = window.confirm
-const originalInnerWidth = window.innerWidth
 
-function setViewportWidth(width: number): void {
-  Object.defineProperty(window, 'innerWidth', {
-    configurable: true,
-    writable: true,
-    value: width,
-  })
-}
-
-let restoreLocks: (() => void) | undefined
-beforeEach(() => {
-  restoreLocks = installTestWebLocks()
-})
-afterEach(() => {
-  restoreLocks?.()
-  restoreLocks = undefined
+afterEach(async () => {
   for (const root of roots.splice(0)) {
     root.dispose()
   }
   vi.restoreAllMocks()
   window.confirm = originalConfirm
-  setViewportWidth(originalInnerWidth)
   document.body.innerHTML = ''
+  document.body.style.margin = ''
   globalThis.localStorage?.clear()
+  await page.viewport(1280, 800)
 })
 
 async function mountFlow(
   steps: readonly Record<string, unknown>[],
   options?: {
     readonly doc?: OrchestrationWorkbenchDoc | undefined
-    readonly beforeRender?: (context: {
-      readonly doc: OrchestrationWorkbenchDoc
-      readonly keyForId: (id: string) => StepKey
-      readonly tree: () => ReturnType<typeof buildFlowTree>
-    }) => void
     readonly onFocusInspectorFilter?: () => void
     readonly onOpenInsertPalette?: (at: Slot) => void
   },
@@ -221,9 +205,6 @@ async function mountFlow(
   }
   const baseTree = (): ReturnType<typeof buildFlowTree> =>
     buildFlowTree(viewOrchestrationDraft(current).rawSnapshot, current.stepIndex)
-  const tree = (): ReturnType<typeof buildFlowTree> =>
-    buildFlowTree(viewOrchestrationDraft(current).rawSnapshot, current.stepIndex)
-  options?.beforeRender?.({ doc: opened, keyForId, tree })
   const commands: CanvasCommand[] = []
   const outcomes: { readonly command: CanvasCommand; readonly result: string }[] = []
   let updateFlow: (() => void) | undefined
@@ -255,13 +236,20 @@ async function mountFlow(
       )
     }
   }
+  document.body.style.margin = '0'
   const container = document.createElement('div')
+  Object.assign(container.style, {
+    width: '840px',
+    height: '720px',
+    display: 'flex',
+    flexDirection: 'column',
+  })
   document.body.append(container)
   const root = createRoot(container)
   roots.push(root)
   root.render(<ControlledFlow />)
   root.flush()
-  await flushMicrotasks()
+  await nextFrames(4)
   root.flush()
   return {
     container,
@@ -280,79 +268,49 @@ async function mountFlow(
   }
 }
 
-function cardBox(
-  tree: ReturnType<typeof buildFlowTree>,
-  key: StepKey,
-): {
-  readonly x: number
-  readonly y: number
-  readonly width: number
-  readonly height: number
-} {
-  const arrangement = arrangementForWidth(STAGE_WIDTH)
-  const cardWidth = flowCardWidth({ tree, metrics: STAGE_METRICS, width: STAGE_WIDTH, arrangement })
-  const layout = layoutFlow({ tree, metrics: STAGE_METRICS, cardWidth, arrangement })
-  const box = layout.boxes.find((item) => item.ref.kind === 'step' && item.ref.key === key)
-  if (box === undefined) {
-    throw new Error(`Missing layout box for ${key}`)
-  }
-  return box
-}
-
-function stubDragGeometry(
-  sourceKey: StepKey,
-  sourceBox: { readonly x: number; readonly y: number },
-): void {
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    if (
-      this.getAttribute('data-flow-stage-host') === 'true' ||
-      this.getAttribute('data-flow-stage-scroll') === 'true'
-    ) {
-      return makeRect(HOST_LEFT, HOST_TOP, STAGE_WIDTH, 700)
-    }
-    if (this.getAttribute('data-step-key') === sourceKey) {
-      return makeRect(
-        HOST_LEFT + sourceBox.x,
-        HOST_TOP + sourceBox.y,
-        220,
-        STAGE_METRICS.cardHeight,
-      )
-    }
-    return makeRect(0, 0, 0, 0)
-  })
-}
-
 async function dragCommandTo(
   steps: readonly Record<string, unknown>[],
   sourceId: string,
   targetTree: ReturnType<typeof buildFlowTree>,
   doc?: OrchestrationWorkbenchDoc,
 ): Promise<CanvasCommand | undefined> {
-  let sourceKey: StepKey | undefined
-  let sourceBox: { readonly x: number; readonly y: number } | undefined
-  const flow = await mountFlow(steps, {
-    doc,
-    beforeRender: ({ keyForId, tree }) => {
-      sourceKey = keyForId(sourceId)
-      sourceBox = cardBox(tree(), sourceKey)
-      stubDragGeometry(sourceKey, sourceBox)
-    },
-  })
-  if (sourceKey === undefined || sourceBox === undefined) {
-    throw new Error('Expected drag source geometry')
-  }
+  const flow = await mountFlow(steps, { doc })
+  const sourceKey = flow.keyForId(sourceId)
   const sourceCard = stepCard(flow.container, sourceKey)
-  const origin = {
-    x: HOST_LEFT + sourceBox.x + GRAB_X,
-    y: HOST_TOP + sourceBox.y + GRAB_Y,
+  const scrollEl = flow.container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')!
+  const worldEl = flow.container.querySelector<HTMLElement>('[data-flow-stage-world="true"]')!
+  const stageWidth = scrollEl.getBoundingClientRect().width
+  const cardHeight =
+    Number.parseFloat(sourceCard.style.height) || sourceCard.getBoundingClientRect().height
+  const arrangement = arrangementForWidth(stageWidth)
+  const metrics = { ...STAGE_METRICS, cardHeight }
+  const targetCardWidth = flowCardWidth({
+    tree: targetTree,
+    metrics,
+    width: stageWidth,
+    arrangement,
+  })
+  const targetLayout = layoutFlow({
+    tree: targetTree,
+    metrics,
+    cardWidth: targetCardWidth,
+    arrangement,
+  })
+  const targetBox = targetLayout.boxes.find(
+    (item) => item.ref.kind === 'step' && item.ref.key === sourceKey,
+  )
+  if (targetBox === undefined) {
+    throw new Error(`Missing target layout box for ${sourceKey}`)
   }
-  const target = cardBox(targetTree, sourceKey)
+
+  const sourceRect = sourceCard.getBoundingClientRect()
+  const worldRect = worldEl.getBoundingClientRect()
+  const origin = { x: sourceRect.left + GRAB_X, y: sourceRect.top + GRAB_Y }
   const destination = {
-    x: HOST_LEFT + target.x + GRAB_X,
-    y: HOST_TOP + target.y + GRAB_Y,
+    x: worldRect.left + targetBox.x + GRAB_X,
+    y: worldRect.top + targetBox.y + GRAB_Y,
   }
+
   sourceCard.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
   window.dispatchEvent(pointerEvent('pointermove', destination.x, destination.y))
   flow.root.flush()
@@ -447,20 +405,23 @@ async function mountStudio(rows: readonly Record<string, unknown>[]): Promise<{
       return liveWrite.saveUdo(udoType, doc, subType, options)
     },
   }
+  document.body.style.margin = '0'
   const container = document.createElement('div')
+  Object.assign(container.style, { width: '100vw', height: '100vh' })
   document.body.append(container)
   const root = createRoot(container)
   roots.push(root)
   root.render(<OrchestratorStudio studioClient={readClient} studioWriteClient={writeClient} />)
   root.flush()
   await flushMicrotasks()
+  await nextFrames(4)
   root.flush()
   return { container, root, requests, savedDocs }
 }
 
 describe('R12 slice 12 keyboard canvas', () => {
   it('focuses Start when an orchestration opens, and Tab or / reaches the inspector filter', async () => {
-    setViewportWidth(1400)
+    await page.viewport(1400, 820)
     const { container, root } = await mountStudio([
       { id: 'step-a', name: 'Step A', type: 'Notification' },
     ])
@@ -480,7 +441,7 @@ describe('R12 slice 12 keyboard canvas', () => {
   })
 
   it('Tab leaves the canvas for the inspector filter from a selected read-only child', async () => {
-    setViewportWidth(1400)
+    await page.viewport(1400, 820)
     const { container, root } = await mountStudio([
       {
         id: 'service-step',

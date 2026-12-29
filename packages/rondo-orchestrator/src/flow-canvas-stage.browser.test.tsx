@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot, type Handle } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -6,6 +5,7 @@ import { FlowCanvas } from './FlowCanvas.tsx'
 import {
   analyzeOrchestrationGraph,
   applyCanvasCommand,
+  arrangementForWidth,
   buildFlowTree,
   declareMoves,
   flowCardWidth,
@@ -26,9 +26,6 @@ import {
   testTicket,
 } from './testing.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-CSSStyleSheet.prototype.insertRule = () => 0
-
 const STAGE_METRICS = {
   rowGap: 10,
   laneGap: 16,
@@ -36,28 +33,38 @@ const STAGE_METRICS = {
   horizontalPadding: 10,
   laneLabelHeight: 16,
 } as const
-const SAMPLE_CARD_HEIGHT = 60
-
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
-}
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((done) => setTimeout(done, 25))
 }
 
+function nextFrames(count = 4): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
 function pointerEvent(type: string, clientX: number, clientY: number): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button: 0, bubbles: true, cancelable: true })
+  return new PointerEvent(type, {
+    clientX,
+    clientY,
+    button: 0,
+    buttons: type === 'pointerup' ? 0 : 1,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  })
 }
 
 function snapshotOf(opened: OrchestrationWorkbenchDoc): Record<string, unknown> {
@@ -131,10 +138,12 @@ function treeFromDocument(
   return buildFlowTree(doc.rawSnapshot, stepIndex)
 }
 
-function trueBranchMoveTarget(opened: OrchestrationWorkbenchDoc): {
-  readonly x: number
-  readonly y: number
-} {
+function trueBranchMoveTarget(
+  opened: OrchestrationWorkbenchDoc,
+  container: HTMLElement,
+  grabX: number,
+  grabY: number,
+): { readonly x: number; readonly y: number } {
   const keyMove = stepKeyForStepId(opened, 'step-move')
   const tree = buildFlowTree(snapshotOf(opened), opened.stepIndex)
   const keyChild = tree.rows[0]?.trueBranch.rows[0]?.key
@@ -152,13 +161,16 @@ function trueBranchMoveTarget(opened: OrchestrationWorkbenchDoc): {
   if (branchMove === undefined) {
     throw new Error('Expected a true-branch move candidate')
   }
+  const scrollEl = container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')!
+  const worldEl = container.querySelector<HTMLElement>('[data-flow-stage-world="true"]')!
+  const sampleCard = container.querySelector<HTMLElement>('[data-step-key]')!
+  const stageWidth = scrollEl.getBoundingClientRect().width
+  const cardHeight =
+    Number.parseFloat(sampleCard.style.height) || sampleCard.getBoundingClientRect().height
+  const arrangement = arrangementForWidth(stageWidth)
   const branchMetrics = {
-    rowGap: 10,
-    laneGap: 16,
-    branchGap: 8,
-    horizontalPadding: 10,
-    laneLabelHeight: 16,
-    cardHeight: 56,
+    ...STAGE_METRICS,
+    cardHeight,
   }
   const branchTree = branchMove.state()
   const branchLayout = layoutFlow({
@@ -167,10 +179,10 @@ function trueBranchMoveTarget(opened: OrchestrationWorkbenchDoc): {
     cardWidth: flowCardWidth({
       tree: branchTree,
       metrics: branchMetrics,
-      width: 0,
-      arrangement: 'stacked',
+      width: stageWidth,
+      arrangement,
     }),
-    arrangement: 'stacked',
+    arrangement,
   })
   const movedBox = branchLayout.boxes.find(
     (box) => box.ref.kind === 'step' && box.ref.key === keyMove,
@@ -179,7 +191,8 @@ function trueBranchMoveTarget(opened: OrchestrationWorkbenchDoc): {
   if (movedBox === undefined) {
     throw new Error('Expected a moved step box')
   }
-  return { x: movedBox.x + 50, y: movedBox.y + 30 }
+  const worldRect = worldEl.getBoundingClientRect()
+  return { x: worldRect.left + movedBox.x + grabX, y: worldRect.top + movedBox.y + grabY }
 }
 
 describe('R12 slice 10 projected Flow stage', () => {
@@ -191,6 +204,7 @@ describe('R12 slice 10 projected Flow stage', () => {
     }
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+    document.body.style.margin = ''
   })
 
   it('renders one flat list of cards keyed by StepKey in document order with no card nested in another', () => {
@@ -210,6 +224,7 @@ describe('R12 slice 10 projected Flow stage', () => {
     )
     const doc = viewOrchestrationDraft(opened)
     const container = document.createElement('div')
+    Object.assign(container.style, { width: '800px', height: '600px' })
     document.body.append(container)
     const root = createRoot(container)
     roots.push(root)
@@ -296,6 +311,7 @@ describe('R12 slice 10 projected Flow stage', () => {
       }
     }
     const container = document.createElement('div')
+    Object.assign(container.style, { width: '800px', height: '600px' })
     document.body.append(container)
     const root = createRoot(container)
     roots.push(root)
@@ -336,6 +352,7 @@ describe('R12 slice 10 projected Flow stage', () => {
   })
 
   it('positions every layout box from layoutFlow at 600 px lanes and 360 px stacked for every canvas fixture', async () => {
+    document.body.style.margin = '0'
     for (const name of CANVAS_FIXTURE_NAMES) {
       const fixture = loadCanvasFixture(name)
       const rows = fixture.metaData.orchestrationSteps as unknown as readonly Record<
@@ -349,19 +366,14 @@ describe('R12 slice 10 projected Flow stage', () => {
       const doc = viewOrchestrationDraft(opened)
       const tree = treeFromDocument(doc, opened.stepIndex)
       for (const width of [600, 360] as const) {
-        vi.restoreAllMocks()
-        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-          this: HTMLElement,
-        ) {
-          if (this.getAttribute('data-flow-stage-scroll') === 'true') {
-            return makeRect(0, 0, width, 400)
-          }
-          if (this.getAttribute('data-flow-card-sample') === 'true') {
-            return makeRect(0, 0, 220, SAMPLE_CARD_HEIGHT)
-          }
-          return makeRect(0, 0, 0, 0)
-        })
         const container = document.createElement('div')
+        Object.assign(container.style, {
+          width: `${width}px`,
+          height: '400px',
+          display: 'flex',
+          flexDirection: 'column',
+          boxSizing: 'border-box',
+        })
         document.body.append(container)
         const root = createRoot(container)
         roots.push(root)
@@ -374,17 +386,25 @@ describe('R12 slice 10 projected Flow stage', () => {
           />,
         )
         root.flush()
-        await flushMicrotasks()
+        await nextFrames(4)
         root.flush()
-        await flushMicrotasks()
+        await nextFrames(2)
         root.flush()
 
-        const metrics = { ...STAGE_METRICS, cardHeight: SAMPLE_CARD_HEIGHT }
-        const arrangement = width < 480 ? 'stacked' : 'lanes'
+        const scrollEl = container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')!
+        const sampleEl = container.querySelector<HTMLElement>('[data-flow-card-sample="true"]')!
+        const measuredStageWidth = scrollEl.getBoundingClientRect().width
+        const measuredCardHeight = sampleEl.getBoundingClientRect().height
+        expect(measuredStageWidth).toBeGreaterThan(0)
+        expect(measuredCardHeight).toBeGreaterThan(20)
+        // Confirm lanes mode at 600px and stacked mode at 360px.
+        const arrangement = arrangementForWidth(measuredStageWidth)
+        expect(arrangement).toBe(width < 480 ? 'stacked' : 'lanes')
+        const metrics = { ...STAGE_METRICS, cardHeight: measuredCardHeight }
         const expected = layoutFlow({
           tree,
           metrics,
-          cardWidth: flowCardWidth({ tree, metrics, width, arrangement }),
+          cardWidth: flowCardWidth({ tree, metrics, width: measuredStageWidth, arrangement }),
           arrangement,
         })
         expect(container.querySelectorAll('[data-flow-card-sample]')).toHaveLength(1)
@@ -401,10 +421,10 @@ describe('R12 slice 10 projected Flow stage', () => {
             continue
           }
           const actual = renderedBox(element)
-          expect(actual.x, `${name} ${width} ${selector} x`).toBeCloseTo(box.x, 5)
-          expect(actual.y, `${name} ${width} ${selector} y`).toBeCloseTo(box.y, 5)
-          expect(actual.width, `${name} ${width} ${selector} width`).toBeCloseTo(box.width, 5)
-          expect(actual.height, `${name} ${width} ${selector} height`).toBeCloseTo(box.height, 5)
+          expect(actual.x, `${name} ${width} ${selector} x`).toBeCloseTo(box.x, 1)
+          expect(actual.y, `${name} ${width} ${selector} y`).toBeCloseTo(box.y, 1)
+          expect(actual.width, `${name} ${width} ${selector} width`).toBeCloseTo(box.width, 1)
+          expect(actual.height, `${name} ${width} ${selector} height`).toBeCloseTo(box.height, 1)
           if (box.ref.kind === 'step') {
             rendered.push(actual)
           }
@@ -424,12 +444,14 @@ describe('R12 slice 10 projected Flow stage', () => {
           }
         }
         root.dispose()
+        roots.pop()
         container.remove()
       }
     }
   }, 60_000)
 
   it('fits both Rule branches and their visible lane labels inside 968 px and 560 px stages', async () => {
+    document.body.style.margin = '0'
     const opened = openDoc(
       [
         {
@@ -444,19 +466,14 @@ describe('R12 slice 10 projected Flow stage', () => {
     )
     const doc = viewOrchestrationDraft(opened)
     for (const width of [968, 560] as const) {
-      vi.restoreAllMocks()
-      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-        this: HTMLElement,
-      ) {
-        if (this.getAttribute('data-flow-stage-scroll') === 'true') {
-          return makeRect(0, 0, width, 400)
-        }
-        if (this.getAttribute('data-flow-card-sample') === 'true') {
-          return makeRect(0, 0, 220, SAMPLE_CARD_HEIGHT)
-        }
-        return makeRect(0, 0, 0, 0)
-      })
       const container = document.createElement('div')
+      Object.assign(container.style, {
+        width: `${width}px`,
+        height: '440px',
+        display: 'flex',
+        flexDirection: 'column',
+        boxSizing: 'border-box',
+      })
       document.body.append(container)
       const root = createRoot(container)
       roots.push(root)
@@ -469,9 +486,9 @@ describe('R12 slice 10 projected Flow stage', () => {
         />,
       )
       root.flush()
-      await flushMicrotasks()
+      await nextFrames(4)
       root.flush()
-      await flushMicrotasks()
+      await nextFrames(2)
       root.flush()
       const branchCards = [
         container.querySelector<HTMLElement>('[data-step-id="step-t"]'),
@@ -509,7 +526,8 @@ describe('R12 slice 10 projected Flow stage', () => {
     }
   })
 
-  it('keeps distinct keys and each step content in a cross-branch preview with duplicate native step IDs', () => {
+  it('keeps distinct keys and each step content in a cross-branch preview with duplicate native step IDs', async () => {
+    document.body.style.margin = '0'
     const opened = openDoc(
       [
         {
@@ -525,6 +543,7 @@ describe('R12 slice 10 projected Flow stage', () => {
     )
     const doc = viewOrchestrationDraft(opened)
     const container = document.createElement('div')
+    Object.assign(container.style, { width: '800px', height: '600px' })
     document.body.append(container)
     const root = createRoot(container)
     roots.push(root)
@@ -539,11 +558,18 @@ describe('R12 slice 10 projected Flow stage', () => {
       />,
     )
     root.flush()
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 0, 0))
-    const moving = container.querySelector<HTMLElement>('[data-step-id="step-move"]')
+    await nextFrames(4)
+    root.flush()
+
+    const moving = container.querySelector<HTMLElement>('[data-step-id="step-move"]')!
     expect(moving).not.toBeNull()
-    const target = trueBranchMoveTarget(opened)
-    moving?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
+    const movingRect = moving.getBoundingClientRect()
+    const grabX = 50
+    const grabY = 24
+    const target = trueBranchMoveTarget(opened, container, grabX, grabY)
+    moving.dispatchEvent(
+      pointerEvent('pointerdown', movingRect.left + grabX, movingRect.top + grabY),
+    )
     window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
     root.flush()
 
@@ -567,5 +593,7 @@ describe('R12 slice 10 projected Flow stage', () => {
         }
       }
     }
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    root.flush()
   })
 })

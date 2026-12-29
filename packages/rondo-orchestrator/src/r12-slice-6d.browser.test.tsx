@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot, type Handle } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -14,11 +13,23 @@ import {
 import { OrchestratorStudio } from './index.ts'
 import { TEST_EDIT_CONTEXT, openTestOrchestration, testTicket } from './testing.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-CSSStyleSheet.prototype.insertRule = () => 0
-
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 25))
+}
+
+function nextFrames(count = 3): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
 }
 
 function clickButton(container: HTMLElement, text: string, role?: 'tab'): void {
@@ -30,22 +41,23 @@ function clickButton(container: HTMLElement, text: string, role?: 'tab'): void {
   btn?.click()
 }
 
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
+function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
+  return new PointerEvent(type, {
+    clientX,
+    clientY,
+    button,
+    buttons: type === 'pointerup' ? 0 : 1,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  })
 }
 
-function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
+function centerOf(el: HTMLElement): { x: number; y: number } {
+  const rect = el.getBoundingClientRect()
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
 }
 
 async function mountStudio(rows: readonly Record<string, unknown>[]): Promise<{
@@ -100,12 +112,15 @@ async function mountStudio(rows: readonly Record<string, unknown>[]): Promise<{
       return []
     },
   }
+  document.body.style.margin = '0'
   const container = document.createElement('div')
+  Object.assign(container.style, { width: '1200px', height: '760px' })
   document.body.append(container)
   const root = createRoot(container)
   root.render(<OrchestratorStudio studioClient={readClient} />)
   root.flush()
   await flushMicrotasks()
+  await nextFrames(3)
   root.flush()
   return { container, root }
 }
@@ -164,31 +179,15 @@ async function mountDuplicateDrag(docName = 'Duplicate Drag'): Promise<Duplicate
       )
     }
   }
+  document.body.style.margin = '0'
   const container = document.createElement('div')
+  Object.assign(container.style, { width: '640px', height: '480px' })
   document.body.append(container)
   const root = createRoot(container)
   root.render(<ControlledFlow />)
   root.flush()
-  await flushMicrotasks()
+  await nextFrames(4)
   root.flush()
-
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    if (
-      this.getAttribute('data-flow-stage-scroll') === 'true' ||
-      this.getAttribute('data-flow-stage-host') === 'true'
-    ) {
-      return makeRect(0, 0, 600, 400)
-    }
-    if (this.getAttribute('data-step-key') === keyA) {
-      return makeRect(0, 66, 220, 56)
-    }
-    if (this.getAttribute('data-drag-floating') === 'true') {
-      return makeRect(0, 0, 220, 56)
-    }
-    return makeRect(0, 0, 0, 0)
-  })
 
   const cardA = container.querySelector<HTMLElement>(`[data-step-key="${keyA}"]`)
   const cardB = container.querySelector<HTMLElement>(`[data-step-key="${keyB}"]`)
@@ -213,9 +212,15 @@ async function mountDuplicateDrag(docName = 'Duplicate Drag'): Promise<Duplicate
   }
 }
 
-function beginDrag(flow: DuplicateDragFlow, targetY = 150): void {
-  flow.cardA.dispatchEvent(pointerEvent('pointerdown', 30, 84))
-  window.dispatchEvent(pointerEvent('pointermove', 30, targetY))
+function beginDrag(
+  flow: DuplicateDragFlow,
+  mode: 'move-to-b' | 'stay-on-a' = 'move-to-b',
+): { readonly start: { x: number; y: number }; readonly target: { x: number; y: number } } {
+  const start = centerOf(flow.cardA)
+  const target = mode === 'stay-on-a' ? { x: start.x, y: start.y + 8 } : centerOf(flow.cardB)
+  flow.cardA.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+  window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
+  return { start, target }
 }
 
 describe('R12 slice 6d: Flow canvas identifies dragged and paused cards by StepKey', () => {
@@ -227,6 +232,7 @@ describe('R12 slice 6d: Flow canvas identifies dragged and paused cards by StepK
     }
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+    document.body.style.margin = ''
     globalThis.localStorage?.clear()
   })
 
@@ -266,7 +272,7 @@ describe('R12 slice 6d: Flow canvas identifies dragged and paused cards by StepK
     expect(flow.cardA.hasAttribute('data-dragging')).toBe(false)
     expect(flow.cardB.hasAttribute('data-dragging')).toBe(false)
 
-    beginDrag(flow)
+    const { target } = beginDrag(flow)
 
     expect(flow.cardA.getAttribute('data-dragging')).toBe('true')
     expect(flow.cardB.hasAttribute('data-dragging')).toBe(false)
@@ -279,7 +285,7 @@ describe('R12 slice 6d: Flow canvas identifies dragged and paused cards by StepK
     expect(floating[0]?.textContent).not.toContain('Second Duplicate')
     expect(flow.commands).toHaveLength(0)
 
-    window.dispatchEvent(pointerEvent('pointerup', 30, 150))
+    window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
     await flushMicrotasks()
     flow.root.flush()
 
@@ -317,28 +323,27 @@ describe('R12 slice 6d: Flow canvas identifies dragged and paused cards by StepK
       'unmount',
     ] as const
     for (const ending of endings) {
-      vi.restoreAllMocks()
       const flow = await mountDuplicateDrag()
       let disposed = false
       try {
-        beginDrag(flow, ending === 'origin release' ? 90 : 150)
+        const { target } = beginDrag(flow, ending === 'origin release' ? 'stay-on-a' : 'move-to-b')
         expect(
           flow.cardA.getAttribute('data-dragging'),
           `${ending} marks the dragged card during the drag`,
         ).toBe('true')
         if (ending === 'commit') {
-          window.dispatchEvent(pointerEvent('pointerup', 30, 150))
+          window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
         } else if (ending === 'origin release') {
-          window.dispatchEvent(pointerEvent('pointerup', 30, 90))
+          window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
         } else if (ending === 'Escape') {
           window.dispatchEvent(
             new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
           )
         } else if (ending === 'pointercancel') {
-          window.dispatchEvent(pointerEvent('pointercancel', 30, 150))
+          window.dispatchEvent(pointerEvent('pointercancel', target.x, target.y))
         } else if (ending === 'outside release') {
-          window.dispatchEvent(pointerEvent('pointermove', 700, 450))
-          window.dispatchEvent(pointerEvent('pointerup', 700, 450))
+          window.dispatchEvent(pointerEvent('pointermove', 2000, 2000))
+          window.dispatchEvent(pointerEvent('pointerup', 2000, 2000))
         } else if (ending === 'document change') {
           await flow.setDocument(
             openTestOrchestration({
@@ -369,7 +374,6 @@ describe('R12 slice 6d: Flow canvas identifies dragged and paused cards by StepK
         }
         flow.container.remove()
         document.body.innerHTML = ''
-        vi.restoreAllMocks()
         await flushMicrotasks()
       }
     }

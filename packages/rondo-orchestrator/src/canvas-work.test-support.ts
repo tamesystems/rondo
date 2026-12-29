@@ -1,5 +1,7 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import rules16Fixture from '../../../fixtures/orchestrator/canvas/rules-16.json' with { type: 'json' }
+import steps15Fixture from '../../../fixtures/orchestrator/canvas/steps-15.json' with { type: 'json' }
+import steps50Fixture from '../../../fixtures/orchestrator/canvas/steps-50.json' with { type: 'json' }
+import steps200Fixture from '../../../fixtures/orchestrator/canvas/steps-200.json' with { type: 'json' }
 
 import type { CanvasWorkObserver, CanvasStageRenderPhase } from './canvas-work.ts'
 import { parseOrchestrationMetadata, type OrchestrationDocument } from './graph-ir.ts'
@@ -127,18 +129,15 @@ export const CANVAS_FIXTURE_NAMES = ['steps-15', 'steps-50', 'steps-200', 'rules
 
 export type CanvasFixtureName = (typeof CANVAS_FIXTURE_NAMES)[number]
 
+const CANVAS_FIXTURES: Readonly<Record<CanvasFixtureName, CanvasFixtureData>> = {
+  'steps-15': steps15Fixture as unknown as CanvasFixtureData,
+  'steps-50': steps50Fixture as unknown as CanvasFixtureData,
+  'steps-200': steps200Fixture as unknown as CanvasFixtureData,
+  'rules-16': rules16Fixture as unknown as CanvasFixtureData,
+}
+
 export function loadCanvasFixture(name: CanvasFixtureName): CanvasFixtureData {
-  const path = resolve(
-    import.meta.dirname,
-    '..',
-    '..',
-    '..',
-    'fixtures',
-    'orchestrator',
-    'canvas',
-    `${name}.json`,
-  )
-  return JSON.parse(readFileSync(path, 'utf8')) as CanvasFixtureData
+  return structuredClone(CANVAS_FIXTURES[name])
 }
 
 export function canvasFixtureDocument(fixture: CanvasFixtureData): OrchestrationDocument {

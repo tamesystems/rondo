@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -14,29 +13,42 @@ import {
 import { OrchestratorStudio } from './index.ts'
 import type { StudioSingleUdoResponse } from './studio-client.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-CSSStyleSheet.prototype.insertRule = () => 0
-
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 25))
 }
 
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
+function nextFrames(count = 3): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
 }
 
 function pointerEvent(type: string, clientX: number, clientY: number): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button: 0, bubbles: true, cancelable: true })
+  return new PointerEvent(type, {
+    clientX,
+    clientY,
+    button: 0,
+    buttons: type === 'pointerup' ? 0 : 1,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  })
+}
+
+function centerOf(el: HTMLElement): { x: number; y: number } {
+  const rect = el.getBoundingClientRect()
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
 }
 
 function readOnlyChildRows(): readonly Record<string, unknown>[] {
@@ -95,13 +107,16 @@ describe('R12 slice 10c read-only children of non-Rule steps', () => {
     }
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+    document.body.style.margin = ''
   })
 
   it('draws stored children of a non-Rule read-only with no drag and no lane insert control', async () => {
     const opened = openDoc(readOnlyChildRows(), 'ORCH_ReadOnlyChild')
     const doc = viewOrchestrationDraft(opened)
     const commands: CanvasCommand[] = []
+    document.body.style.margin = '0'
     const container = document.createElement('div')
+    Object.assign(container.style, { width: '640px', height: '480px' })
     document.body.append(container)
     const root = createRoot(container)
     roots.push(root)
@@ -117,20 +132,8 @@ describe('R12 slice 10c read-only children of non-Rule steps', () => {
       />,
     )
     root.flush()
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-      this: HTMLElement,
-    ) {
-      if (
-        this.getAttribute('data-flow-stage-scroll') === 'true' ||
-        this.getAttribute('data-flow-stage-host') === 'true'
-      ) {
-        return makeRect(0, 0, 600, 400)
-      }
-      if (this.getAttribute('data-step-id') === 'stored-child') {
-        return makeRect(0, 138, 220, 56)
-      }
-      return makeRect(0, 0, 0, 0)
-    })
+    await nextFrames(4)
+    root.flush()
 
     const child = container.querySelector<HTMLElement>('[data-step-id="stored-child"]')
     expect(child).not.toBeNull()
@@ -163,9 +166,10 @@ describe('R12 slice 10c read-only children of non-Rule steps', () => {
     expect(parentCard?.hasAttribute('data-drag-id')).toBe(true)
     expect(parentCard?.querySelector('[title="Drag step to reorder"]')).not.toBeNull()
 
-    child.dispatchEvent(pointerEvent('pointerdown', 30, 150))
-    window.dispatchEvent(pointerEvent('pointermove', 30, 250))
-    window.dispatchEvent(pointerEvent('pointerup', 30, 250))
+    const start = centerOf(child)
+    child.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+    window.dispatchEvent(pointerEvent('pointermove', start.x, start.y + 100))
+    window.dispatchEvent(pointerEvent('pointerup', start.x, start.y + 100))
     root.flush()
     await flushMicrotasks()
     root.flush()
@@ -223,13 +227,16 @@ describe('R12 slice 10c read-only children of non-Rule steps', () => {
         return []
       },
     }
+    document.body.style.margin = '0'
     const container = document.createElement('div')
+    Object.assign(container.style, { width: '1200px', height: '760px' })
     document.body.append(container)
     const root = createRoot(container)
     roots.push(root)
     root.render(<OrchestratorStudio studioClient={readClient} />)
     root.flush()
     await flushMicrotasks()
+    await nextFrames(3)
     root.flush()
     if (container.textContent?.includes('Show Inspector')) {
       const show = [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) =>

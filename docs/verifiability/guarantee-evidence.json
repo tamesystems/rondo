@@ -3545,19 +3545,19 @@
             "name": "transforms points between world and client coordinates and back at every zoom"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.browser.test.tsx",
             "name": "renders one flat list of cards keyed by StepKey in document order with no card nested in another"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.browser.test.tsx",
             "name": "keeps the same card element and focus through a dispatched cross-branch move"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.browser.test.tsx",
             "name": "positions every layout box from layoutFlow at 600 px lanes and 360 px stacked for every canvas fixture"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.browser.test.tsx",
             "name": "keeps distinct keys and each step content in a cross-branch preview with duplicate native step IDs"
           },
           {
@@ -3581,23 +3581,23 @@
             "name": "leaves the listener, timer, frame and tween ledger clean after every ending"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.browser.test.tsx",
             "name": "local debugger paused on one duplicate native ID marks only that card as paused"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.browser.test.tsx",
             "name": "dragging one of two cards with the same native ID marks only it, floats only it and commits its key"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.browser.test.tsx",
             "name": "clears the dragging mark after every drag ending"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-10c.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-10c.browser.test.tsx",
             "name": "draws stored children of a non-Rule read-only with no drag and no lane insert control"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-10c.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-10c.browser.test.tsx",
             "name": "shows selected read-only child in the inspector without editable fields"
           },
           {
@@ -3609,7 +3609,7 @@
             "name": "fits lanes inside the stage width whenever 220 px cards fit side by side"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.browser.test.tsx",
             "name": "fits both Rule branches and their visible lane labels inside 968 px and 560 px stages"
           },
           {
@@ -3918,7 +3918,7 @@
             "name": "fits lanes inside the stage width whenever 220 px cards fit side by side"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.browser.test.tsx",
             "name": "fits both Rule branches and their visible lane labels inside 968 px and 560 px stages"
           },
           {
@@ -4015,11 +4015,11 @@
             "name": "navigates nodes, branches and one-slot lane moves from the same FlowTree"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.browser.test.tsx",
             "name": "W4: W1 valid case moved across branches by keyboard only and saved field for field"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.browser.test.tsx",
             "name": "E2 offers pointer drag and Move to… the same commands excluding origin"
           },
           {
@@ -4112,7 +4112,7 @@
             "name": "encodes only newly created statements while moving existing ones verbatim"
           },
           {
-            "file": "packages/rondo-orchestrator/src/logic-extension-move-notice.test.tsx",
+            "file": "packages/rondo-orchestrator/src/logic-extension-move-notice.browser.test.tsx",
             "name": "shows the reason for a refused move and publishes nothing"
           },
           {
@@ -4360,19 +4360,19 @@
             "name": "bans DOM and geometry imports in every candidate builder and routes canvas commands through one ticket-checked dispatch"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.browser.test.tsx",
             "name": "local debugger paused on one duplicate native ID marks only that card as paused"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.browser.test.tsx",
             "name": "dragging one of two cards with the same native ID marks only it, floats only it and commits its key"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-6d.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-6d.browser.test.tsx",
             "name": "clears the dragging mark after every drag ending"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.browser.test.tsx",
             "name": "E4 refuses a stale Move to… choice after undo and leaves the document unchanged"
           },
           {
@@ -4584,19 +4584,19 @@
             "name": "W2: a breakpoint follows its step through reorder, undo and Save"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.browser.test.tsx",
             "name": "§2.5 rows: Enter and Space select the focused node and keep focus on it"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.browser.test.tsx",
             "name": "E6 records one command per key gesture and zero for cancel or a lane edge"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.browser.test.tsx",
             "name": "§2.5 rows: Escape clears selection; Delete confirms, dispatches once and focuses the previous node"
           },
           {
-            "file": "packages/rondo-orchestrator/src/r12-slice-12.test.tsx",
+            "file": "packages/rondo-orchestrator/src/r12-slice-12.browser.test.tsx",
             "name": "§2.5 rows: Alt+arrows move one lane neighbour and announce the lane edge"
           }
         ],
@@ -4776,7 +4776,7 @@
             "name": "fits lanes inside the stage width whenever 220 px cards fit side by side"
           },
           {
-            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.test.tsx",
+            "file": "packages/rondo-orchestrator/src/flow-canvas-stage.browser.test.tsx",
             "name": "fits both Rule branches and their visible lane labels inside 968 px and 560 px stages"
           },
           {

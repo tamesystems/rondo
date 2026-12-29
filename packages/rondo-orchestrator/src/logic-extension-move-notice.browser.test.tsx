@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -9,63 +8,6 @@ import {
 } from './core.ts'
 import { LogicExtensionEditor } from './LogicExtensionEditor.tsx'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-// oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
-const insertRule = CSSStyleSheet.prototype.insertRule
-CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
-  try {
-    return insertRule.call(this, rule, index)
-  } catch {
-    return 0
-  }
-}
-
-function noticeLaneRect(lane: string): DOMRect | undefined {
-  if (lane.startsWith('then:')) {
-    return makeRect(11, 116, 85, 60)
-  }
-  if (lane.startsWith('else:')) {
-    return makeRect(104, 116, 85, 60)
-  }
-  return undefined
-}
-
-function noticeStructureRect(el: HTMLElement): DOMRect | undefined {
-  const lane = noticeLaneRect(el.getAttribute('data-lex-lane') ?? '')
-  if (lane !== undefined) {
-    return lane
-  }
-  if (el.hasAttribute('data-lex-nested')) {
-    return makeRect(11, 112, 178, 64)
-  }
-  if (el.hasAttribute('data-lex-empty')) {
-    const parentLane =
-      el.closest<HTMLElement>('[data-lex-lane]')?.getAttribute('data-lex-lane') ?? ''
-    return makeRect(parentLane.startsWith('else:') ? 113 : 20, 151, 67, 16)
-  }
-  if (el.getAttribute('data-lex-list') === 'root') {
-    return makeRect(0, 0, 600, 185)
-  }
-  if (el.matches('[data-lex-host]')) {
-    return makeRect(0, 0, 600, 185)
-  }
-  return undefined
-}
-
-function noticeCardRect(el: HTMLElement): DOMRect | undefined {
-  if (el.getAttribute('data-drag-id') === 'line_1') {
-    return makeRect(0, 0, 200, 60)
-  }
-  if (el.getAttribute('data-drag-id') === 'line_3') {
-    return makeRect(0, 65, 200, 120)
-  }
-  return undefined
-}
-
-function noticeRectFor(el: HTMLElement): DOMRect {
-  return noticeCardRect(el) ?? noticeStructureRect(el) ?? makeRect(0, 0, 0, 0)
-}
-
 const roots: ReturnType<typeof createRoot>[] = []
 
 afterEach(() => {
@@ -73,29 +15,46 @@ afterEach(() => {
     root.dispose()
   }
   document.body.innerHTML = ''
+  document.body.style.margin = ''
   vi.restoreAllMocks()
 })
 
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
-}
-
 function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
+  return new PointerEvent(type, {
+    clientX,
+    clientY,
+    button,
+    buttons: type === 'pointerup' ? 0 : 1,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  })
 }
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 100))
+}
+
+function nextFrames(count = 3): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
+function centerOf(el: HTMLElement): { x: number; y: number } {
+  const rect = el.getBoundingClientRect()
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
 }
 
 function malformedLogicExtensionDoc(): LogicExtensionDoc {
@@ -134,7 +93,9 @@ describe('M10 E3 Logic Extension refused move notice', () => {
   it('shows the reason for a refused move and publishes nothing', async () => {
     const doc = malformedLogicExtensionDoc()
     const onChange = vi.fn<(next: LogicExtensionDoc) => void>()
+    document.body.style.margin = '0'
     const container = document.createElement('div')
+    Object.assign(container.style, { width: '760px', height: '640px' })
     document.body.append(container)
     const root = createRoot(container)
     roots.push(root)
@@ -159,20 +120,20 @@ describe('M10 E3 Logic Extension refused move notice', () => {
       />,
     )
     root.flush()
-
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-      this: HTMLElement,
-    ) {
-      return noticeRectFor(this)
-    })
+    await nextFrames(3)
 
     const card = container.querySelector<HTMLElement>('[data-drag-id="line_1"]')
     expect(card).not.toBeNull()
     const grip = card?.querySelector<HTMLElement>('span[title^="Drag to reorder"]')
     expect(grip).not.toBeNull()
-    grip?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
-    window.dispatchEvent(pointerEvent('pointermove', 70, 116))
-    window.dispatchEvent(pointerEvent('pointerup', 70, 116))
+    const thenLane = container.querySelector<HTMLElement>('[data-lex-lane^="then:"]')
+    expect(thenLane).not.toBeNull()
+
+    const start = centerOf(grip!)
+    const dest = centerOf(thenLane!)
+    grip!.dispatchEvent(pointerEvent('pointerdown', start.x, start.y))
+    window.dispatchEvent(pointerEvent('pointermove', dest.x, dest.y))
+    window.dispatchEvent(pointerEvent('pointerup', dest.x, dest.y))
     await flushMicrotasks()
     root.flush()
 
