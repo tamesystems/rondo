@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot, type Handle } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -14,34 +13,8 @@ import {
   type LogicExtensionDoc,
   type LogicExtensionStatement,
 } from './core.ts'
+import { prepareLexStackLandings } from './logic-extension-layout.ts'
 import { createOfflineStudioClient } from './sample-studio.ts'
-
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-// oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
-const insertRule = CSSStyleSheet.prototype.insertRule
-CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
-  try {
-    return insertRule.call(this, rule, index)
-  } catch {
-    return 0
-  }
-}
-
-const HOST_LEFT = 40
-const HOST_TOP = 30
-const ROOT_WIDTH = 600
-const GAP = 6
-const CARD_HEADER = 32
-const CARD_VERTICAL = 18
-const CARD_HORIZONTAL = 22
-const CARD_BEFORE_BRANCH = CARD_VERTICAL / 2 + CARD_HEADER + GAP
-const CARD_AFTER_BRANCH = CARD_VERTICAL / 2
-const NESTED_TOP_PADDING = 4
-const LANE_BEFORE_CONTENT = 35
-const LANE_AFTER_CONTENT = 9
-const LANE_HORIZONTAL = 18
-const EMPTY_HEIGHT = 16
-const IF_GAP = 8
 
 type Row = Record<string, unknown>
 
@@ -143,328 +116,41 @@ function fixtureStatements(): Row[] {
   ]
 }
 
-interface Box {
-  readonly left: number
-  readonly top: number
-  readonly width: number
-  readonly height: number
-}
-
-function listHeight(statements: readonly LogicExtensionStatement[], width: number): number {
-  if (statements.length === 0) {
-    return 0
-  }
-  return (
-    statements.reduce((sum, stmt) => sum + cardHeight(stmt, width), 0) +
-    (statements.length - 1) * GAP
-  )
-}
-
-function laneHeight(statements: readonly LogicExtensionStatement[], width: number): number {
-  return (
-    LANE_BEFORE_CONTENT +
-    (statements.length === 0 ? EMPTY_HEIGHT : listHeight(statements, width)) +
-    LANE_AFTER_CONTENT
-  )
-}
-
-function cardHeight(stmt: LogicExtensionStatement, width: number): number {
-  if (stmt.kind === 'if_else') {
-    const contentWidth = width - CARD_HORIZONTAL
-    const columnWidth = (contentWidth - IF_GAP) / 2
-    const thenH = laneHeight(stmt.thenStatements, columnWidth - LANE_HORIZONTAL)
-    const elseH = laneHeight(stmt.elseStatements, columnWidth - LANE_HORIZONTAL)
-    const nestedH = NESTED_TOP_PADDING + Math.max(thenH, elseH)
-    return CARD_BEFORE_BRANCH + nestedH + CARD_AFTER_BRANCH
-  }
-  if (stmt.kind === 'while_loop') {
-    const contentWidth = width - CARD_HORIZONTAL
-    const bodyH = laneHeight(stmt.bodyStatements, contentWidth - LANE_HORIZONTAL)
-    return CARD_BEFORE_BRANCH + bodyH + CARD_AFTER_BRANCH
-  }
-  return CARD_VERTICAL + CARD_HEADER
-}
-
-function layoutStatements(statements: readonly LogicExtensionStatement[]): Map<string, Box> {
-  const boxes = new Map<string, Box>()
-  const placeCardChildren = (stmt: LogicExtensionStatement, box: Box): void => {
-    if (stmt.kind === 'if_else') {
-      const contentLeft = box.left + CARD_HORIZONTAL / 2
-      const nestedTop = box.top + CARD_BEFORE_BRANCH
-      const nestedWidth = box.width - CARD_HORIZONTAL
-      const columnWidth = (nestedWidth - IF_GAP) / 2
-      placeList(
-        stmt.thenStatements,
-        nestedTop + NESTED_TOP_PADDING + LANE_BEFORE_CONTENT,
-        contentLeft + LANE_HORIZONTAL / 2,
-        columnWidth - LANE_HORIZONTAL,
-      )
-      placeList(
-        stmt.elseStatements,
-        nestedTop + NESTED_TOP_PADDING + LANE_BEFORE_CONTENT,
-        contentLeft + columnWidth + IF_GAP + LANE_HORIZONTAL / 2,
-        columnWidth - LANE_HORIZONTAL,
-      )
-    } else if (stmt.kind === 'while_loop') {
-      const contentLeft = box.left + CARD_HORIZONTAL / 2
-      const contentWidth = box.width - CARD_HORIZONTAL
-      placeList(
-        stmt.bodyStatements,
-        box.top + CARD_BEFORE_BRANCH + LANE_BEFORE_CONTENT,
-        contentLeft + LANE_HORIZONTAL / 2,
-        contentWidth - LANE_HORIZONTAL,
-      )
-    }
-  }
-  const placeList = (
-    list: readonly LogicExtensionStatement[],
-    top: number,
-    left: number,
-    width: number,
-  ): void => {
-    let y = top
-    for (const stmt of list) {
-      const height = cardHeight(stmt, width)
-      const box = { left, top: y, width, height }
-      boxes.set(stmt.id, box)
-      placeCardChildren(stmt, box)
-      y += height + GAP
-    }
-  }
-  placeList(statements, 0, 0, ROOT_WIDTH)
-  return boxes
-}
-
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
-}
-
-function directChildren(el: Element, attr: string): HTMLElement[] {
-  return Array.from(el.children).filter(
-    (child): child is HTMLElement => child instanceof HTMLElement && child.hasAttribute(attr),
-  )
-}
-
-function directChild(el: Element, attr: string): HTMLElement | undefined {
-  return directChildren(el, attr)[0]
-}
-
-function directContent(el: HTMLElement): HTMLElement | undefined {
-  return directChild(el, 'data-lex-list') ?? directChild(el, 'data-lex-empty')
-}
-
-function contentHeight(contentEl: HTMLElement, width: number): number {
-  if (contentEl.hasAttribute('data-lex-empty')) {
-    return EMPTY_HEIGHT
-  }
-  const cards = directChildren(contentEl, 'data-drag-id')
-  if (cards.length === 0) {
-    return 0
-  }
-  const heights = cards.map((card) => domCardHeight(card, width))
-  return heights.reduce((sum, height) => sum + height, 0) + (heights.length - 1) * GAP
-}
-
-function domLaneHeight(laneEl: HTMLElement, width: number): number {
-  const content = directContent(laneEl)
-  if (content === undefined) {
-    return 0
-  }
-  return LANE_BEFORE_CONTENT + contentHeight(content, width - LANE_HORIZONTAL) + LANE_AFTER_CONTENT
-}
-
-function domCardHeight(cardEl: HTMLElement, width: number): number {
-  const nested = directChild(cardEl, 'data-lex-nested')
-  if (nested !== undefined) {
-    const lanes = directChildren(nested, 'data-lex-lane')
-    const columnWidth = (width - CARD_HORIZONTAL - IF_GAP) / 2
-    const heights = lanes.map((lane) => domLaneHeight(lane, columnWidth))
-    return CARD_BEFORE_BRANCH + NESTED_TOP_PADDING + Math.max(...heights) + CARD_AFTER_BRANCH
-  }
-  const lane = directChildren(cardEl, 'data-lex-lane').find((child) =>
-    child.getAttribute('data-lex-lane')?.startsWith('body:'),
-  )
-  if (lane !== undefined) {
-    return CARD_BEFORE_BRANCH + domLaneHeight(lane, width - CARD_HORIZONTAL) + CARD_AFTER_BRANCH
-  }
-  return CARD_VERTICAL + CARD_HEADER
-}
-
-function layoutDom(
-  root: HTMLElement,
-  originLeft: number,
-  originTop: number,
-  zoom: number,
-): {
-  readonly rects: Map<Element, DOMRect>
-  readonly height: number
-} {
-  const rects = new Map<Element, DOMRect>()
-  const scale = (local: Box): Box => ({
-    left: originLeft + local.left * zoom,
-    top: originTop + local.top * zoom,
-    width: local.width * zoom,
-    height: local.height * zoom,
-  })
-  const set = (el: Element, local: Box): void => {
-    rects.set(
-      el,
-      makeRect(scale(local).left, scale(local).top, scale(local).width, scale(local).height),
-    )
-  }
-  const placeList = (listEl: HTMLElement, top: number, left: number, width: number): number => {
-    const cards = directChildren(listEl, 'data-drag-id')
-    let y = top
-    let height = 0
-    for (const cardEl of cards) {
-      const heightCard = domCardHeight(cardEl, width)
-      const box = { left, top: y, width, height: heightCard }
-      set(cardEl, box)
-      placeCardChildren(cardEl, box)
-      height = y + heightCard - top
-      y += heightCard + GAP
-    }
-    const total = cards.length === 0 ? 0 : height
-    set(listEl, { left, top, width, height: total })
-    return total
-  }
-  const placeLane = (laneEl: HTMLElement, top: number, left: number, width: number): number => {
-    const content = directContent(laneEl)
-    if (content === undefined) {
-      return 0
-    }
-    const contentTop = top + LANE_BEFORE_CONTENT
-    const contentLeft = left + LANE_HORIZONTAL / 2
-    const contentWidth = width - LANE_HORIZONTAL
-    if (content.hasAttribute('data-lex-empty')) {
-      set(content, {
-        left: contentLeft,
-        top: contentTop,
-        width: contentWidth,
-        height: EMPTY_HEIGHT,
-      })
-      const height = LANE_BEFORE_CONTENT + EMPTY_HEIGHT + LANE_AFTER_CONTENT
-      set(laneEl, { left, top, width, height })
-      return height
-    }
-    const inner = placeList(content, contentTop, contentLeft, contentWidth)
-    const height = LANE_BEFORE_CONTENT + inner + LANE_AFTER_CONTENT
-    set(laneEl, { left, top, width, height })
-    return height
-  }
-  const placeCardChildren = (cardEl: HTMLElement, box: Box): void => {
-    const nested = directChild(cardEl, 'data-lex-nested')
-    if (nested !== undefined) {
-      const contentLeft = box.left + CARD_HORIZONTAL / 2
-      const nestedTop = box.top + CARD_BEFORE_BRANCH
-      const nestedWidth = box.width - CARD_HORIZONTAL
-      const columnWidth = (nestedWidth - IF_GAP) / 2
-      const lanes = directChildren(nested, 'data-lex-lane')
-      const thenLane = lanes.find((lane) => lane.getAttribute('data-lex-lane')?.startsWith('then:'))
-      const elseLane = lanes.find((lane) => lane.getAttribute('data-lex-lane')?.startsWith('else:'))
-      if (thenLane !== undefined) {
-        placeLane(thenLane, nestedTop + NESTED_TOP_PADDING, contentLeft, columnWidth)
-      }
-      if (elseLane !== undefined) {
-        placeLane(
-          elseLane,
-          nestedTop + NESTED_TOP_PADDING,
-          contentLeft + columnWidth + IF_GAP,
-          columnWidth,
-        )
-      }
-      set(nested, {
-        left: contentLeft,
-        top: nestedTop,
-        width: nestedWidth,
-        height: box.top + box.height - nestedTop - CARD_AFTER_BRANCH,
-      })
-      return
-    }
-    const lane = directChildren(cardEl, 'data-lex-lane').find((child) =>
-      child.getAttribute('data-lex-lane')?.startsWith('body:'),
-    )
-    if (lane !== undefined) {
-      placeLane(
-        lane,
-        box.top + CARD_BEFORE_BRANCH,
-        box.left + CARD_HORIZONTAL / 2,
-        box.width - CARD_HORIZONTAL,
-      )
-    }
-  }
-  const rootList = root.querySelector<HTMLElement>('[data-lex-list="root"]')
-  let height = 0
-  if (rootList !== null) {
-    height = placeList(rootList, 0, 0, ROOT_WIDTH)
-  }
-  return { rects, height }
-}
-
-function resolveLexLayoutRoot(
-  element: HTMLElement,
-  zoom: number,
-): {
-  readonly root: HTMLElement | undefined
-  readonly originLeft: number
-  readonly originTop: number
-  readonly scale: number
-} {
-  if (element.matches('[data-lex-host]')) {
-    return { root: element, originLeft: HOST_LEFT, originTop: HOST_TOP, scale: zoom }
-  }
-  if (element.getAttribute('aria-hidden') === 'true' && element.style.position === 'fixed') {
-    return { root: element, originLeft: -10000, originTop: 0, scale: 1 }
-  }
-  const probe = element.closest<HTMLElement>('[aria-hidden="true"]')
-  if (probe !== null) {
-    return { root: probe, originLeft: -10000, originTop: 0, scale: 1 }
-  }
-  const host = element.closest<HTMLElement>('[data-lex-host]')
-  return {
-    root: host ?? undefined,
-    originLeft: HOST_LEFT,
-    originTop: HOST_TOP,
-    scale: zoom,
-  }
-}
-
-function installLexLayout(zoom = 1): void {
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    const { root, originLeft, originTop, scale } = resolveLexLayoutRoot(this, zoom)
-    if (root === undefined) {
-      return makeRect(0, 0, 0, 0)
-    }
-    const layout = layoutDom(root, originLeft, originTop, scale)
-    if (this === root) {
-      return makeRect(originLeft, originTop, ROOT_WIDTH * scale, layout.height * scale)
-    }
-    return layout.rects.get(this) ?? makeRect(0, 0, 0, 0)
-  })
-}
-
 function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
+  return new PointerEvent(type, {
+    clientX,
+    clientY,
+    button,
+    buttons: type === 'pointerup' ? 0 : 1,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  })
 }
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 25))
 }
 
+function nextFrames(count = 3): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
 function waitPastClickSuppression(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 100))
+  return new Promise((resolve) => setTimeout(resolve, 240))
 }
 
 function rawLexType(stmt: LogicExtensionStatement): string {
@@ -577,6 +263,7 @@ describe('R12 slice 15 Logic Extension', () => {
     }
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+    document.body.style.margin = ''
   })
 
   function mount(options?: {
@@ -590,10 +277,20 @@ describe('R12 slice 15 Logic Extension', () => {
     readonly onChange: ReturnType<typeof vi.fn<(next: LogicExtensionDoc) => void>>
     readonly doc: LogicExtensionDoc
   } {
+    document.body.style.margin = '0'
+    const zoom = options?.zoom ?? 1
     const initial = docOf(options?.statements ?? fixtureStatements())
     const controller: LexController = { getDoc: () => initial, setDoc: () => undefined }
     const onChange = vi.fn(options?.onChange ?? (() => undefined))
     const container = document.createElement('div')
+    Object.assign(container.style, {
+      position: 'absolute',
+      left: '40px',
+      top: '30px',
+      width: '720px',
+      transform: zoom === 1 ? '' : `scale(${zoom})`,
+      transformOrigin: 'top left',
+    })
     document.body.append(container)
     const root = createRoot(container)
     roots.push(root)
@@ -643,6 +340,10 @@ describe('R12 slice 15 Logic Extension', () => {
     return Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
   }
 
+  function serializeStatements(statements: readonly LogicExtensionStatement[]): string {
+    return JSON.stringify(statements)
+  }
+
   function candidateIdForState(
     statements: readonly LogicExtensionStatement[],
     draggedId: string,
@@ -657,8 +358,42 @@ describe('R12 slice 15 Logic Extension', () => {
     return match.id
   }
 
-  function serializeStatements(statements: readonly LogicExtensionStatement[]): string {
-    return JSON.stringify(statements)
+  function computeLandingClientPoint(
+    container: HTMLElement,
+    statements: readonly LogicExtensionStatement[],
+    draggedId: string,
+    targetCandidateId: string,
+    zoom: number,
+    gripX = 20,
+    gripY = 12,
+  ): { readonly x: number; readonly y: number } {
+    const host = container.querySelector<HTMLElement>('[data-lex-host]')
+    if (host === null) {
+      throw new Error('Missing [data-lex-host]')
+    }
+    const hostRect = host.getBoundingClientRect()
+    const rawCandidates = buildLexStatementDragCandidates(statements, draggedId)
+    const landings = prepareLexStackLandings({
+      hostEl: host,
+      actionId: draggedId,
+      statements,
+      candidates: rawCandidates.map((candidate) => ({
+        id: candidate.id,
+        label: candidate.label,
+        move: { id: candidate.id },
+        state: () => candidate.state,
+      })),
+      grab: { x: gripX, y: gripY },
+      zoom,
+    })
+    const landing = landings?.get(targetCandidateId)
+    if (landing === undefined) {
+      throw new Error(`Missing computed landing for ${targetCandidateId}`)
+    }
+    return {
+      x: hostRect.left + landing.x * zoom,
+      y: hostRect.top + landing.y * zoom,
+    }
   }
 
   function dragToTarget(options: {
@@ -671,42 +406,39 @@ describe('R12 slice 15 Logic Extension', () => {
     readonly release?: boolean
   }): { readonly candidateId: string; readonly targetX: number; readonly targetY: number } {
     const zoom = options.zoom ?? 1
-    const currentBoxes = layoutStatements(options.statements)
-    const currentBox = currentBoxes.get(options.draggedId)
-    if (currentBox === undefined) {
-      throw new Error('Missing current box')
-    }
+    const sourceRect = card(options.container, options.draggedId).getBoundingClientRect()
     const gripX = 20
     const gripY = 12
-    const downX = HOST_LEFT + (currentBox.left + gripX) * zoom
-    const downY = HOST_TOP + (currentBox.top + gripY) * zoom
-    grip(options.container, options.draggedId).dispatchEvent(
-      pointerEvent('pointerdown', downX, downY),
-    )
-    const targetBoxes = layoutStatements(options.targetStatements)
-    const targetBox = targetBoxes.get(options.draggedId)
-    if (targetBox === undefined) {
-      throw new Error('Missing target box')
-    }
-    const targetX = HOST_LEFT + (targetBox.left + gripX) * zoom
-    const targetY = HOST_TOP + (targetBox.top + gripY) * zoom
-    window.dispatchEvent(pointerEvent('pointermove', targetX, targetY))
-    options.root.flush()
+    const downX = sourceRect.left + gripX * zoom
+    const downY = sourceRect.top + gripY * zoom
     const candidateId = candidateIdForState(
       options.statements,
       options.draggedId,
       options.targetStatements,
     )
+    const dest = computeLandingClientPoint(
+      options.container,
+      options.statements,
+      options.draggedId,
+      candidateId,
+      zoom,
+      gripX,
+      gripY,
+    )
+    grip(options.container, options.draggedId).dispatchEvent(
+      pointerEvent('pointerdown', downX, downY),
+    )
+    window.dispatchEvent(pointerEvent('pointermove', dest.x, dest.y))
+    options.root.flush()
     if (options.release !== false) {
-      window.dispatchEvent(pointerEvent('pointerup', targetX, targetY))
+      window.dispatchEvent(pointerEvent('pointerup', dest.x, dest.y))
     }
-    return { candidateId, targetX, targetY }
+    return { candidateId, targetX: dest.x, targetY: dest.y }
   }
 
   it('computes stacked tree landings without DOM probes and enters empty and nested lanes', async () => {
     const statements = fixtureStatements()
     const mountA = mount({ statements })
-    installLexLayout()
     const initial = mountA.controller.getDoc()
     const before = serializeComponentDocument(initial)
     const candidates = buildLexStatementDragCandidates(initial.statements, 'line_1')
@@ -750,7 +482,6 @@ describe('R12 slice 15 Logic Extension', () => {
     expect(serializeComponentDocument(initial)).toEqual(before)
 
     const elseMount = mount({ statements })
-    installLexLayout()
     const elseCandidate = buildLexStatementDragCandidates(elseMount.doc.statements, 'line_1').find(
       (candidate) => candidate.id === 'line_3:else:0',
     )
@@ -775,7 +506,6 @@ describe('R12 slice 15 Logic Extension', () => {
     await waitPastClickSuppression()
 
     const nestedMount = mount({ statements })
-    installLexLayout()
     const nestedCandidate = buildLexStatementDragCandidates(
       nestedMount.doc.statements,
       'line_1',
@@ -801,6 +531,8 @@ describe('R12 slice 15 Logic Extension', () => {
   it('uses stacking arithmetic only and cancels without DOM sampling when geometry is unavailable', async () => {
     const statements = [assignment(1), ifStatement(3, [], []), table(2)]
     const mountA = mount({ statements })
+    // Real CSS display:none makes all DOM rects 0x0 without mocking getBoundingClientRect.
+    mountA.container.style.display = 'none'
     const appended: Node[] = []
     const originalAppend = document.body.append.bind(document.body)
     vi.spyOn(document.body, 'append').mockImplementation((...nodes: (Node | string)[]) => {
@@ -830,7 +562,6 @@ describe('R12 slice 15 Logic Extension', () => {
   it('E1 commits the last shown candidate as an independent expected document', async () => {
     const statements = [assignment(1), ifStatement(3, [], []), table(2)]
     const mountA = mount({ statements })
-    installLexLayout()
     const initial = mountA.controller.getDoc()
     const expectedWire = {
       ...lexMeta([ifStatement(3, [assignment(1)], []), table(2)]),
@@ -897,7 +628,6 @@ describe('R12 slice 15 Logic Extension', () => {
     }
 
     const pointerMount = mount({ statements })
-    installLexLayout()
     const drag = dragToTarget({
       container: pointerMount.container,
       root: pointerMount.root,
@@ -960,7 +690,6 @@ describe('R12 slice 15 Logic Extension', () => {
       ),
     )
     const pointerMount = mount({ statements })
-    installLexLayout()
     const initial = pointerMount.controller.getDoc()
     const candidate = buildLexStatementDragCandidates(initial.statements, 'line_1').find(
       (item) => item.id === 'line_3:then:0',
@@ -1098,54 +827,39 @@ describe('R12 slice 15 Logic Extension', () => {
     ]
     for (const ending of endings) {
       const mountA = mount({ statements })
-      installLexLayout()
+      await nextFrames(2)
       ledger = installDragResourceLedger()
-      const candidate = buildLexStatementDragCandidates(
-        mountA.controller.getDoc().statements,
+      const currentStatements = mountA.controller.getDoc().statements
+      const sourceRect = card(mountA.container, 'line_1').getBoundingClientRect()
+      const downX = sourceRect.left + 20
+      const downY = sourceRect.top + 12
+      const dest = computeLandingClientPoint(
+        mountA.container,
+        currentStatements,
         'line_1',
-      ).find((item) => item.id === 'line_3:then:0')
-      if (candidate === undefined) {
-        throw new Error('Missing candidate')
-      }
-      const boxes = layoutStatements(mountA.controller.getDoc().statements)
-      const box = boxes.get('line_1')
-      if (box === undefined) {
-        throw new Error('Missing box')
-      }
-      grip(mountA.container, 'line_1').dispatchEvent(
-        pointerEvent('pointerdown', HOST_LEFT + box.left + 20, HOST_TOP + box.top + 12),
+        'line_3:then:0',
+        1,
       )
+      grip(mountA.container, 'line_1').dispatchEvent(pointerEvent('pointerdown', downX, downY))
       expect(ledger.listenerCount('keydown')).toBe(1)
       if (ending === 'click') {
-        window.dispatchEvent(
-          pointerEvent('pointermove', HOST_LEFT + box.left + 22, HOST_TOP + box.top + 12),
-        )
-        window.dispatchEvent(
-          pointerEvent('pointerup', HOST_LEFT + box.left + 22, HOST_TOP + box.top + 12),
-        )
+        window.dispatchEvent(pointerEvent('pointermove', downX + 2, downY))
+        window.dispatchEvent(pointerEvent('pointerup', downX + 2, downY))
       } else {
-        const target = layoutStatements(candidate.state).get('line_1')
-        if (target === undefined) {
-          throw new Error('Missing target')
-        }
-        const x = HOST_LEFT + target.left + 20
-        const y = HOST_TOP + target.top + 12
-        window.dispatchEvent(pointerEvent('pointermove', x, y))
+        window.dispatchEvent(pointerEvent('pointermove', dest.x, dest.y))
         if (ending === 'drop') {
-          window.dispatchEvent(pointerEvent('pointerup', x, y))
+          window.dispatchEvent(pointerEvent('pointerup', dest.x, dest.y))
         } else if (ending === 'escape') {
           window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
         } else if (ending === 'pointercancel') {
-          window.dispatchEvent(pointerEvent('pointercancel', x, y))
+          window.dispatchEvent(pointerEvent('pointercancel', dest.x, dest.y))
         } else {
           mountA.root.dispose()
           mountA.root.flush()
         }
       }
-      await flushMicrotasks()
-      if (ending === 'drop' || ending === 'click') {
-        await waitPastClickSuppression()
-      }
+      await waitPastClickSuppression()
+      await nextFrames(2)
       mountA.root.flush()
       expect(ledger.listeners, ending).toEqual([])
       expect(ledger.pendingTimeouts, ending).toBe(0)
@@ -1181,7 +895,6 @@ describe('R12 slice 15 Logic Extension', () => {
   it('E6 records at most one command and zero for origin, no-op or cancel', async () => {
     const statements = [assignment(1), ifStatement(3, [], []), table(2)]
     const mountA = mount({ statements })
-    installLexLayout()
     const initial = mountA.controller.getDoc()
     const candidate = buildLexStatementDragCandidates(initial.statements, 'line_1').find(
       (item) => item.id === 'line_3:then:0',
@@ -1189,34 +902,25 @@ describe('R12 slice 15 Logic Extension', () => {
     if (candidate === undefined) {
       throw new Error('Missing candidate')
     }
-    const boxes = layoutStatements(initial.statements)
-    const box = boxes.get('line_1')
-    if (box === undefined) {
-      throw new Error('Missing box')
-    }
-    grip(mountA.container, 'line_1').dispatchEvent(
-      pointerEvent('pointerdown', HOST_LEFT + box.left + 20, HOST_TOP + box.top + 12),
-    )
-    window.dispatchEvent(
-      pointerEvent('pointermove', HOST_LEFT + box.left + 20, HOST_TOP + box.top + 22),
-    )
-    window.dispatchEvent(
-      pointerEvent('pointerup', HOST_LEFT + box.left + 20, HOST_TOP + box.top + 12),
-    )
+    const sourceRect = card(mountA.container, 'line_1').getBoundingClientRect()
+    const downX = sourceRect.left + 20
+    const downY = sourceRect.top + 12
+    grip(mountA.container, 'line_1').dispatchEvent(pointerEvent('pointerdown', downX, downY))
+    window.dispatchEvent(pointerEvent('pointermove', downX, downY + 10))
+    window.dispatchEvent(pointerEvent('pointerup', downX, downY))
     await waitPastClickSuppression()
     mountA.root.flush()
     expect(mountA.onChange).not.toHaveBeenCalled()
 
-    grip(mountA.container, 'line_1').dispatchEvent(
-      pointerEvent('pointerdown', HOST_LEFT + box.left + 20, HOST_TOP + box.top + 12),
+    const dest = computeLandingClientPoint(
+      mountA.container,
+      initial.statements,
+      'line_1',
+      'line_3:then:0',
+      1,
     )
-    const target = layoutStatements(candidate.state).get('line_1')
-    if (target === undefined) {
-      throw new Error('Missing target')
-    }
-    const x = HOST_LEFT + target.left + 20
-    const y = HOST_TOP + target.top + 12
-    window.dispatchEvent(pointerEvent('pointermove', x, y))
+    grip(mountA.container, 'line_1').dispatchEvent(pointerEvent('pointerdown', downX, downY))
+    window.dispatchEvent(pointerEvent('pointermove', dest.x, dest.y))
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flushMicrotasks()
     mountA.root.flush()
@@ -1281,7 +985,6 @@ describe('R12 slice 15 Logic Extension', () => {
     const statements = [assignment(1), ifStatement(3, [], []), table(2)]
     for (const zoom of [0.85, 1.15]) {
       const mountA = mount({ statements, zoom })
-      installLexLayout(zoom)
       const initial = mountA.controller.getDoc()
       const candidate = buildLexStatementDragCandidates(initial.statements, 'line_1').find(
         (item) => item.id === 'line_3:then:0',
@@ -1307,7 +1010,6 @@ describe('R12 slice 15 Logic Extension', () => {
     }
     // Failing control: an independently changed expected document is rejected.
     const controlMount = mount({ statements, zoom: 0.85 })
-    installLexLayout(0.85)
     const candidate = buildLexStatementDragCandidates(
       controlMount.controller.getDoc().statements,
       'line_1',

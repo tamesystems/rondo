@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -14,54 +13,41 @@ import {
 } from './core.ts'
 import { createOfflineStudioClient } from './sample-studio.ts'
 
-// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
-// oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
-const insertRule = CSSStyleSheet.prototype.insertRule
-CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
-  try {
-    return insertRule.call(this, rule, index)
-  } catch {
-    return 0
-  }
-}
-
-const HOST_LEFT = 20
-const HOST_TOP = 10
-const WIDTH = 600
-const GAP = 5
-
-function actionHeight(id: string): number {
-  let total = 44
-  for (const ch of id) {
-    total += ch.charCodeAt(0) % 7
-  }
-  return total
-}
-
-function makeRect(left: number, top: number, width: number, height: number): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({}),
-  } as DOMRect
-}
-
 function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
-  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
+  return new PointerEvent(type, {
+    clientX,
+    clientY,
+    button,
+    buttons: type === 'pointerup' ? 0 : 1,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  })
 }
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 25))
 }
 
+function nextFrames(count = 3): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining -= 1
+      if (remaining <= 0) {
+        resolve()
+      } else {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
 function waitPastClickSuppression(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 100))
+  return new Promise((resolve) => setTimeout(resolve, 240))
 }
 
 function formRequestDoc(): FormRequestDoc {
@@ -84,75 +70,55 @@ function rowIds(container: HTMLElement): string[] {
   ).map((el) => el.getAttribute('data-drag-id') ?? '')
 }
 
-function rowTop(ids: readonly string[], targetId: string): number {
-  let top = 0
-  for (const id of ids) {
-    if (id === targetId) {
-      return top
-    }
-    top += actionHeight(id) + GAP
-  }
-  throw new Error(`Missing row ${targetId}`)
-}
-
-function totalHeight(ids: readonly string[]): number {
-  if (ids.length === 0) {
-    return 0
-  }
-  return ids.reduce((sum, id) => sum + actionHeight(id), 0) + (ids.length - 1) * GAP
-}
-
-function rowIdsIn(root: ParentNode): string[] {
-  return Array.from(root.querySelectorAll<HTMLElement>('[data-drag-id]')).map(
-    (el) => el.getAttribute('data-drag-id') ?? '',
-  )
-}
-
-function installRecorderLayout(zoom = 1): void {
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    const probe = this.closest<HTMLElement>('[aria-hidden="true"]')
-    if (this.getAttribute('aria-hidden') === 'true') {
-      return makeRect(-10000, 0, WIDTH, totalHeight(rowIdsIn(this)))
-    }
-    if (probe !== null) {
-      const ids = rowIdsIn(probe)
-      const id = this.getAttribute('data-drag-id') ?? ''
-      if (!ids.includes(id)) {
-        return makeRect(-10000, 0, 0, 0)
-      }
-      return makeRect(-10000, rowTop(ids, id), WIDTH, actionHeight(id))
-    }
-    if (this.matches('[data-recorder-tape-host]')) {
-      const ids = rowIdsIn(this)
-      return makeRect(HOST_LEFT, HOST_TOP, WIDTH * zoom, totalHeight(ids) * zoom)
-    }
-    if (this.hasAttribute('data-drag-id') && this.closest('[data-recorder-tape-host]') !== null) {
-      const host = this.closest<HTMLElement>('[data-recorder-tape-host]') as HTMLElement
-      const ids = rowIdsIn(host)
-      const id = this.getAttribute('data-drag-id') ?? ''
-      if (!ids.includes(id)) {
-        return makeRect(0, 0, 0, 0)
-      }
-      return makeRect(
-        HOST_LEFT,
-        HOST_TOP + rowTop(ids, id) * zoom,
-        WIDTH * zoom,
-        actionHeight(id) * zoom,
-      )
-    }
-    return makeRect(0, 0, 0, 0)
-  })
-}
-
 function expectedOrder(ids: readonly string[], draggedId: string, targetIndex: number): string[] {
   const remaining = ids.filter((id) => id !== draggedId)
   remaining.splice(targetIndex, 0, draggedId)
   return remaining
 }
 
+interface MeasuredTapeLayout {
+  readonly hostLeft: number
+  readonly hostTop: number
+  readonly heights: ReadonlyMap<string, number>
+  readonly gap: number
+}
+
+function measureTapeLayout(container: HTMLElement, zoom: number): MeasuredTapeLayout {
+  const host = container.querySelector<HTMLElement>('[data-recorder-tape-host]')
+  if (host === null) {
+    throw new Error('Missing [data-recorder-tape-host]')
+  }
+  const hostRect = host.getBoundingClientRect()
+  const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-drag-id]'))
+  const heights = new Map<string, number>()
+  for (const row of rows) {
+    const id = row.getAttribute('data-drag-id') ?? ''
+    heights.set(id, row.getBoundingClientRect().height / zoom)
+  }
+  const gap =
+    rows.length >= 2
+      ? (rows[1]!.getBoundingClientRect().top - rows[0]!.getBoundingClientRect().bottom) / zoom
+      : 5
+  return { hostLeft: hostRect.left, hostTop: hostRect.top, heights, gap }
+}
+
+function measuredRowTop(
+  layout: MeasuredTapeLayout,
+  ids: readonly string[],
+  targetId: string,
+): number {
+  let top = 0
+  for (const id of ids) {
+    if (id === targetId) {
+      return top
+    }
+    top += (layout.heights.get(id) ?? 44) + layout.gap
+  }
+  throw new Error(`Missing row ${targetId}`)
+}
+
 function targetPointer(
+  layout: MeasuredTapeLayout,
   ids: readonly string[],
   draggedId: string,
   targetIndex: number,
@@ -162,8 +128,8 @@ function targetPointer(
 ): { readonly x: number; readonly y: number } {
   const order = expectedOrder(ids, draggedId, targetIndex)
   return {
-    x: HOST_LEFT + gripX * zoom,
-    y: HOST_TOP + (rowTop(order, draggedId) + gripY) * zoom,
+    x: layout.hostLeft + gripX * zoom,
+    y: layout.hostTop + (measuredRowTop(layout, order, draggedId) + gripY) * zoom,
   }
 }
 
@@ -202,13 +168,24 @@ describe('R12 slice 15 Form Recorder', () => {
     }
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+    document.body.style.margin = ''
   })
 
   function mount(options?: {
     readonly zoom?: number
     readonly onApplyCompiled?: (doc: FormRequestDoc) => void
   }): { readonly container: HTMLElement; readonly root: ReturnType<typeof createRoot> } {
+    document.body.style.margin = '0'
+    const zoom = options?.zoom ?? 1
     const container = document.createElement('div')
+    Object.assign(container.style, {
+      position: 'absolute',
+      left: '20px',
+      top: '10px',
+      width: '680px',
+      transform: zoom === 1 ? '' : `scale(${zoom})`,
+      transformOrigin: 'top left',
+    })
     document.body.append(container)
     const root = createRoot(container)
     roots.push(root)
@@ -253,6 +230,7 @@ describe('R12 slice 15 Form Recorder', () => {
     for (const label of labels) {
       await addAction(mounted.container, mounted.root, label)
     }
+    await nextFrames(2)
     return mounted
   }
 
@@ -271,30 +249,31 @@ describe('R12 slice 15 Form Recorder', () => {
     container: HTMLElement,
     index: number,
     zoom = 1,
-    gripX = 50,
+    gripX = 12,
     gripY = 10,
-  ): { readonly ids: string[]; readonly id: string } {
+  ): { readonly ids: string[]; readonly id: string; readonly layout: MeasuredTapeLayout } {
+    const layout = measureTapeLayout(container, zoom)
     const ids = rowIds(container)
     const id = ids[index] as string
-    const order = expectedOrder(ids, id, index)
-    const y = HOST_TOP + (rowTop(order, id) + gripY) * zoom
+    const y = layout.hostTop + (measuredRowTop(layout, ids, id) + gripY) * zoom
     gripFor(container, index).dispatchEvent(
-      pointerEvent('pointerdown', HOST_LEFT + gripX * zoom, y),
+      pointerEvent('pointerdown', layout.hostLeft + gripX * zoom, y),
     )
-    return { ids, id }
+    return { ids, id, layout }
   }
 
   function dragTo(
-    container: HTMLElement,
+    layout: MeasuredTapeLayout,
     ids: readonly string[],
     draggedId: string,
     targetIndex: number,
     zoom = 1,
-    gripX = 50,
+    gripX = 12,
     gripY = 10,
-  ): void {
-    const point = targetPointer(ids, draggedId, targetIndex, zoom, gripX, gripY)
+  ): { readonly x: number; readonly y: number } {
+    const point = targetPointer(layout, ids, draggedId, targetIndex, zoom, gripX, gripY)
     window.dispatchEvent(pointerEvent('pointermove', point.x, point.y))
+    return point
   }
 
   function actionsMenuButton(container: HTMLElement, index: number): HTMLButtonElement {
@@ -318,7 +297,6 @@ describe('R12 slice 15 Form Recorder', () => {
 
   it('computes stacked landings without DOM probes and within 1 px of the DOM oracle', async () => {
     const { container, root } = await mountWithActions()
-    installRecorderLayout()
     const appended: Node[] = []
     const originalAppend = document.body.append.bind(document.body)
     vi.spyOn(document.body, 'append').mockImplementation((...nodes: (Node | string)[]) => {
@@ -329,8 +307,8 @@ describe('R12 slice 15 Form Recorder', () => {
       }
       return originalAppend(...nodes)
     })
-    const { ids, id } = startDrag(container, 0)
-    dragTo(container, ids, id, 2)
+    const { ids, id, layout } = startDrag(container, 0)
+    const point = dragTo(layout, ids, id, 2)
     root.flush()
     expect(
       appended.some(
@@ -341,7 +319,6 @@ describe('R12 slice 15 Form Recorder', () => {
       ),
     ).toBe(false)
     expect(rowIds(container)).toEqual(expectedOrder(ids, id, 2))
-    const point = targetPointer(ids, id, 2, 1, 50, 10)
     window.dispatchEvent(pointerEvent('pointermove', point.x, point.y + 0.9))
     expect(rowIds(container)).toEqual(expectedOrder(ids, id, 2))
     window.dispatchEvent(pointerEvent('pointerup', point.x, point.y + 0.9))
@@ -353,19 +330,12 @@ describe('R12 slice 15 Form Recorder', () => {
   it('E1 commits the last shown preview as an independent expected document', async () => {
     const onApplyCompiled = vi.fn<(doc: FormRequestDoc) => void>()
     const { container, root } = await mountWithActions(undefined, { onApplyCompiled })
-    installRecorderLayout()
-    const { ids, id } = startDrag(container, 0)
-    dragTo(container, ids, id, 2)
+    const { ids, id, layout } = startDrag(container, 0)
+    const point = dragTo(layout, ids, id, 2)
     root.flush()
     const shown = rowIds(container)
     expect(shown).toEqual(expectedOrder(ids, id, 2))
-    window.dispatchEvent(
-      pointerEvent(
-        'pointerup',
-        targetPointer(ids, id, 2, 1, 50, 10).x,
-        targetPointer(ids, id, 2, 1, 50, 10).y,
-      ),
-    )
+    window.dispatchEvent(pointerEvent('pointerup', point.x, point.y))
     await waitPastClickSuppression()
     root.flush()
     expect(rowIds(container)).toEqual(shown)
@@ -436,10 +406,8 @@ describe('R12 slice 15 Form Recorder', () => {
 
     for (const candidate of nonOrigin) {
       const pointerMount = await mountWithActions()
-      installRecorderLayout()
-      const { ids, id } = startDrag(pointerMount.container, 0)
-      dragTo(pointerMount.container, ids, id, candidate.index)
-      const point = targetPointer(ids, id, candidate.index, 1, 50, 10)
+      const { ids, id, layout } = startDrag(pointerMount.container, 0)
+      const point = dragTo(layout, ids, id, candidate.index)
       window.dispatchEvent(pointerEvent('pointerup', point.x, point.y))
       await waitPastClickSuppression()
       pointerMount.root.flush()
@@ -495,12 +463,10 @@ describe('R12 slice 15 Form Recorder', () => {
 
   it('E4 refuses stale pointer, menu and key edits and keeps a recorded action during a drag', async () => {
     const dragMount = await mountWithActions(['OK (Post Transfer)', 'Find'])
-    installRecorderLayout()
-    const { ids, id } = startDrag(dragMount.container, 0)
-    dragTo(dragMount.container, ids, id, 1)
+    const { ids, id, layout } = startDrag(dragMount.container, 0)
+    const point = dragTo(layout, ids, id, 1)
     dragMount.root.flush()
     await addAction(dragMount.container, dragMount.root, 'OK (Post Transfer)')
-    const point = targetPointer(ids, id, 1, 1, 50, 10)
     window.dispatchEvent(pointerEvent('pointerup', point.x, point.y))
     await flushMicrotasks()
     dragMount.root.flush()
@@ -591,18 +557,18 @@ describe('R12 slice 15 Form Recorder', () => {
     ]
     for (const ending of endings) {
       const { container, root } = await mountWithActions()
-      installRecorderLayout()
       ledger = installDragResourceLedger()
+      const layout = measureTapeLayout(container, 1)
       const ids = rowIds(container)
       const id = ids[0] as string
-      const y = HOST_TOP + (rowTop(ids, id) + 10) * 1
-      gripFor(container, 0).dispatchEvent(pointerEvent('pointerdown', HOST_LEFT + 50, y))
+      const y = layout.hostTop + measuredRowTop(layout, ids, id) + 10
+      gripFor(container, 0).dispatchEvent(pointerEvent('pointerdown', layout.hostLeft + 12, y))
       expect(ledger.listenerCount('keydown')).toBe(1)
       if (ending === 'click') {
-        window.dispatchEvent(pointerEvent('pointermove', HOST_LEFT + 52, y))
-        window.dispatchEvent(pointerEvent('pointerup', HOST_LEFT + 52, y))
+        window.dispatchEvent(pointerEvent('pointermove', layout.hostLeft + 14, y))
+        window.dispatchEvent(pointerEvent('pointerup', layout.hostLeft + 14, y))
       } else {
-        const point = targetPointer(ids, id, 1, 1, 50, 10)
+        const point = targetPointer(layout, ids, id, 1, 1, 12, 10)
         window.dispatchEvent(pointerEvent('pointermove', point.x, point.y))
         if (ending === 'drop') {
           window.dispatchEvent(pointerEvent('pointerup', point.x, point.y))
@@ -615,10 +581,8 @@ describe('R12 slice 15 Form Recorder', () => {
           root.flush()
         }
       }
-      await flushMicrotasks()
-      if (ending === 'drop' || ending === 'click') {
-        await waitPastClickSuppression()
-      }
+      await waitPastClickSuppression()
+      await nextFrames(2)
       root.flush()
       expect(ledger.listeners, ending).toEqual([])
       expect(ledger.pendingTimeouts, ending).toBe(0)
@@ -653,7 +617,6 @@ describe('R12 slice 15 Form Recorder', () => {
 
   it('E6 records at most one command and zero for origin, no-op or cancel', async () => {
     const mountA = await mountWithActions()
-    installRecorderLayout()
     const rev = () =>
       Number(
         mountA.container
@@ -661,12 +624,10 @@ describe('R12 slice 15 Form Recorder', () => {
           ?.getAttribute('data-recorder-revision'),
       )
     expect(rev()).toBe(3)
-    const ids = rowIds(mountA.container)
-    const id = ids[0] as string
-    const downY = HOST_TOP + (rowTop(ids, id) + 10) * 1
-    gripFor(mountA.container, 0).dispatchEvent(pointerEvent('pointerdown', HOST_LEFT + 50, downY))
-    window.dispatchEvent(pointerEvent('pointermove', HOST_LEFT + 50, downY + 10))
-    const ownPoint = targetPointer(ids, id, 0, 1, 50, 10)
+    const { ids, id, layout } = startDrag(mountA.container, 0)
+    const downY = layout.hostTop + measuredRowTop(layout, ids, id) + 10
+    window.dispatchEvent(pointerEvent('pointermove', layout.hostLeft + 12, downY + 10))
+    const ownPoint = targetPointer(layout, ids, id, 0, 1, 12, 10)
     window.dispatchEvent(pointerEvent('pointermove', ownPoint.x, ownPoint.y))
     window.dispatchEvent(pointerEvent('pointerup', ownPoint.x, ownPoint.y))
     await waitPastClickSuppression()
@@ -674,13 +635,8 @@ describe('R12 slice 15 Form Recorder', () => {
     expect(rev()).toBe(3)
     expect(rowIds(mountA.container)).toEqual(ids)
 
-    const cancelIds = ids
-    const cancelId = cancelIds[0] as string
-    gripFor(mountA.container, 0).dispatchEvent(
-      pointerEvent('pointerdown', HOST_LEFT + 50, HOST_TOP + rowTop(cancelIds, cancelId) + 10),
-    )
-    const movePoint = targetPointer(cancelIds, cancelId, 2, 1, 50, 10)
-    window.dispatchEvent(pointerEvent('pointermove', movePoint.x, movePoint.y))
+    const cancelStart = startDrag(mountA.container, 0)
+    dragTo(cancelStart.layout, cancelStart.ids, cancelStart.id, 2)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flushMicrotasks()
     mountA.root.flush()
@@ -736,7 +692,6 @@ describe('R12 slice 15 Form Recorder', () => {
     await waitPastClickSuppression()
 
     const edgeMount = await mountWithActions()
-    installRecorderLayout()
     const first = edgeMount.container.querySelector<HTMLElement>(
       '[data-recorder-tape-host] [data-drag-id]',
     )
@@ -761,10 +716,8 @@ describe('R12 slice 15 Form Recorder', () => {
   it('E9 drops the chosen target at 85% and 115% zoom with a failing unscaled control', async () => {
     for (const zoom of [0.85, 1.15]) {
       const { container, root } = await mountWithActions(undefined, { zoom })
-      installRecorderLayout(zoom)
-      const { ids, id } = startDrag(container, 0, zoom)
-      const point = targetPointer(ids, id, 2, zoom, 50, 10)
-      window.dispatchEvent(pointerEvent('pointermove', point.x, point.y))
+      const { ids, id, layout } = startDrag(container, 0, zoom)
+      const point = dragTo(layout, ids, id, 2, zoom)
       root.flush()
       expect(rowIds(container), `zoom ${zoom}`).toEqual(expectedOrder(ids, id, 2))
       window.dispatchEvent(pointerEvent('pointerup', point.x, point.y))
@@ -777,10 +730,8 @@ describe('R12 slice 15 Form Recorder', () => {
     }
     // Failing control: a wrong expected order is rejected by the same drop assertion.
     const control = await mountWithActions(undefined, { zoom: 0.85 })
-    installRecorderLayout(0.85)
-    const { ids, id } = startDrag(control.container, 0, 0.85)
-    const point = targetPointer(ids, id, 2, 0.85, 50, 10)
-    window.dispatchEvent(pointerEvent('pointermove', point.x, point.y))
+    const { ids, id, layout } = startDrag(control.container, 0, 0.85)
+    dragTo(layout, ids, id, 2, 0.85)
     control.root.flush()
     expect(rowIds(control.container)).not.toEqual([
       ids[1] as string,

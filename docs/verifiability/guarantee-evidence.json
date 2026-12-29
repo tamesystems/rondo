@@ -3481,7 +3481,7 @@
             "name": "posts a valid moved row whose wire value equals the original"
           },
           {
-            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "file": "packages/rondo-orchestrator/src/orchestrator-studio-drag.browser.test.tsx",
             "name": "refuses a stale drop after Ctrl+Z during a drag and keeps Redo available"
           },
           {
@@ -3521,7 +3521,7 @@
             "name": "keeps selection on its key through reorder and never repairs it by step name"
           },
           {
-            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "file": "packages/rondo-orchestrator/src/orchestrator-studio-drag.browser.test.tsx",
             "name": "keeps every stored field through a cross-branch drag of each valid type and refuses an unknown type on Save"
           },
           {
@@ -3870,11 +3870,11 @@
             "name": "commits the shown column move and preserves every stored field"
           },
           {
-            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.browser.test.tsx",
             "name": "E1 commits the last shown preview as an independent expected document"
           },
           {
-            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.browser.test.tsx",
             "name": "E1 commits the last shown candidate as an independent expected document"
           },
           {
@@ -3886,7 +3886,7 @@
             "name": "property: every declared candidate commits to state() as one verbatim command and one undo stop"
           },
           {
-            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "file": "packages/rondo-orchestrator/src/orchestrator-studio-drag.browser.test.tsx",
             "name": "keeps every stored field through a cross-branch drag of each valid type and refuses an unknown type on Save"
           },
           {
@@ -3987,11 +3987,11 @@
             "name": "keyboard Alt+ArrowDown picks the neighbouring candidate in the same lane"
           },
           {
-            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.browser.test.tsx",
             "name": "E2 offers pointer, menu and keyboard the same candidate commands excluding origin"
           },
           {
-            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.browser.test.tsx",
             "name": "E2 offers pointer, menu and keyboard the same command set excluding origin"
           },
           {
@@ -4196,7 +4196,7 @@
             "name": "encodes every insertable step kind and counts nested rows for the default name"
           },
           {
-            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "file": "packages/rondo-orchestrator/src/orchestrator-studio-drag.browser.test.tsx",
             "name": "keeps every stored field through a cross-branch drag of each valid type and refuses an unknown type on Save"
           }
         ],
@@ -4216,15 +4216,15 @@
             "name": "stales dry runs and suite results on a mapping edit and restores them on undo"
           },
           {
-            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "file": "packages/rondo-orchestrator/src/orchestrator-studio-drag.browser.test.tsx",
             "name": "refuses a stale drop after Ctrl+Z during a drag and keeps Redo available"
           },
           {
-            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "file": "packages/rondo-orchestrator/src/orchestrator-studio-drag.browser.test.tsx",
             "name": "shows a plain-language notice when a malformed destination refuses a drop"
           },
           {
-            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "file": "packages/rondo-orchestrator/src/orchestrator-studio-drag.browser.test.tsx",
             "name": "commits a fresh drop and keeps the new Rule through one Undo"
           },
           {
@@ -4268,15 +4268,15 @@
             "name": "returns unchanged for the origin without committing"
           },
           {
-            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.browser.test.tsx",
             "name": "E4 refuses stale pointer, menu and key edits and keeps a recorded action during a drag"
           },
           {
-            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.browser.test.tsx",
             "name": "E4 refuses stale pointer, menu and key edits"
           },
           {
-            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.browser.test.tsx",
             "name": "E4 refuses a stale workbench ticket and commits with a current one"
           },
           {
@@ -4500,11 +4500,11 @@
             "name": "failing control: the resource ledger detects a leaked listener and timer"
           },
           {
-            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.browser.test.tsx",
             "name": "E5 leaves the listener, timer, frame and probe ledger clean after every ending"
           },
           {
-            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.browser.test.tsx",
             "name": "E5 leaves the listener, timer, frame and probe ledger clean after every ending"
           },
           {
@@ -4552,11 +4552,11 @@
             "name": "keyboard Alt+ArrowDown picks the neighbouring candidate in the same lane"
           },
           {
-            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.browser.test.tsx",
             "name": "E6 records at most one command and zero for origin, no-op or cancel"
           },
           {
-            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.browser.test.tsx",
             "name": "E6 records at most one command and zero for origin, no-op or cancel"
           },
           {
@@ -4724,19 +4724,19 @@
             "name": "renders the probe exactly like the canvas for scenario, viewport and preview data"
           },
           {
-            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.browser.test.tsx",
             "name": "E9 drops the chosen target at 85% and 115% zoom with a failing unscaled control"
           },
           {
-            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.browser.test.tsx",
             "name": "E9 drops the chosen target at 85% and 115% zoom with a failing control"
           },
           {
-            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/form-recorder-slice15.browser.test.tsx",
             "name": "computes stacked landings without DOM probes and within 1 px of the DOM oracle"
           },
           {
-            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.test.tsx",
+            "file": "packages/rondo-orchestrator/src/logic-extension-slice15.browser.test.tsx",
             "name": "computes stacked tree landings without DOM probes and enters empty and nested lanes"
           },
           {
