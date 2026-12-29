@@ -1,19 +1,7 @@
-import { AttemptConflictError } from '@tamesystems/durable-effects'
-import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import {
   assertNever,
   createResourceCache,
-  executeWidget,
   extractNextPageHref,
-  fetchDataServiceNextPage,
-  fetchUdcOptions,
-  fetchWatchlistCount,
-  getMediaObjectText,
-  listMediaObjects,
-  validateE1AppLaunch,
-  validateE1UbeLaunch,
-  validateFastPathCommand,
-  type E1AppLaunchRequest,
   type EnterpriseOne,
   type MediaObjectDownloadResult,
   type ResourceCache,
@@ -23,32 +11,11 @@ import {
   type UbeSubmitResult,
 } from '@tamesystems/rondo-host'
 
-import {
-  ATTACHMENT_LOAD_FAILURE_HEADLINE,
-  findActiveScanField,
-  toRowRecords,
-  uiStateKey,
-  type ActiveInteractionScope,
-} from './block-viewmodels.ts'
-import { getBlockChildLists } from './block-descriptors.ts'
-import { applyCollectionAction } from './collections.ts'
-import {
-  clearStackDraftAsync,
-  readStackDraftAsync,
-  writeStackDraftAsync,
-  type StackDraftRecord,
-} from './draft-store.ts'
-import { evaluateScanMatch } from './scan-match.ts'
+import { findActiveScanField, type ActiveInteractionScope } from './block-viewmodels.ts'
+import type { StackDraftRecord } from './draft-store.ts'
 import { ORPHANED_TRANSACTION_ID } from './run-plan.ts'
+import { sameEffectScope, type EffectScope } from './scope-key.ts'
 import {
-  buildStackScopeKey,
-  resolveStackScope,
-  sameEffectScope,
-  type EffectScope,
-} from './scope-key.ts'
-import {
-  WriterMayBeLiveError,
-  bulkLedgerTokenKey,
   formatWriteBlockedMessage,
   inspectMutationCheckpointSync,
   isWriteBlockedEffectMode,
@@ -57,65 +24,33 @@ import {
   readMutationCheckpointAsync,
   readWhileBulkIdle,
   requireStackEffectMode,
-  resolveBulkLedgerAsync,
-  resolveMutationCheckpointAsync,
   type BulkLedgerRecord,
   type MutationCheckpoint,
-  type MutationReconcileVerdict,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
-import {
-  classifyBindingOutcome,
-  classifyThrown,
-  extractThrownNoticeMeta,
-  type JdeOutcome,
-  type JdeOutcomeStatus,
-} from './classify.ts'
-import {
-  compareRows,
-  evaluateReconcileEvidence,
-  extractRowsForCompare,
-  isTruncatedJdeReply,
-} from './compare.ts'
-import { compileTagWriteIntent, executeIntent } from './durable-write-capability.ts'
+import { extractThrownNoticeMeta, type JdeOutcome, type JdeOutcomeStatus } from './classify.ts'
+import { isTruncatedJdeReply } from './compare.ts'
 import { enforceSessionApprovalPep, entitlementDeniedReasonForContext } from './approval-pep.ts'
-import {
-  enforceEffectRealmHost,
-  isOfflineMockEnterpriseOne,
-  isShellActionBlockedByRealm,
-} from './effect-realm.ts'
-import { dispatchGuardedJdeWrite } from './guarded-write.ts'
-import {
-  evaluateExpr,
-  evaluatePredicate,
-  evaluateText,
-  formatDisplayValue,
-  readPath,
-  type EvalContext,
-} from './eval.ts'
+import { enforceEffectRealmHost, isOfflineMockEnterpriseOne } from './effect-realm.ts'
+import { evaluatePredicate, evaluateText, readPath, type EvalContext } from './eval.ts'
 import {
   buildSessionExecutionEnvelope,
   sessionEnvelopeIdentityKey,
-  verifySessionExecutionEnvelope,
   type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
-import {
-  publishJdeStackSpec,
-  rollbackJdeStackVersion,
-  type PublishStackOptions,
-  type PublishStackResult,
-  type RollbackStackOptions,
-  type StackCatalogConfig,
+import type {
+  PublishStackOptions,
+  PublishStackResult,
+  RollbackStackOptions,
+  StackCatalogConfig,
 } from './jde-catalog.ts'
 import { sameOperatingContext, type HostOperatingContext } from './host-controller.ts'
 import {
-  classifyTagWriteResult,
   findBadQualityDeclaredTags,
   findBadQualityTagsForCall,
   type StackTagBridge,
   type TagQualityFault,
   type TagSnapshot,
-  type TagWriteResult,
 } from './ignition-tags.ts'
 import {
   compileBindingWriteIntent,
@@ -125,7 +60,6 @@ import {
   type InvokeBindingReplied,
 } from './invoke-binding.ts'
 import { recoverInterruptedRunsForSpecAsync, type JournalRunRecord } from './mutation-journal.ts'
-import { tagWriteScopeKey } from './mutation-checkpoint-journal.ts'
 import {
   readOfflineQueueAsync,
   type OfflineEntryCommandOptions,
@@ -138,28 +72,14 @@ import {
   dispatchPreparedMutation,
   type PreparedDispatchUnit,
 } from './prepared-dispatch.ts'
-import {
-  buildReadSnapshotStorageKey,
-  formatSnapshotAsOf,
-  isReadSnapshotStale,
-  readOfflineSnapshotAsync,
-  writeOfflineSnapshotAsync,
-  type ActiveReadSnapshot,
-} from './read-snapshot-store.ts'
-import {
-  collectAutoLoadAttachments,
-  computeCafeOneSignalPatch,
-  evaluateReactiveResources,
-  type AutoLoadAttachmentPlan,
-  type ReactiveResourcePlan,
-} from './resources.ts'
+import type { ActiveReadSnapshot } from './read-snapshot-store.ts'
+import { computeCafeOneSignalPatch } from './resources.ts'
 import {
   classifyScannedBarcode,
   evaluateScanSubmission,
   parseGs1Barcode,
   type ClassifiedScan,
 } from './scan.ts'
-import { checkScriptRuntimeSupport } from './script-capabilities.ts'
 import {
   addSessionNativeAttachmentNote,
   downloadSessionNativeAttachmentFile,
@@ -169,7 +89,50 @@ import {
   uploadSessionNativeAttachmentFile,
 } from './session-attachments.ts'
 import { retrySessionFailedBulkRows, runSessionBulkAction } from './session-bulk.ts'
-import { runSessionPrintLabel } from './session-print.ts'
+import {
+  clearSessionOfflineSnapshotGuard,
+  evaluateSessionReactiveResources,
+  hydrateSessionCardServices,
+  invalidateSessionResources,
+  loadSessionMoreRows,
+  recordSessionLiveSnapshotRead,
+  trySessionFallbackOfflineSnapshot,
+  type SessionReactiveResourcesPort,
+} from './session-reactive-resources.ts'
+import {
+  runSessionAcknowledgeReconcileCommand,
+  runSessionAcknowledgeRecoveredBulkCommand,
+  runSessionPublishCatalogCommand,
+  runSessionReconcileCheckCommand,
+  runSessionRollbackCatalogCommand,
+  type SessionReconcilePort,
+} from './session-reconcile.ts'
+import { runSessionScriptAction, type SessionScriptsPort } from './session-scripts.ts'
+import {
+  isShellHostAction,
+  runSessionFlowControlAction,
+  runSessionFreshnessCheck,
+  runSessionPrintLabelAction,
+  runSessionShellHostAction,
+  runSessionUbeAction,
+  runSessionUiStateAction,
+  runSessionWriteTagAction,
+  type SessionShellActionsPort,
+} from './session-shell-actions.ts'
+import {
+  addSessionTableRow,
+  bulkUpdateSessionTableCells,
+  clearSessionDraft,
+  deleteSessionTableRow,
+  discardSessionPendingDraft,
+  hydrateDraftForCurrentScope,
+  pasteSessionTableCells,
+  resumeSessionPendingDraft,
+  revertSessionTableEdits,
+  scheduleSessionDraftPersist,
+  updateSessionTableCell,
+  type SessionTableDraftsPort,
+} from './session-table-drafts.ts'
 import type {
   RunWorkOptions,
   SessionControllerHost,
@@ -188,13 +151,9 @@ import {
 import {
   actionsRequireFormValidation,
   clearStaleSelectionsForStateKey,
-  collectCardLiveMetrics,
-  collectCardUdcs,
-  extractNumericWidgetValue,
   extractResult,
   filterReadOnlyActions,
   findMatchingEditableTable,
-  isNotFoundAttachmentError,
   isPlainRecord,
   MAX_ACTIVITY_ENTRIES,
   needsConfirmation,
@@ -204,13 +163,9 @@ import {
   resolveRepeatingRows,
   summarizeGridErrors,
   summarizeInputs,
-  summarizeReconcilePayload,
-  validateCardFormsForGuard,
   validateFormFields,
   validateFormRulesBySeverity,
-  withClearedAttachmentPreview,
   type CallAction,
-  type OpenAppAction,
 } from './session-helpers.ts'
 import {
   discardSessionJournalRun,
@@ -239,19 +194,12 @@ import type {
   OrchestrationBinding,
   QueryBinding,
   StackAction,
-  StackBlock,
-  StackScript,
   StackSpec,
   TableBulkActionSpec,
 } from './spec.ts'
-import { pasteTargetRow } from './table-row-model.ts'
 import { collectTableValidationErrors, readAllowedUrlParams } from './table-utils.ts'
 import {
-  buildBlockedShellHostFeedback,
-  buildJasCollaborateNotices,
   buildMutationCurrentAuthority,
-  buildOpenE1UbeNotices,
-  buildOpenFastPathNotices,
   collectConfirmationFacts,
   countRenderedRows,
   hasHostAuthoritySnapshotChanged,
@@ -259,10 +207,8 @@ import {
   INITIAL_RECONCILE_CHECK,
   isFlowControlAction,
   isUiStateAction,
-  isValidReconcileVerdict,
   matchesReadback,
   maybeBuildConfirmationCommitment,
-  ReactiveQueryFailureError,
   refreshApprovalPolicyContext,
   unwrapRootOrchestrationClient,
   type AcknowledgeReconcileOptions,
@@ -404,6 +350,11 @@ export class StackSession {
   #activeWorkTicketId: number | undefined
   #disposed = false
   readonly #host: SessionControllerHost
+  readonly #tableDraftsPort: SessionTableDraftsPort
+  readonly #shellActionsPort: SessionShellActionsPort
+  readonly #reactiveResourcesPort: SessionReactiveResourcesPort
+  readonly #reconcilePort: SessionReconcilePort
+  readonly #scriptsPort: SessionScriptsPort
 
   constructor(onChange: () => void, runtimeEnv: StackRuntimeEnv) {
     this.#onChange = () => {
@@ -413,6 +364,11 @@ export class StackSession {
     }
     this.#env = runtimeEnv
     this.#host = this.#createControllerHost()
+    this.#tableDraftsPort = this.#createTableDraftsPort()
+    this.#shellActionsPort = this.#createShellActionsPort()
+    this.#reactiveResourcesPort = this.#createReactiveResourcesPort()
+    this.#reconcilePort = this.#createReconcilePort()
+    this.#scriptsPort = this.#createScriptsPort()
     this.setTagBridge(this.#env.tagBridge)
     this.#bindSignalBridge()
   }
@@ -489,6 +445,197 @@ export class StackSession {
       invalidateResources: (resourceIds) => this.invalidateResources(resourceIds),
       runActions: (actions, item) => this.runActions(actions, item),
       executeCallAction: (action, binding, item) => this.#executeCall(action, binding, item),
+    }
+  }
+
+  #createTableDraftsPort(): SessionTableDraftsPort {
+    return {
+      env: this.#env,
+      tableBaselines: this.#tableBaselines,
+      editedTableRows: this.#editedTableRows,
+      getSpec: () => this.#spec,
+      getEnterpriseOne: () => this.#e1,
+      getBranchPlant: () => this.#branchPlant,
+      getState: () => this.#state,
+      setStateRecord: (next) => {
+        this.#state = next
+      },
+      bumpStateRevision: () => {
+        this.#stateRevision += 1
+      },
+      markDirty: () => {
+        this.#dirty = true
+      },
+      context: (item) => this.context(item),
+      notify: () => this.#onChange(),
+      captureEpochTicket: () => this.#captureEpochTicket(),
+      evaluateReactiveResources: () => this.#evaluateReactiveResources(),
+      getActiveDraftScopeKey: () => this.#activeDraftScopeKey,
+      setActiveDraftScopeKey: (scopeKey) => {
+        this.#activeDraftScopeKey = scopeKey
+      },
+      getDraftRevision: () => this.#draftRevision,
+      setDraftRevision: (revision) => {
+        this.#draftRevision = revision
+      },
+      getPendingDraft: () => this.#pendingDraft,
+      setPendingDraft: (draft) => {
+        this.#pendingDraft = draft
+      },
+      setDraftError: (message) => {
+        this.#draftError = message
+      },
+      getDraftWriteQueue: () => this.#draftWriteQueue,
+      setDraftWriteQueue: (queue) => {
+        this.#draftWriteQueue = queue
+      },
+    }
+  }
+
+  #createShellActionsPort(): SessionShellActionsPort {
+    return {
+      host: this.#host,
+      tableBaselines: this.#tableBaselines,
+      editedTableRows: this.#editedTableRows,
+      scopedQueryStateKeys: this.#scopedQueryStateKeys,
+      unfinishedUbeJobs: this.#unfinishedUbeJobs,
+      captureEpochTicket: () => this.#captureEpochTicket(),
+      buildActiveEnvelope: () => this.#buildActiveEnvelope(),
+      awaitRecoveryBarrier: () => this.#awaitRecoveryBarrier(),
+      getTagBridge: () => this.#tagBridge,
+      capturePreparedEnvelope: (k, p, t) => this.#capturePreparedEnvelope(k, p, t),
+      isPreparedFresh: (p) => this.#isPreparedFresh(p),
+      runUbeReport: (request) => this.runUbeReport(request),
+      getActiveUbeRun: () => this.#activeUbeRun,
+      setActiveUbeRun: (run) => {
+        this.#activeUbeRun = run
+      },
+      setActivePdfPreview: (preview) => {
+        this.#activePdfPreview = preview
+      },
+      getLastScannedValue: () => this.#lastScannedValue,
+      getCurrentCardId: () => this.#currentCardId,
+      getDrawerCardId: () => this.#drawerCardId,
+      getActiveTabs: () => this.#activeTabs,
+      setActiveTabs: (tabs) => {
+        this.#activeTabs = tabs
+      },
+      emitFeedback: (tone, message, speak) => {
+        this.#lastFeedback = {
+          id: ++this.#feedbackSeq,
+          tone,
+          ...(message !== undefined && message !== '' ? { message } : {}),
+          ...(speak !== undefined && speak !== '' ? { speak } : {}),
+        }
+      },
+      requestFocus: (fieldId, stateKey) => {
+        this.#lastFocusRequest = {
+          id: ++this.#focusSeq,
+          ...(fieldId ? { fieldId } : {}),
+          ...(stateKey ? { stateKey } : {}),
+        }
+      },
+      setState: (key, value) => this.setState(key, value),
+      bumpStateRevision: () => {
+        this.#stateRevision += 1
+      },
+      markDirty: () => {
+        this.#dirty = true
+      },
+      scheduleDraftPersist: (changedKey) => this.#scheduleDraftPersist(changedKey),
+      evaluateReactiveResources: () => this.#evaluateReactiveResources(),
+      canNavigateTo: (cardId) => this.canNavigateTo(cardId),
+      setValidationErrors: (fieldErrors, formErrors) => {
+        this.#fieldErrors = fieldErrors
+        this.#formErrors = formErrors
+      },
+      openDrawerCard: (spec, cardId) => {
+        this.#drawerCardId = cardId
+        this.#cancelPendingScans()
+        this.#fieldErrors = {}
+        this.#formErrors = []
+        this.#onChange()
+        this.#triggerOnEnter(spec, cardId)
+        this.#hydrateCardServices(spec, cardId)
+        this.#evaluateReactiveResources()
+      },
+      navigateToMainCard: (spec, cardId) => {
+        this.#currentCardId = cardId
+        this.#drawerCardId = undefined
+        this.#stateRevision += 1
+        this.#cancelPendingScans()
+        this.#fieldErrors = {}
+        this.#formErrors = []
+        this.#notice = undefined
+        this.#onChange()
+        this.#triggerOnEnter(spec, cardId)
+        this.#hydrateCardServices(spec, cardId)
+        this.#evaluateReactiveResources()
+      },
+      resetSessionState: (spec) => this.#resetSessionState(spec),
+      closeDrawer: () => this.closeDrawer(),
+    }
+  }
+
+  #createReactiveResourcesPort(): SessionReactiveResourcesPort {
+    return {
+      host: this.#host,
+      resourceSignatures: this.#resourceSignatures,
+      resourceGen: this.#resourceGen,
+      activeSnapshots: this.#activeSnapshots,
+      nextPageLinks: this.#nextPageLinks,
+      scopedQueryStateKeys: this.#scopedQueryStateKeys,
+      getBranchPlant: () => this.#branchPlant,
+      getCurrentCardId: () => this.#currentCardId,
+      getDrawerCardId: () => this.#drawerCardId,
+      isCardHydrationCurrent: (myRun, epochTicket, cardId) =>
+        !this.#disposed &&
+        epochTicket.isCurrent() &&
+        myRun === this.#runSeq &&
+        (this.#currentCardId === cardId || this.#drawerCardId === cardId),
+      captureHydrationRunToken: () => ({
+        myRun: this.#runSeq,
+        epochTicket: this.#captureEpochTicket(),
+      }),
+      captureEpochTicket: () => this.#captureEpochTicket(),
+      getEntitlementDeniedReason: () => this.#entitlementDeniedReason(),
+      setIncompleteRowsNotice: (shownRows) => this.#setIncompleteRowsNotice(shownRows),
+      setOfflineSnapshotNeedsFreshness: (needsFreshness) => {
+        this.#offlineSnapshotNeedsFreshness = needsFreshness
+      },
+    }
+  }
+
+  #createReconcilePort(): SessionReconcilePort {
+    return {
+      host: this.#host,
+      scopedQueryStateKeys: this.#scopedQueryStateKeys,
+      getPendingReconcile: () => this.#pendingReconcile,
+      clearPendingReconcile: () => {
+        this.#pendingReconcile = undefined
+      },
+      getReconcileCheck: () => this.#reconcileCheck,
+      setReconcileCheck: (next) => {
+        this.#reconcileCheck = next
+      },
+      getRecoveredBulk: () => this.#recoveredBulk,
+      clearRecoveredBulk: () => {
+        this.#recoveredBulk = undefined
+      },
+      recheckAsyncMutationCheckpoint: (scope) => {
+        void this.#checkAsyncMutationCheckpoint(scope, this.#captureEpochTicket(scope))
+      },
+    }
+  }
+
+  #createScriptsPort(): SessionScriptsPort {
+    return {
+      host: this.#host,
+      getEffectScope: () => this.#effectScope(),
+      navigateForScript: (spec, cardId) => {
+        this.#currentCardId = cardId
+        this.#triggerOnEnter(spec, cardId)
+      },
     }
   }
 
@@ -1326,558 +1473,22 @@ export class StackSession {
     })
   }
 
-  #activeCardIds(): Set<string> {
-    const ids = new Set<string>()
-    if (this.#currentCardId !== '') {
-      ids.add(this.#currentCardId)
-    }
-    if (this.#drawerCardId !== undefined) {
-      ids.add(this.#drawerCardId)
-    }
-    return ids
-  }
-
   /** Forces declared reactive resources to re-fetch immediately. */
   invalidateResources(resourceIds?: readonly string[]): void {
-    if (resourceIds === undefined) {
-      this.#resourceSignatures.clear()
-      this.#resourceCache.invalidate('res:')
-      this.#resourceCache.invalidate('mo:')
-      this.#resourceCache.invalidate('udc:')
-    } else {
-      for (const id of resourceIds) {
-        this.#resourceSignatures.delete(id)
-        this.#resourceCache.invalidate(`res:${id}:`)
-      }
-    }
-    this.#evaluateReactiveResources()
+    invalidateSessionResources(this.#reactiveResourcesPort, resourceIds)
   }
 
   #evaluateReactiveResources(): void {
-    const spec = this.#spec
-    const e1 = this.#e1
-    if (this.#disposed || spec === undefined || e1 === undefined) {
-      return
-    }
-    const activeCards = this.#activeCardIds()
-    const ctx = this.context()
-    const epochTicket = this.#captureEpochTicket()
-    for (const plan of evaluateReactiveResources(spec, ctx, activeCards)) {
-      if (this.#resourceSignatures.get(plan.id) === plan.signature) {
-        continue
-      }
-      this.#resourceSignatures.set(plan.id, plan.signature)
-      const gen = (this.#resourceGen.get(plan.id) ?? 0) + 1
-      this.#resourceGen.set(plan.id, gen)
-      if (plan.enabled) {
-        void this.#runReactiveResource(spec, e1, plan, gen, epochTicket)
-      }
-    }
-    for (const plan of collectAutoLoadAttachments(spec, ctx, activeCards)) {
-      const sigKey = `auto:${plan.blockId}`
-      if (this.#resourceSignatures.get(sigKey) === plan.signature) {
-        continue
-      }
-      this.#resourceSignatures.set(sigKey, plan.signature)
-      const gen = (this.#resourceGen.get(sigKey) ?? 0) + 1
-      this.#resourceGen.set(sigKey, gen)
-      void this.#runAutoLoadAttachment(spec, e1, plan, sigKey, gen, epochTicket)
-    }
-  }
-
-  async #loadCachedMediaObjectBundle(
-    e1: EnterpriseOne,
-    structure: string,
-    keyValues: readonly string[],
-  ): Promise<{
-    readonly text: string
-    readonly attachments: readonly {
-      readonly sequence: number
-      readonly name: string
-      readonly type: string
-      readonly url?: string | undefined
-    }[]
-  }> {
-    const moCacheKey = `mo:${structure}:${keyValues.join('|')}`
-    return this.#resourceCache.load(moCacheKey, async () => {
-      const [text, items] = await Promise.all([
-        getMediaObjectText(e1.client, structure, keyValues).catch((caught: unknown) => {
-          if (isNotFoundAttachmentError(caught)) {
-            return ''
-          }
-          throw caught
-        }),
-        listMediaObjects(e1.client, structure, keyValues).catch((caught: unknown) => {
-          if (isNotFoundAttachmentError(caught)) {
-            return []
-          }
-          throw caught
-        }),
-      ])
-      return {
-        text,
-        attachments: items.map((item) => ({
-          sequence: item.sequence,
-          name: item.name,
-          type: item.type,
-          url: item.link,
-        })),
-      }
-    })
-  }
-
-  #applyReactiveResourceFailure(
-    binding: OrchestrationBinding,
-    caught: unknown,
-    startedAt: number,
-    inputs: Readonly<Record<string, unknown>>,
-  ): void {
-    const classified =
-      caught instanceof ReactiveQueryFailureError
-        ? {
-            status: caught.status,
-            message: caught.message,
-            technicalDetail: caught.technicalDetail,
-            actionHint: caught.actionHint,
-          }
-        : { ...classifyThrown(caught), ...extractThrownNoticeMeta(caught) }
-    const { status, message, technicalDetail, actionHint } = classified
-    this.#notice = {
-      status,
-      headline: outcomeHeadline(binding, status),
-      guidance: message,
-      ...(technicalDetail !== undefined ? { technicalDetail } : {}),
-      ...(actionHint !== undefined ? { actionHint } : {}),
-    }
-    this.#recordActivity({
-      orchestration: binding.name,
-      label: binding.label,
-      mode: binding.mode,
-      status,
-      durationMs: Math.max(0, this.#env.now() - startedAt),
-      message,
-      inputsSummary: summarizeInputs(inputs),
-    })
-    this.#onChange()
-  }
-
-  async #runReactiveMediaObject(
-    e1: EnterpriseOne,
-    plan: Extract<ReactiveResourcePlan, { kind: 'mediaObject' }>,
-    gen: number,
-    epochTicket: SessionEpochTicket,
-  ): Promise<void> {
-    try {
-      const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
-      if (!epochTicket.isCurrent() || this.#resourceGen.get(plan.id) !== gen) {
-        return
-      }
-      this.#scopedQueryStateKeys.add(plan.targetStateKey)
-      this.#state = withClearedAttachmentPreview(this.#state, plan.targetStateKey, moValue)
-      this.#onChange()
-    } catch (caught: unknown) {
-      if (!epochTicket.isCurrent() || this.#resourceGen.get(plan.id) !== gen) {
-        return
-      }
-      this.#notice = {
-        status: 'failure',
-        headline: ATTACHMENT_LOAD_FAILURE_HEADLINE,
-        guidance: caught instanceof Error ? caught.message : String(caught),
-      }
-      this.#onChange()
-    }
+    evaluateSessionReactiveResources(this.#reactiveResourcesPort)
   }
 
   #clearOfflineSnapshotGuard(): void {
-    this.#offlineSnapshotNeedsFreshness = false
-    for (const [stateKey, snap] of this.#activeSnapshots.entries()) {
-      if (snap.fromOfflineCache) {
-        this.#activeSnapshots.set(stateKey, { ...snap, fromOfflineCache: false, stale: false })
-      }
-    }
-  }
-
-  #buildReadSnapshotKey(
-    spec: StackSpec,
-    e1: EnterpriseOne,
-    bindingKey: string,
-    resolvedInputs: Readonly<Record<string, unknown>>,
-  ): { readonly storageKey: string; readonly scopeKey: string } {
-    const draft = spec.meta.draft
-    const docScope =
-      draft?.scopeKey !== undefined ? evaluateText(draft.scopeKey, this.context()).trim() : ''
-    const scope = resolveStackScope({
-      environment: e1.user.environment,
-      userId: e1.user.userId,
-      branchPlant: this.#branchPlant,
-      stackId: spec.meta.id,
-      docScope: docScope || undefined,
-    })
-    return {
-      storageKey: buildReadSnapshotStorageKey(
-        scope,
-        bindingKey,
-        resolvedInputs,
-        String(spec.version),
-      ),
-      scopeKey: buildStackScopeKey(scope),
-    }
-  }
-
-  #recordLiveSnapshotRead(options: {
-    readonly spec: StackSpec
-    readonly e1: EnterpriseOne
-    readonly bindingKey: string
-    readonly binding: OrchestrationBinding
-    readonly targetStateKey: string
-    readonly resolvedInputs: Readonly<Record<string, unknown>>
-    readonly reply: unknown
-    readonly extracted: unknown
-    readonly cacheSpec: NonNullable<OrchestrationBinding['cacheOffline']>
-  }): void {
-    const now = this.#env.now()
-    const { storageKey, scopeKey } = this.#buildReadSnapshotKey(
-      options.spec,
-      options.e1,
-      options.bindingKey,
-      options.resolvedInputs,
-    )
-    if (!isTruncatedJdeReply(options.reply)) {
-      void writeOfflineSnapshotAsync(
-        storageKey,
-        {
-          schemaVersion: 1,
-          scopeKey,
-          specVersion: String(options.spec.version),
-          binding: options.bindingKey,
-          cachedAt: now,
-          ttlSeconds: options.cacheSpec.ttlSeconds,
-          data: options.extracted,
-        },
-        this.#env,
-        options.cacheSpec.maxBytes,
-      )
-    }
-    this.#activeSnapshots.set(options.targetStateKey, {
-      stateKey: options.targetStateKey,
-      binding: options.bindingKey,
-      label: options.binding.label,
-      cachedAt: now,
-      ttlSeconds: options.cacheSpec.ttlSeconds,
-      stale: false,
-      fromOfflineCache: false,
-    })
-    const anyOffline = [...this.#activeSnapshots.values()].some((entry) => entry.fromOfflineCache)
-    if (!anyOffline) {
-      this.#offlineSnapshotNeedsFreshness = false
-    }
-  }
-
-  async #tryFallbackOfflineSnapshot(options: {
-    readonly spec: StackSpec
-    readonly e1: EnterpriseOne
-    readonly bindingKey: string
-    readonly binding: OrchestrationBinding
-    readonly targetStateKey: string
-    readonly resolvedInputs: Readonly<Record<string, unknown>>
-    readonly cacheSpec: NonNullable<OrchestrationBinding['cacheOffline']>
-  }): Promise<boolean> {
-    const { storageKey } = this.#buildReadSnapshotKey(
-      options.spec,
-      options.e1,
-      options.bindingKey,
-      options.resolvedInputs,
-    )
-    const cached = await readOfflineSnapshotAsync(storageKey, this.#env)
-    if (
-      cached === undefined ||
-      (cached.specVersion !== undefined && cached.specVersion !== String(options.spec.version))
-    ) {
-      return false
-    }
-    const now = this.#env.now()
-    const stale = isReadSnapshotStale(cached, now)
-    const baseState = clearStaleSelectionsForStateKey(
-      this.#state,
-      options.targetStateKey,
-      options.spec,
-    )
-    this.#scopedQueryStateKeys.add(options.targetStateKey)
-    this.#state = { ...baseState, [options.targetStateKey]: cached.data }
-    this.#activeSnapshots.set(options.targetStateKey, {
-      stateKey: options.targetStateKey,
-      binding: options.bindingKey,
-      label: options.binding.label,
-      cachedAt: cached.cachedAt,
-      ttlSeconds: cached.ttlSeconds,
-      stale,
-      fromOfflineCache: true,
-    })
-    this.#offlineSnapshotNeedsFreshness = true
-    const asOf = formatSnapshotAsOf(cached.cachedAt, now, cached.ttlSeconds)
-    this.#notice = {
-      status: 'unknown',
-      headline: `Offline snapshot loaded for ${options.binding.label}`,
-      guidance: `Showing cached data ${asOf}. Verify live freshness before posting any updates.`,
-    }
-    this.#onChange()
-    return true
+    clearSessionOfflineSnapshotGuard(this.#reactiveResourcesPort)
   }
 
   /** Invalidates and re-fetches reactive resources to refresh any active offline snapshots. */
   refreshOfflineSnapshots(): void {
     this.invalidateResources()
-  }
-
-  async #fetchClassifiedReactiveQuery(
-    e1: EnterpriseOne,
-    binding: QueryBinding,
-    inputs: Readonly<Record<string, unknown>>,
-    resCacheKey: string,
-  ): Promise<{ readonly reply: unknown; readonly extracted: unknown }> {
-    const entitlementDenied = this.#entitlementDeniedReason()
-    if (entitlementDenied !== undefined) {
-      throw new ReactiveQueryFailureError('failure', entitlementDenied)
-    }
-    return this.#resourceCache.load(resCacheKey, async () => {
-      const invoked = await invokeQuery(e1, binding, inputs)
-      if (invoked.kind === 'thrown') {
-        throw new ReactiveQueryFailureError(
-          invoked.thrown.status,
-          invoked.thrown.message,
-          extractThrownNoticeMeta(invoked.error),
-        )
-      }
-      if (invoked.outcome.status !== 'success') {
-        throw new ReactiveQueryFailureError(invoked.outcome.status, invoked.outcome.message)
-      }
-      return { reply: invoked.reply, extracted: invoked.extracted }
-    })
-  }
-
-  #isResourceRunCurrent(planId: string, gen: number, epochTicket: SessionEpochTicket): boolean {
-    return epochTicket.isCurrent() && this.#resourceGen.get(planId) === gen
-  }
-
-  #applyReactiveResourceSuccess(options: {
-    readonly spec: StackSpec
-    readonly e1: EnterpriseOne
-    readonly plan: Extract<ReactiveResourcePlan, { kind: 'orchestration' }>
-    readonly binding: OrchestrationBinding
-    readonly reply: unknown
-    readonly extracted: unknown
-    readonly cacheSpec: OrchestrationBinding['cacheOffline']
-    readonly startedAt: number
-  }): void {
-    const { spec, e1, plan, binding, reply, extracted, cacheSpec, startedAt } = options
-    const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
-    this.#scopedQueryStateKeys.add(plan.targetStateKey)
-    this.#state = { ...baseState, [plan.targetStateKey]: extracted }
-    const nextHref = extractNextPageHref(reply)
-    if (nextHref !== undefined) {
-      this.#nextPageLinks.set(plan.targetStateKey, { bindingKey: plan.binding, href: nextHref })
-    } else {
-      this.#nextPageLinks.delete(plan.targetStateKey)
-      if (isTruncatedJdeReply(reply)) {
-        this.#setIncompleteRowsNotice(countRenderedRows(extracted))
-      }
-    }
-    if (cacheSpec !== undefined) {
-      this.#recordLiveSnapshotRead({
-        spec,
-        e1,
-        bindingKey: plan.binding,
-        binding,
-        targetStateKey: plan.targetStateKey,
-        resolvedInputs: plan.resolvedInputs,
-        reply,
-        extracted,
-        cacheSpec,
-      })
-    }
-    this.#recordActivity({
-      orchestration: binding.name,
-      label: binding.label,
-      mode: binding.mode,
-      status: 'success',
-      durationMs: Math.max(0, this.#env.now() - startedAt),
-      message: 'Loaded reactive resource.',
-      inputsSummary: summarizeInputs(plan.resolvedInputs),
-    })
-    this.#onChange()
-  }
-
-  async #handleReactiveResourceError(options: {
-    readonly spec: StackSpec
-    readonly e1: EnterpriseOne
-    readonly plan: Extract<ReactiveResourcePlan, { kind: 'orchestration' }>
-    readonly binding: OrchestrationBinding
-    readonly cacheSpec: OrchestrationBinding['cacheOffline']
-    readonly caught: unknown
-    readonly startedAt: number
-  }): Promise<void> {
-    const { spec, e1, plan, binding, cacheSpec, caught, startedAt } = options
-    if (cacheSpec !== undefined) {
-      const restored = await this.#tryFallbackOfflineSnapshot({
-        spec,
-        e1,
-        bindingKey: plan.binding,
-        binding,
-        targetStateKey: plan.targetStateKey,
-        resolvedInputs: plan.resolvedInputs,
-        cacheSpec,
-      })
-      if (restored) {
-        return
-      }
-    }
-    this.#applyReactiveResourceFailure(binding, caught, startedAt, plan.resolvedInputs)
-  }
-
-  async #runReactiveResource(
-    spec: StackSpec,
-    e1: EnterpriseOne,
-    plan: ReactiveResourcePlan,
-    gen: number,
-    epochTicket: SessionEpochTicket,
-  ): Promise<void> {
-    if (plan.kind === 'mediaObject') {
-      await this.#runReactiveMediaObject(e1, plan, gen, epochTicket)
-      return
-    }
-    const binding = spec.orchestrations[plan.binding]
-    if (binding === undefined || binding.mode !== 'query') {
-      return
-    }
-    const cacheSpec = spec.resources?.[plan.id]?.cacheOffline ?? binding.cacheOffline
-    const resCacheKey = `res:${plan.id}:${plan.signature}`
-    const cachedEntry = this.#resourceCache.get<{
-      readonly reply: unknown
-      readonly extracted: unknown
-    }>(resCacheKey)
-    if (cachedEntry !== undefined) {
-      const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
-      this.#scopedQueryStateKeys.add(plan.targetStateKey)
-      this.#state = { ...baseState, [plan.targetStateKey]: cachedEntry.extracted }
-      this.#onChange()
-      return
-    }
-    const startedAt = this.#env.now()
-    try {
-      const { reply, extracted } = await this.#fetchClassifiedReactiveQuery(
-        e1,
-        binding,
-        plan.resolvedInputs,
-        resCacheKey,
-      )
-      if (!this.#isResourceRunCurrent(plan.id, gen, epochTicket)) {
-        return
-      }
-      this.#applyReactiveResourceSuccess({
-        spec,
-        e1,
-        plan,
-        binding,
-        reply,
-        extracted,
-        cacheSpec,
-        startedAt,
-      })
-    } catch (caught: unknown) {
-      if (!this.#isResourceRunCurrent(plan.id, gen, epochTicket)) {
-        return
-      }
-      await this.#handleReactiveResourceError({
-        spec,
-        e1,
-        plan,
-        binding,
-        cacheSpec,
-        caught,
-        startedAt,
-      })
-    }
-  }
-
-  #failAutoLoadAttachment(stateKey: string, status: JdeOutcomeStatus, guidance: string): void {
-    this.#state = withClearedAttachmentPreview(this.#state, stateKey, undefined)
-    this.#notice = {
-      status,
-      headline: ATTACHMENT_LOAD_FAILURE_HEADLINE,
-      guidance,
-    }
-    this.#onChange()
-  }
-
-  async #runAutoLoadNativeAttachment(
-    e1: EnterpriseOne,
-    plan: Extract<AutoLoadAttachmentPlan, { kind: 'native' }>,
-    sigKey: string,
-    gen: number,
-    epochTicket: SessionEpochTicket,
-  ): Promise<void> {
-    const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
-    if (!epochTicket.isCurrent() || this.#resourceGen.get(sigKey) !== gen) {
-      return
-    }
-    this.#scopedQueryStateKeys.add(plan.stateKey)
-    this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, moValue)
-    this.#onChange()
-  }
-
-  async #runAutoLoadOrchestrationAttachment(
-    spec: StackSpec,
-    e1: EnterpriseOne,
-    plan: Extract<AutoLoadAttachmentPlan, { kind: 'orchestration' }>,
-    sigKey: string,
-    gen: number,
-    epochTicket: SessionEpochTicket,
-  ): Promise<void> {
-    const binding = spec.orchestrations[plan.binding]
-    if (binding === undefined || binding.mode !== 'query') {
-      return
-    }
-    const invoked = await invokeQuery(e1, binding, plan.resolvedInputs)
-    if (!epochTicket.isCurrent() || this.#resourceGen.get(sigKey) !== gen) {
-      return
-    }
-    if (invoked.kind === 'thrown') {
-      this.#failAutoLoadAttachment(plan.stateKey, invoked.thrown.status, invoked.thrown.message)
-      return
-    }
-    if (invoked.outcome.status !== 'success') {
-      this.#failAutoLoadAttachment(plan.stateKey, invoked.outcome.status, invoked.outcome.message)
-      return
-    }
-    this.#scopedQueryStateKeys.add(plan.stateKey)
-    this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, invoked.extracted)
-    this.#onChange()
-  }
-
-  async #runAutoLoadAttachment(
-    spec: StackSpec,
-    e1: EnterpriseOne,
-    plan: AutoLoadAttachmentPlan,
-    sigKey: string,
-    gen: number,
-    epochTicket: SessionEpochTicket,
-  ): Promise<void> {
-    try {
-      if (plan.kind === 'native') {
-        await this.#runAutoLoadNativeAttachment(e1, plan, sigKey, gen, epochTicket)
-      } else {
-        await this.#runAutoLoadOrchestrationAttachment(spec, e1, plan, sigKey, gen, epochTicket)
-      }
-    } catch (caught: unknown) {
-      if (!epochTicket.isCurrent() || this.#resourceGen.get(sigKey) !== gen) {
-        return
-      }
-      this.#failAutoLoadAttachment(
-        plan.stateKey,
-        'failure',
-        caught instanceof Error ? caught.message : String(caught),
-      )
-    }
   }
 
   #markJournalCorrupt(message: string): void {
@@ -2065,71 +1676,7 @@ export class StackSession {
 
   /** Appends the next AIS Data Service page (`/dataservice/next.ais`) for `rowsPath`. */
   async loadMoreRows(rowsPath: string): Promise<boolean> {
-    const e1 = this.#e1
-    const spec = this.#spec
-    const cursor = this.#nextPageLinks.get(rowsPath)
-    if (this.#disposed || e1 === undefined || spec === undefined || cursor === undefined) {
-      return false
-    }
-    const binding = spec.orchestrations[cursor.bindingKey]
-    if (binding === undefined) {
-      return false
-    }
-    const loaded = await this.#runWork<boolean>(
-      'work',
-      async (ticket) => {
-        try {
-          const reply = await fetchDataServiceNextPage(e1.client, cursor.href)
-          const outcome = classifyBindingOutcome('query', reply)
-          if (outcome.status !== 'success') {
-            ticket.commit(() => {
-              this.#notice = {
-                status: outcome.status,
-                headline: 'Could not load next page',
-                guidance: outcome.message,
-              }
-              this.#onChange()
-            })
-            return false
-          }
-          const applied = ticket.commit(() => {
-            const nextRows: unknown = extractResult(binding, reply)
-            const existing = Array.isArray(this.#state[rowsPath])
-              ? (this.#state[rowsPath] as unknown[])
-              : []
-            const appended = Array.isArray(nextRows)
-              ? [...existing, ...(nextRows as unknown[])]
-              : existing
-            this.#scopedQueryStateKeys.add(rowsPath)
-            this.#state = { ...this.#state, [rowsPath]: appended }
-            const nextHref = extractNextPageHref(reply)
-            if (nextHref !== undefined) {
-              this.#nextPageLinks.set(rowsPath, { bindingKey: cursor.bindingKey, href: nextHref })
-            } else {
-              this.#nextPageLinks.delete(rowsPath)
-              if (isTruncatedJdeReply(reply)) {
-                this.#setIncompleteRowsNotice(countRenderedRows(this.#state[rowsPath]))
-              }
-            }
-            this.#onChange()
-            return true
-          })
-          return applied === true
-        } catch (caught: unknown) {
-          ticket.commit(() => {
-            this.#notice = {
-              status: 'failure',
-              headline: 'Could not load next page',
-              guidance: caught instanceof Error ? caught.message : String(caught),
-            }
-            this.#onChange()
-          })
-          return false
-        }
-      },
-      { advanceRunSeq: false, onRejected: () => false },
-    )
-    return loaded === true
+    return loadSessionMoreRows(this.#reactiveResourcesPort, rowsPath)
   }
 
   /** Reads native JD Edwards Media Object (`F00165`) notes and attachments directly via AIS. */
@@ -2208,130 +1755,8 @@ export class StackSession {
     return ube.fetchSessionUbePdf(this.#host, request)
   }
 
-  #trackMetadataHydration(
-    myRun: number,
-    epochTicket: SessionEpochTicket,
-    cardId: string,
-    promise: Promise<unknown>,
-    target: {
-      readonly valueKey: string
-      readonly errorKey: string
-      readonly errorPrefix: string
-      readonly headline: string
-    },
-  ): void {
-    const isActiveForCard = (): boolean =>
-      !this.#disposed &&
-      epochTicket.isCurrent() &&
-      myRun === this.#runSeq &&
-      (this.#currentCardId === cardId || this.#drawerCardId === cardId)
-    void promise.then(
-      (value) => {
-        if (!isActiveForCard()) {
-          return
-        }
-        const next: Record<string, unknown> = {
-          ...this.#state,
-          [target.valueKey]: value,
-        }
-        delete next[target.errorKey]
-        this.#state = next
-        this.#onChange()
-      },
-      (caught: unknown) => {
-        if (!isActiveForCard()) {
-          return
-        }
-        const raw = caught instanceof Error ? caught.message.trim() : String(caught).trim()
-        const detail = raw !== '' ? raw : 'Check JD Edwards access or refresh to try again.'
-        const next: Record<string, unknown> = {
-          ...this.#state,
-          [target.errorKey]: `${target.errorPrefix}: ${detail}`,
-        }
-        delete next[target.valueKey]
-        this.#state = next
-        if (this.#notice === undefined || this.#notice.status === 'success') {
-          this.#notice = { status: 'failure', headline: target.headline, guidance: detail }
-        }
-        this.#onChange()
-      },
-    )
-  }
-
   #hydrateCardServices(spec: StackSpec, cardId: string): void {
-    const e1 = this.#e1
-    if (e1 === undefined || e1.client.callAISService === undefined) {
-      return
-    }
-    const card = spec.cards.find((candidate) => candidate.id === cardId)
-    if (card === undefined) {
-      return
-    }
-    const myRun = this.#runSeq
-    const epochTicket = this.#captureEpochTicket()
-    for (const udc of collectCardUdcs(card.blocks)) {
-      const valueKey = uiStateKey.udc(udc.sy, udc.rt)
-      const errorKey = uiStateKey.udcError(udc.sy, udc.rt)
-      const udcCacheKey = `udc:${udc.sy}:${udc.rt}`
-      const cached =
-        this.#resourceCache.get<readonly { readonly value: string; readonly label: string }[]>(
-          udcCacheKey,
-        )
-      if (cached !== undefined) {
-        const next: Record<string, unknown> = { ...this.#state, [valueKey]: cached }
-        delete next[errorKey]
-        this.#state = next
-        continue
-      }
-      const udcLabel = `Could not load dropdown options (${udc.sy}/${udc.rt})`
-      this.#trackMetadataHydration(
-        myRun,
-        epochTicket,
-        cardId,
-        this.#resourceCache.load(udcCacheKey, async () => {
-          const opts = await fetchUdcOptions(e1.client, udc.sy, udc.rt)
-          return opts.map((opt) => ({
-            value: opt.code,
-            label: opt.description === opt.code ? opt.code : `${opt.code} — ${opt.description}`,
-          }))
-        }),
-        { valueKey, errorKey, errorPrefix: udcLabel, headline: udcLabel },
-      )
-    }
-    for (const metric of collectCardLiveMetrics(card.blocks)) {
-      if (metric.watchlistId) {
-        this.#trackMetadataHydration(
-          myRun,
-          epochTicket,
-          cardId,
-          fetchWatchlistCount(e1.client, metric.watchlistId),
-          {
-            valueKey: uiStateKey.watchlist(metric.id),
-            errorKey: uiStateKey.watchlistError(metric.id),
-            errorPrefix: 'Watchlist unavailable',
-            headline: `Could not load watchlist (${metric.watchlistId})`,
-          },
-        )
-      } else if (metric.widgetId) {
-        const effectMode = requireStackEffectMode(this.#env)
-        if (isWriteBlockedEffectMode(effectMode, isOfflineMockEnterpriseOne(this.#e1))) {
-          const next = { ...this.#state }
-          delete next[uiStateKey.widget(metric.id)]
-          next[uiStateKey.widgetError(metric.id)] =
-            'Widget execution is disabled in preview and read-only modes.'
-          this.#state = next
-          this.#onChange()
-        } else {
-          const value = executeWidget(e1.client, metric.widgetId).then(extractNumericWidgetValue)
-          this.#trackMetadataHydration(myRun, epochTicket, cardId, value, {
-            valueKey: uiStateKey.widget(metric.id),
-            errorKey: uiStateKey.widgetError(metric.id),
-            errorPrefix: 'Widget unavailable',
-            headline: `Could not load widget (${metric.widgetId})`,
-          })
-        }
-      }
-    }
+    hydrateSessionCardServices(this.#reactiveResourcesPort, spec, cardId)
   }
 
   /**
@@ -2365,196 +1790,8 @@ export class StackSession {
     this.#hydrateCardServices(spec, this.#currentCardId)
   }
 
-  #buildReconcileCheckOutcome(
-    checkpoint: MutationCheckpoint,
-    recSpec: NonNullable<OrchestrationBinding['reconcileBinding']>,
-    reply: unknown,
-    extracted: unknown,
-  ): ReconcileCheckState {
-    if (recSpec.match !== undefined) {
-      const evidence = evaluateReconcileEvidence(checkpoint, reply, extracted, recSpec.match)
-      return {
-        phase: 'checked',
-        verdict: evidence.verdict,
-        diffs: evidence.diffs,
-        summary: evidence.summary,
-        checkedAt: this.#env.now(),
-      }
-    }
-    const summary = summarizeReconcilePayload(extracted, recSpec.summaryTemplate, (item) =>
-      this.context(item),
-    )
-    return { phase: 'checked', summary, checkedAt: this.#env.now() }
-  }
-
-  #matchesActiveReconcileToken(expectedTokenKey: string | undefined): boolean {
-    if (expectedTokenKey === undefined) {
-      return true
-    }
-    return (
-      this.#pendingReconcile !== undefined &&
-      mutationCheckpointTokenKey(this.#pendingReconcile) === expectedTokenKey
-    )
-  }
-
-  #applyReconcileQueryReply(
-    checkpoint: MutationCheckpoint,
-    recSpec: NonNullable<OrchestrationBinding['reconcileBinding']>,
-    queryBinding: OrchestrationBinding,
-    resolvedInputs: Readonly<Record<string, unknown>>,
-    invoked: InvokeBindingReplied,
-    startedAt: number,
-  ): boolean {
-    const { outcome, reply, extracted } = invoked
-    this.#recordActivity({
-      orchestration: queryBinding.name,
-      label: `Check JDE (${queryBinding.label})`,
-      mode: 'query',
-      status: outcome.status,
-      durationMs: Math.max(0, this.#env.now() - startedAt),
-      message: outcome.message,
-      inputsSummary: summarizeInputs(resolvedInputs),
-    })
-    if (outcome.status !== 'success') {
-      this.#reconcileCheck = { phase: 'unchecked', error: outcome.message }
-      this.#onChange()
-      return false
-    }
-    if (recSpec.targetStateKey) {
-      this.#scopedQueryStateKeys.add(recSpec.targetStateKey)
-      this.#state = { ...this.#state, [recSpec.targetStateKey]: extracted }
-    }
-    this.#reconcileCheck = this.#buildReconcileCheckOutcome(checkpoint, recSpec, reply, extracted)
-    this.#onChange()
-    return true
-  }
-
-  async #executeReconcileQuery(
-    ticket: SessionWorkTicket,
-    checkpoint: MutationCheckpoint,
-    recSpec: NonNullable<OrchestrationBinding['reconcileBinding']>,
-    queryBinding: QueryBinding,
-  ): Promise<boolean> {
-    const expectedTokenKey = mutationCheckpointTokenKey(checkpoint)
-    const startedAt = this.#env.now()
-    ticket.commit(() => {
-      this.#reconcileCheck = { phase: 'checking' }
-      this.#onChange()
-    })
-    const resolvedInputs =
-      checkpoint.reconcileInputs ?? resolveInputs(recSpec.inputs ?? {}, this.context())
-    const invoked = await invokeQuery(ticket.e1, queryBinding, resolvedInputs)
-    return (
-      ticket.commit(() => {
-        if (!this.#matchesActiveReconcileToken(expectedTokenKey)) {
-          return false
-        }
-        if (invoked.kind === 'thrown') {
-          this.#reconcileCheck = { phase: 'unchecked', error: invoked.thrown.message }
-          this.#onChange()
-          return false
-        }
-        return this.#applyReconcileQueryReply(
-          checkpoint,
-          recSpec,
-          queryBinding,
-          resolvedInputs,
-          invoked,
-          startedAt,
-        )
-      }) === true
-    )
-  }
-
-  #validateReconcileCheckPreconditions(
-    ticket: SessionWorkTicket,
-    options: CheckPendingReconcileOptions | undefined,
-  ):
-    | { readonly ok: true; readonly checkpoint: MutationCheckpoint }
-    | {
-        readonly ok: false
-        readonly error?: string | undefined
-        readonly contextMismatch?: boolean
-      } {
-    const checkpoint = this.#pendingReconcile
-    if (checkpoint === undefined) {
-      return { ok: false }
-    }
-    if (options?.expectedToken !== undefined) {
-      const expectedKey = `${options.expectedToken.scopeKey}\0${options.expectedToken.attemptId}\0${options.expectedToken.revision}`
-      if (expectedKey !== mutationCheckpointTokenKey(checkpoint)) {
-        return { ok: false }
-      }
-    }
-    if (options?.expectedEnvelope !== undefined) {
-      const expectedCheck = verifySessionExecutionEnvelope({
-        persisted: options.expectedEnvelope,
-        currentEnvelope: ticket.envelope,
-        noun: 'reconciliation check',
-      })
-      if (!expectedCheck.ok) {
-        return { ok: false, error: expectedCheck.message, contextMismatch: true }
-      }
-    }
-    if (checkpoint.status === 'quarantined' || checkpoint.quarantined === true) {
-      return {
-        ok: false,
-        error: checkpoint.orchestration.startsWith('tag:')
-          ? 'Saved tag write progress could not be read and cannot be checked automatically. Verify the tag value in Ignition before clearing this notice.'
-          : 'Saved progress could not be read and cannot be checked automatically. Verify in JD Edwards before clearing this notice.',
-      }
-    }
-    const envelopeCheck = verifySessionExecutionEnvelope({
-      persisted: checkpoint.executionEnvelope,
-      currentEnvelope: ticket.envelope,
-      noun: 'reconciliation check',
-    })
-    if (!envelopeCheck.ok) {
-      return { ok: false, error: envelopeCheck.message, contextMismatch: true }
-    }
-    return { ok: true, checkpoint }
-  }
-
   async #runReconcileCheckCommand(options?: CheckPendingReconcileOptions): Promise<boolean> {
-    const result = await this.#runWork<boolean>('reconcile', async (ticket) => {
-      const checked = this.#validateReconcileCheckPreconditions(ticket, options)
-      if (!checked.ok) {
-        if (checked.error !== undefined) {
-          const error = checked.error
-          ticket.commit(() => {
-            this.#reconcileCheck = { phase: 'unchecked', error }
-            if (checked.contextMismatch === true) {
-              this.#notice = {
-                status: 'failure',
-                headline: 'Reconciliation check blocked — context mismatch',
-                guidance: error,
-              }
-            }
-            this.#onChange()
-          })
-        }
-        return false
-      }
-      const { checkpoint } = checked
-      const recSpec = ticket.spec.orchestrations[checkpoint.bindingKey]?.reconcileBinding
-      const queryBinding = recSpec ? ticket.spec.orchestrations[recSpec.bindingKey] : undefined
-      if (recSpec === undefined || queryBinding?.mode !== 'query') {
-        const isTagWrite = checkpoint.orchestration.startsWith('tag:')
-        ticket.commit(() => {
-          this.#reconcileCheck = {
-            phase: 'checked',
-            summary: isTagWrite
-              ? 'No automatic PLC check is configured for this tag. Verify the tag value in Ignition or at the PLC before unlocking.'
-              : 'No automatic JDE check is configured for this service. Verify in JD Edwards before unlocking.',
-            checkedAt: this.#env.now(),
-          }
-          this.#onChange()
-        })
-        return true
-      }
-      return this.#executeReconcileQuery(ticket, checkpoint, recSpec, queryBinding)
-    })
-    return result === true
+    return runSessionReconcileCheckCommand(this.#reconcilePort, options)
   }
 
   /**
@@ -2809,32 +2046,7 @@ export class StackSession {
     config: StackCatalogConfig | undefined,
     expectedEnvelope: SessionExecutionEnvelope | undefined,
   ): Promise<PublishStackResult | undefined> {
-    return this.#runWork('work', async (ticket) => {
-      const res = await publishJdeStackSpec(
-        ticket.e1.client,
-        ticket.spec,
-        {
-          ...options,
-          env: options.env ?? this.#env,
-          admit: () => ticket.isCurrent() && (options.admit?.() ?? true),
-          expectedEnvelope: expectedEnvelope ?? options.expectedEnvelope,
-          currentEnvelope: ticket.envelope,
-        },
-        config,
-      )
-      ticket.commit(() => {
-        this.#notice = {
-          status: res.status,
-          headline:
-            res.status === 'success'
-              ? `Published "${ticket.spec.meta.title}"`
-              : 'EnterpriseOne publish needs attention',
-          guidance: res.message,
-        }
-        this.#onChange()
-      })
-      return res
-    })
+    return runSessionPublishCatalogCommand(this.#reconcilePort, options, config, expectedEnvelope)
   }
 
   async #runRollbackCatalogCommand(
@@ -2842,182 +2054,13 @@ export class StackSession {
     config: StackCatalogConfig | undefined,
     expectedEnvelope: SessionExecutionEnvelope | undefined,
   ): Promise<PublishStackResult | undefined> {
-    return this.#runWork('work', async (ticket) => {
-      const res = await rollbackJdeStackVersion(
-        ticket.e1.client,
-        {
-          ...options,
-          role: options.role.trim() || ticket.e1.user.role?.trim() || '*ALL',
-          env: options.env ?? this.#env,
-          admit: () => ticket.isCurrent() && (options.admit?.() ?? true),
-          expectedEnvelope: expectedEnvelope ?? options.expectedEnvelope,
-          currentEnvelope: ticket.envelope,
-        },
-        config,
-      )
-      ticket.commit(() => {
-        this.#notice = {
-          status: res.status,
-          headline:
-            res.status === 'success'
-              ? `Rolled back "${options.stackId}"`
-              : 'EnterpriseOne rollback needs attention',
-          guidance: res.message,
-        }
-        this.#onChange()
-      })
-      return res
-    })
-  }
-
-  #validateReconcileAckEnvelopes(
-    ticket: SessionWorkTicket,
-    checkpoint: MutationCheckpoint,
-    verdict: MutationReconcileVerdict,
-    expectedEnvelope: SessionExecutionEnvelope | undefined,
-  ): string | undefined {
-    if (expectedEnvelope !== undefined) {
-      const expectedCheck = verifySessionExecutionEnvelope({
-        persisted: expectedEnvelope,
-        currentEnvelope: ticket.envelope,
-        noun: 'mutation reconciliation',
-      })
-      if (!expectedCheck.ok) {
-        return expectedCheck.message
-      }
-    }
-    const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
-    if (isQuarantined) {
-      return undefined
-    }
-    const persistedCheck = verifySessionExecutionEnvelope({
-      persisted: checkpoint.executionEnvelope,
-      currentEnvelope: ticket.envelope,
-      noun: 'mutation reconciliation',
-    })
-    return persistedCheck.ok ? undefined : persistedCheck.message
-  }
-
-  #validateReconcileAckRequest(
-    ticket: SessionWorkTicket,
-    options: AcknowledgeReconcileOptions | undefined,
-  ):
-    | {
-        readonly ok: true
-        readonly checkpoint: MutationCheckpoint
-        readonly tokenKey: string
-        readonly verdict: MutationReconcileVerdict
-      }
-    | { readonly ok: false; readonly guidance?: string | undefined } {
-    const checkpoint = this.#pendingReconcile
-    if (checkpoint === undefined) {
-      return { ok: false }
-    }
-    const tokenKey = mutationCheckpointTokenKey(checkpoint)
-    if (tokenKey === undefined) {
-      return {
-        ok: false,
-        guidance:
-          'Unconfirmed checkpoint is missing a valid claim token; reload before continuing.',
-      }
-    }
-    const expectedToken = options?.expectedToken
-    if (expectedToken === undefined) {
-      return {
-        ok: false,
-        guidance: 'Reconciliation requires the displayed (scopeKey, attemptId, revision) token.',
-      }
-    }
-    if (
-      `${expectedToken.scopeKey}\0${expectedToken.attemptId}\0${expectedToken.revision}` !==
-      tokenKey
-    ) {
-      return { ok: false }
-    }
-    const verdict = options?.verdict
-    if (!isValidReconcileVerdict(verdict)) {
-      return {
-        ok: false,
-        guidance:
-          'Select an explicit reconciliation verdict ("confirmed", "absent", or "discard-quarantined") before unlocking.',
-      }
-    }
-    const envelopeError = this.#validateReconcileAckEnvelopes(
-      ticket,
-      checkpoint,
-      verdict,
-      options?.expectedEnvelope,
-    )
-    if (envelopeError !== undefined) {
-      return { ok: false, guidance: envelopeError }
-    }
-    return { ok: true, checkpoint, tokenKey, verdict }
+    return runSessionRollbackCatalogCommand(this.#reconcilePort, options, config, expectedEnvelope)
   }
 
   async #runAcknowledgeReconcileCommand(
     options: AcknowledgeReconcileOptions | undefined,
   ): Promise<boolean> {
-    const result = await this.#runWork<boolean>('reconcile', async (ticket) => {
-      const validated = this.#validateReconcileAckRequest(ticket, options)
-      if (!validated.ok) {
-        if (validated.guidance !== undefined) {
-          const guidance = validated.guidance
-          ticket.commit(() => {
-            this.#reconcileCheck = { ...this.#reconcileCheck, error: guidance }
-            this.#notice = {
-              status: 'unknown',
-              headline: 'Could not unlock unconfirmed update',
-              guidance,
-            }
-            this.#onChange()
-          })
-        }
-        return false
-      }
-      try {
-        const recovery = await resolveMutationCheckpointAsync({
-          checkpoint: validated.checkpoint,
-          verdict: validated.verdict,
-          currentEnvelope: ticket.envelope,
-          expectedEnvelope: options?.expectedEnvelope,
-          evidence: options?.evidence,
-          message: options?.message ?? this.#reconcileCheck.summary,
-          env: this.#env,
-        })
-        if (!recovery.resolved) {
-          throw new WriterMayBeLiveError(recovery.retryAfterMs)
-        }
-      } catch (caught: unknown) {
-        const guidance = caught instanceof Error ? caught.message : String(caught)
-        ticket.commit(() => {
-          this.#reconcileCheck = { ...this.#reconcileCheck, error: guidance }
-          this.#notice = {
-            status: 'unknown',
-            headline: 'Could not unlock unconfirmed update',
-            guidance,
-          }
-          this.#onChange()
-          if (caught instanceof AttemptConflictError && ticket.effectScope !== undefined) {
-            void this.#checkAsyncMutationCheckpoint(
-              ticket.effectScope,
-              this.#captureEpochTicket(ticket.effectScope),
-            )
-          }
-        })
-        return false
-      }
-      return (
-        ticket.commit(() => {
-          if (!this.#matchesActiveReconcileToken(validated.tokenKey)) {
-            return false
-          }
-          this.#pendingReconcile = undefined
-          this.#reconcileCheck = INITIAL_RECONCILE_CHECK
-          return true
-        }) === true
-      )
-    })
-    return result === true
+    return runSessionAcknowledgeReconcileCommand(this.#reconcilePort, options)
   }
 
   /**
@@ -3102,49 +2145,7 @@ export class StackSession {
   async #runAcknowledgeRecoveredBulkCommand(
     options: AcknowledgeRecoveredBulkOptions,
   ): Promise<boolean> {
-    const expectedKey = `${options.expectedToken.scopeKey}\0${options.expectedToken.attemptId}\0${options.expectedToken.revision}`
-    const result = await this.#runWork<boolean>('reconcile', async (ticket) => {
-      const recovered = this.#recoveredBulk
-      if (recovered === undefined || bulkLedgerTokenKey(recovered) !== expectedKey) {
-        return false
-      }
-      try {
-        const recovery = await resolveBulkLedgerAsync({
-          ledger: recovered,
-          verdict: options.verdict,
-          currentEnvelope: ticket.envelope,
-          expectedEnvelope: options.expectedEnvelope,
-          message: options.message,
-          env: this.#env,
-        })
-        if (!recovery.resolved) {
-          throw new WriterMayBeLiveError(recovery.retryAfterMs)
-        }
-      } catch (caught: unknown) {
-        const detail = caught instanceof Error ? caught.message : String(caught)
-        ticket.commit(() => {
-          this.#notice = {
-            status: 'failure',
-            headline: 'Could not resolve recovered batch notice',
-            guidance: `${detail} The batch lock stays active until resolved.`,
-          }
-          this.#onChange()
-        })
-        return false
-      }
-      return (
-        ticket.commit(() => {
-          if (
-            this.#recoveredBulk !== undefined &&
-            bulkLedgerTokenKey(this.#recoveredBulk) === expectedKey
-          ) {
-            this.#recoveredBulk = undefined
-          }
-          return true
-        }) === true
-      )
-    })
-    return result === true
+    return runSessionAcknowledgeRecoveredBulkCommand(this.#reconcilePort, options)
   }
 
   /**
@@ -3358,153 +2359,27 @@ export class StackSession {
     return true
   }
 
-  #resolveActiveDraftScopeKey(): string | undefined {
-    const spec = this.#spec
-    const draft = spec?.meta.draft
-    const e1 = this.#e1
-    if (spec === undefined || draft === undefined || e1 === undefined) {
-      return undefined
-    }
-    const docScope =
-      draft.scopeKey !== undefined ? evaluateText(draft.scopeKey, this.context()).trim() : undefined
-    return buildStackScopeKey(
-      resolveStackScope({
-        environment: e1.user.environment,
-        userId: e1.user.userId,
-        branchPlant: this.#branchPlant,
-        stackId: spec.meta.id,
-        docScope: docScope || undefined,
-      }),
-    )
-  }
-
   async #hydrateDraftForCurrentScope(epochTicket: SessionEpochTicket): Promise<void> {
-    const draft = this.#spec?.meta.draft
-    const scopeKey = this.#resolveActiveDraftScopeKey()
-    if (draft === undefined || scopeKey === undefined) {
-      return
-    }
-    this.#activeDraftScopeKey = scopeKey
-    const result = await readStackDraftAsync(scopeKey, this.#env)
-    if (!epochTicket.isCurrent() || this.#resolveActiveDraftScopeKey() !== scopeKey) {
-      return
-    }
-    if (result.status === 'corrupt') {
-      this.#draftError = result.message
-      this.#onChange()
-      return
-    }
-    if (result.status !== 'ready') {
-      return
-    }
-    this.#draftError = undefined
-    if (draft.resume === 'auto') {
-      this.#state = { ...this.#state, ...result.record.values }
-      this.#stateRevision += 1
-      this.#draftRevision = result.record.revision
-      this.#pendingDraft = undefined
-      this.#onChange()
-      this.#evaluateReactiveResources()
-      return
-    }
-    this.#pendingDraft = result.record
-    this.#onChange()
+    await hydrateDraftForCurrentScope(this.#tableDraftsPort, epochTicket)
   }
 
   /** Applies the pending recovered draft snapshot to session state and adopts its revision. */
   resumePendingDraft(): void {
-    const draft = this.#pendingDraft
-    if (draft === undefined) {
-      return
-    }
-    this.#state = { ...this.#state, ...draft.values }
-    this.#stateRevision += 1
-    this.#draftRevision = draft.revision
-    this.#pendingDraft = undefined
-    this.#draftError = undefined
-    this.#dirty = true
-    this.#onChange()
-    this.#evaluateReactiveResources()
+    resumeSessionPendingDraft(this.#tableDraftsPort)
   }
 
   /** Discards a pending recovered draft snapshot and removes it from durable storage. */
   async discardPendingDraft(): Promise<void> {
-    const scopeKey = this.#pendingDraft?.scopeKey ?? this.#resolveActiveDraftScopeKey()
-    this.#pendingDraft = undefined
-    this.#draftRevision = 0
-    this.#draftError = undefined
-    if (scopeKey !== undefined) {
-      await clearStackDraftAsync(scopeKey, this.#env)
-    }
-    this.#onChange()
+    await discardSessionPendingDraft(this.#tableDraftsPort)
   }
 
   /** Clears the current scope's persisted draft without resetting unrelated state. */
   async clearDraft(): Promise<void> {
-    const scopeKey = this.#resolveActiveDraftScopeKey()
-    this.#pendingDraft = undefined
-    this.#draftRevision = 0
-    this.#draftError = undefined
-    if (scopeKey !== undefined) {
-      await clearStackDraftAsync(scopeKey, this.#env)
-    }
-    this.#onChange()
+    await clearSessionDraft(this.#tableDraftsPort)
   }
 
   #scheduleDraftPersist(changedKey?: string): void {
-    const spec = this.#spec
-    const draft = spec?.meta.draft
-    if (spec === undefined || draft === undefined) {
-      return
-    }
-    const scopeKey = this.#resolveActiveDraftScopeKey()
-    if (scopeKey === undefined) {
-      return
-    }
-    if (scopeKey !== this.#activeDraftScopeKey) {
-      this.#activeDraftScopeKey = scopeKey
-      this.#draftRevision = 0
-      this.#pendingDraft = undefined
-      this.#draftError = undefined
-      void this.#hydrateDraftForCurrentScope(this.#captureEpochTicket())
-      return
-    }
-    if (changedKey !== undefined && !draft.keys.includes(changedKey)) {
-      return
-    }
-    if (this.#pendingDraft !== undefined) {
-      return
-    }
-    const values: Record<string, unknown> = {}
-    for (const key of draft.keys) {
-      if (key in this.#state) {
-        values[key] = this.#state[key]
-      }
-    }
-    const epochTicket = this.#captureEpochTicket()
-    this.#draftWriteQueue = this.#draftWriteQueue.then(async () => {
-      if (!epochTicket.isCurrent() || this.#activeDraftScopeKey !== scopeKey) {
-        return
-      }
-      const res = await writeStackDraftAsync({
-        scopeKey,
-        stackId: spec.meta.id,
-        values,
-        expectedRevision: this.#draftRevision,
-        revisioned: draft.revisioned,
-        maxBytes: draft.maxBytes,
-        env: this.#env,
-      })
-      epochTicket.commit(() => {
-        if (res.ok) {
-          this.#draftRevision = res.record.revision
-          this.#draftError = undefined
-        } else {
-          this.#draftError = res.message
-          this.#onChange()
-        }
-      })
-    })
+    scheduleSessionDraftPersist(this.#tableDraftsPort, changedKey)
   }
 
   /** Resolves when all queued draft persistence writes have completed. */
@@ -3709,87 +2584,19 @@ export class StackSession {
     }
   }
 
-  #ensureTableBaseline(rowsPath: string, existing: readonly unknown[]): void {
-    if (!this.#tableBaselines.has(rowsPath)) {
-      this.#tableBaselines.set(rowsPath, [...existing])
-    }
-  }
-
-  #markEditedRows(rowsPath: string, indices: readonly number[]): void {
-    let set = this.#editedTableRows.get(rowsPath)
-    if (set === undefined) {
-      set = new Set<number>()
-      this.#editedTableRows.set(rowsPath, set)
-    }
-    for (const idx of indices) {
-      set.add(idx)
-    }
-  }
-
   /** Restores an editable grid to its pre-edit snapshot and clears modified-row highlights. */
   revertTableEdits(rowsPath: string): void {
-    const baseline = this.#tableBaselines.get(rowsPath)
-    if (baseline === undefined) {
-      return
-    }
-    const baseState = clearStaleSelectionsForStateKey(this.#state, rowsPath, this.#spec)
-    this.#state = { ...baseState, [rowsPath]: [...baseline] }
-    this.#stateRevision += 1
-    this.#tableBaselines.delete(rowsPath)
-    this.#editedTableRows.delete(rowsPath)
-    this.#onChange()
+    revertSessionTableEdits(this.#tableDraftsPort, rowsPath)
   }
 
   /** Appends a new editable row to a state array for multi-line repeating grid entry. */
   addTableRow(rowsPath: string, template?: Readonly<Record<string, LiteralValue>>): void {
-    if (rowsPath === '__proto__' || rowsPath === 'constructor' || rowsPath === 'prototype') {
-      return
-    }
-    const existing: unknown = this.#state[rowsPath]
-    const rows: readonly unknown[] = Array.isArray(existing) ? (existing as readonly unknown[]) : []
-    this.#ensureTableBaseline(rowsPath, rows)
-    const newRow: Record<string, unknown> = template ? { ...template } : {}
-    this.#state = { ...this.#state, [rowsPath]: [...rows, newRow] }
-    this.#stateRevision += 1
-    this.#markEditedRows(rowsPath, [rows.length])
-    this.#dirty = true
-    this.#onChange()
+    addSessionTableRow(this.#tableDraftsPort, rowsPath, template)
   }
 
   /** Removes a row at `rowIndex` from a state array for multi-line repeating grid entry. */
   deleteTableRow(rowsPath: string, rowIndex: number): void {
-    if (
-      rowsPath === '__proto__' ||
-      rowsPath === 'constructor' ||
-      rowsPath === 'prototype' ||
-      rowIndex < 0
-    ) {
-      return
-    }
-    const existing: unknown = this.#state[rowsPath]
-    if (!Array.isArray(existing) || rowIndex >= existing.length) {
-      return
-    }
-    this.#ensureTableBaseline(rowsPath, existing as readonly unknown[])
-    const nextRows = existing.filter((_: unknown, idx: number) => idx !== rowIndex)
-    const prevEdited = this.#editedTableRows.get(rowsPath)
-    if (prevEdited !== undefined) {
-      const shifted = new Set<number>()
-      for (const idx of prevEdited) {
-        if (idx < rowIndex) {
-          shifted.add(idx)
-        } else if (idx > rowIndex) {
-          shifted.add(idx - 1)
-        }
-      }
-      this.#editedTableRows.set(rowsPath, shifted)
-    }
-    const baseState = clearStaleSelectionsForStateKey(this.#state, rowsPath, this.#spec)
-    this.#state = { ...baseState, [rowsPath]: nextRows }
-    this.#stateRevision += 1
-    this.#dirty = true
-    this.#scheduleDraftPersist(rowsPath)
-    this.#onChange()
+    deleteSessionTableRow(this.#tableDraftsPort, rowsPath, rowIndex)
   }
 
   clearActivity(): void {
@@ -3822,33 +2629,7 @@ export class StackSession {
 
   /** Edits a single cell in a state row array so operators can fix values before bulk submission. */
   updateTableCell(rowsPath: string, rowIndex: number, columnKey: string, value: unknown): void {
-    if (
-      columnKey === '__proto__' ||
-      columnKey === 'constructor' ||
-      columnKey === 'prototype' ||
-      rowIndex < 0
-    ) {
-      return
-    }
-    const existing: unknown = this.#state[rowsPath]
-    if (!Array.isArray(existing) || rowIndex >= existing.length) {
-      return
-    }
-    const rows = existing as readonly unknown[]
-    const currentRow: unknown = rows[rowIndex]
-    if (typeof currentRow !== 'object' || currentRow === null || Array.isArray(currentRow)) {
-      return
-    }
-    this.#ensureTableBaseline(rowsPath, rows)
-    const nextRows = rows.map((row, idx): unknown =>
-      idx === rowIndex ? { ...(row as Record<string, unknown>), [columnKey]: value } : row,
-    )
-    this.#state = { ...this.#state, [rowsPath]: nextRows }
-    this.#stateRevision += 1
-    this.#markEditedRows(rowsPath, [rowIndex])
-    this.#dirty = true
-    this.#scheduleDraftPersist(rowsPath)
-    this.#onChange()
+    updateSessionTableCell(this.#tableDraftsPort, rowsPath, rowIndex, columnKey, value)
   }
 
   /** Updates one editable column across multiple selected row indices in a single pass. */
@@ -3858,47 +2639,7 @@ export class StackSession {
     columnKey: string,
     value: unknown,
   ): void {
-    if (
-      columnKey === '__proto__' ||
-      columnKey === 'constructor' ||
-      columnKey === 'prototype' ||
-      rowIndices.length === 0
-    ) {
-      return
-    }
-    const existing: unknown = this.#state[rowsPath]
-    if (!Array.isArray(existing)) {
-      return
-    }
-    const targets = new Set(rowIndices)
-    const rows = existing as readonly unknown[]
-    this.#ensureTableBaseline(rowsPath, rows)
-    const nextRows = rows.map((row, idx): unknown => {
-      if (!targets.has(idx) || typeof row !== 'object' || row === null || Array.isArray(row)) {
-        return row
-      }
-      return { ...(row as Record<string, unknown>), [columnKey]: value }
-    })
-    this.#state = { ...this.#state, [rowsPath]: nextRows }
-    this.#stateRevision += 1
-    this.#markEditedRows(rowsPath, rowIndices)
-    this.#dirty = true
-    this.#onChange()
-  }
-
-  #mergePastedRow(
-    prev: unknown,
-    safeKeys: readonly string[],
-    values: readonly string[],
-  ): Record<string, unknown> {
-    const nextRow: Record<string, unknown> = isPlainRecord(prev) ? { ...prev } : {}
-    for (let cOffset = 0; cOffset < values.length && cOffset < safeKeys.length; cOffset += 1) {
-      const key = safeKeys[cOffset]
-      if (key !== undefined) {
-        nextRow[key] = values[cOffset] ?? ''
-      }
-    }
-    return nextRow
+    bulkUpdateSessionTableCells(this.#tableDraftsPort, rowsPath, rowIndices, columnKey, value)
   }
 
   /** Pastes a multi-row TSV/Excel matrix into an editable grid, auto-appending rows when permitted. */
@@ -3911,44 +2652,7 @@ export class StackSession {
     readonly allowAddRow: boolean
     readonly newRowTemplate?: Readonly<Record<string, LiteralValue>> | undefined
   }): number {
-    const { rowsPath, startRow, columnKeys, matrix, allowAddRow, newRowTemplate } = options
-    const safeKeys = columnKeys.filter(
-      (k) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype',
-    )
-    if (startRow < 0 || safeKeys.length === 0 || matrix.length === 0) {
-      return 0
-    }
-    const existing: unknown = this.#state[rowsPath]
-    const baseRows: unknown[] = Array.isArray(existing) ? [...(existing as readonly unknown[])] : []
-    this.#ensureTableBaseline(rowsPath, baseRows)
-    const touched: number[] = []
-    for (let rOffset = 0; rOffset < matrix.length; rOffset += 1) {
-      const targetIdx = pasteTargetRow(options.targetRows, startRow, rOffset, baseRows.length)
-      if (targetIdx < 0) {
-        continue
-      }
-      if (targetIdx >= baseRows.length) {
-        if (!allowAddRow) {
-          break
-        }
-        baseRows.push(newRowTemplate ? { ...newRowTemplate } : {})
-      }
-      baseRows[targetIdx] = this.#mergePastedRow(
-        baseRows[targetIdx],
-        safeKeys,
-        matrix[rOffset] ?? [],
-      )
-      touched.push(targetIdx)
-    }
-    if (touched.length === 0) {
-      return 0
-    }
-    this.#state = { ...this.#state, [rowsPath]: baseRows }
-    this.#stateRevision += 1
-    this.#markEditedRows(rowsPath, touched)
-    this.#dirty = true
-    this.#onChange()
-    return touched.length
+    return pasteSessionTableCells(this.#tableDraftsPort, options)
   }
 
   /** Queries a read-only (`mode: 'query'`) orchestration for searchable type-ahead lookup fields. */
@@ -4605,7 +3309,7 @@ export class StackSession {
     if (binding.cacheOffline === undefined || !targetKey || this.#spec === undefined) {
       return
     }
-    this.#recordLiveSnapshotRead({
+    recordSessionLiveSnapshotRead(this.#reactiveResourcesPort, {
       spec: this.#spec,
       e1,
       bindingKey: action.binding,
@@ -4628,7 +3332,7 @@ export class StackSession {
     if (binding.cacheOffline === undefined || !targetKey || this.#spec === undefined) {
       return false
     }
-    return this.#tryFallbackOfflineSnapshot({
+    return trySessionFallbackOfflineSnapshot(this.#reactiveResourcesPort, {
       spec: this.#spec,
       e1,
       bindingKey: action.binding,
@@ -4915,184 +3619,6 @@ export class StackSession {
     })
   }
 
-  #ensureScriptSupported(script: StackScript, inputsSummary: string): boolean {
-    const support = this.#env.checkScriptSupport
-      ? this.#env.checkScriptSupport()
-      : checkScriptRuntimeSupport()
-    if (support.supported) {
-      return true
-    }
-    const guidance =
-      support.reason ?? 'This browser does not meet the requirements to run confined Stack scripts.'
-    this.#recordActivity({
-      orchestration: `script:${script.label}`,
-      label: script.label,
-      mode: 'script',
-      status: 'failure',
-      durationMs: 0,
-      message: guidance,
-      inputsSummary,
-    })
-    this.#notice = {
-      status: 'failure',
-      headline: `${script.label} unavailable in this browser`,
-      guidance,
-    }
-    this.#onChange()
-    return false
-  }
-
-  async #invokeConfinedScript(
-    script: StackScript,
-    specRef: StackSpec,
-    e1Ref: EnterpriseOne,
-    ticket: SessionWorkTicket,
-    scope: EffectScope | undefined,
-    item?: Record<string, unknown>,
-    signal?: { readonly aborted: boolean; readonly reason?: unknown },
-  ): Promise<{ readonly status: JdeOutcomeStatus; readonly message: string }> {
-    const { runStackScript } = await import('./script-runner.ts')
-    if (signal?.aborted === true) {
-      throw new JdeConfigurationError(
-        signal.reason instanceof Error
-          ? signal.reason.message
-          : 'Active lock lease aborted before running script.',
-      )
-    }
-    if (!ticket.isCurrent()) {
-      throw new JdeConfigurationError('Session changed before running script.')
-    }
-    return runStackScript({
-      spec: specRef,
-      script,
-      enterpriseOne: e1Ref,
-      env: this.#env,
-      scopeId: scope?.stackId,
-      branchPlant: scope?.branchPlant,
-      executionEnvelope: ticket.envelope,
-      item,
-      beforeSend: () => ticket.isCurrent() && signal?.aborted !== true,
-      getState: (path) => (path === undefined ? this.#state : readPath(this.#state, path)),
-      setState: (key, value) => {
-        ticket.commit(() => {
-          this.#state = { ...this.#state, [key]: value }
-        })
-      },
-      navigate: (cardId) => {
-        ticket.commit(() => {
-          if (this.#spec !== undefined) {
-            this.#currentCardId = cardId
-            this.#triggerOnEnter(this.#spec, cardId)
-          }
-        })
-      },
-      openE1App: e1Ref.openApp,
-    })
-  }
-
-  async #executeScript(script: StackScript, item?: Record<string, unknown>): Promise<boolean> {
-    const inputsSummary = item ? '(selected row)' : '(card state)'
-    if (this.#spec === undefined || this.#e1 === undefined) {
-      return false
-    }
-    if (!this.#ensureScriptSupported(script, inputsSummary)) {
-      return false
-    }
-    if (script.mutates === true) {
-      const res = await dispatchGuardedJdeWrite(this.#host, {
-        bindingKey: script.label,
-        orchestration: `script:${script.label}`,
-        label: script.label,
-        mode: 'script',
-        inputsSummary,
-        failureHeadline: `${script.label} failed`,
-        invoke: (_attempt, ticket, signal) =>
-          this.#invokeConfinedScript(
-            script,
-            ticket.spec,
-            ticket.e1,
-            ticket,
-            ticket.effectScope,
-            item,
-            signal,
-          ),
-        classifyResult: (result) => result,
-        formatSuccessNotice: (_result, message) => ({
-          headline: `${script.label} succeeded`,
-          guidance: message,
-        }),
-      })
-      return res.ok
-    }
-    const startedAt = this.#env.now()
-    const specRef = this.#spec
-    const e1Ref = this.#e1
-    const dispatchedScope = this.#effectScope()
-    const ok = await this.#runWork<boolean>(
-      'work',
-      async (ticket) => {
-        ticket.commit(() => {
-          this.#notice = undefined
-          this.#onChange()
-        })
-        const result = await this.#invokeConfinedScript(
-          script,
-          specRef,
-          e1Ref,
-          ticket,
-          dispatchedScope,
-          item,
-        )
-        if (!ticket.isCurrent()) {
-          return false
-        }
-        if (result.status === 'unknown') {
-          ticket.requireReconcile()
-        }
-        ticket.commit(() => {
-          this.#recordActivity({
-            orchestration: `script:${script.label}`,
-            label: script.label,
-            mode: 'script',
-            status: result.status,
-            durationMs: Math.max(0, this.#env.now() - startedAt),
-            message: result.message,
-            inputsSummary,
-          })
-          this.#notice = {
-            status: result.status,
-            headline: outcomeHeadline(
-              { label: script.label } as OrchestrationBinding,
-              result.status,
-            ),
-            guidance: result.message,
-          }
-          this.#onChange()
-        })
-        return result.status === 'success'
-      },
-      { onRejected: () => false },
-    )
-    return ok === true
-  }
-
-  #requestScriptConfirmation(
-    script: StackScript,
-    remaining: readonly StackAction[],
-    item?: Record<string, unknown>,
-  ): void {
-    this.#promptConfirm({
-      title: script.confirmTitle ?? `Run ${script.label}?`,
-      message:
-        script.confirmMessage ??
-        `Run script "${script.label}" in EnterpriseOne as ${this.#e1?.user.userId ?? ''}?`,
-      actionLabel: script.confirmActionLabel ?? script.label,
-      run: () => this.#executeScript(script, item),
-      remaining,
-      item,
-    })
-  }
-
   async #runCallAction(
     spec: StackSpec,
     action: CallAction,
@@ -5134,105 +3660,7 @@ export class StackSession {
     remaining: readonly StackAction[],
     item?: Record<string, unknown>,
   ): Promise<boolean> {
-    const script = spec.scripts?.[action.scriptId]
-    if (script === undefined) {
-      return false
-    }
-    const confirms =
-      script.mutates === true && (action.confirm === true || script.confirmMessage !== undefined)
-    if (confirms) {
-      this.#requestScriptConfirmation(script, remaining, item)
-      return false
-    }
-    return this.#executeScript(script, item)
-  }
-
-  #buildAppLaunchRequest(
-    action: OpenAppAction,
-    params: Readonly<Record<string, string>>,
-  ): E1AppLaunchRequest {
-    return {
-      appId: action.appId,
-      formId: action.formId,
-      ...(action.version ? { version: action.version } : {}),
-      ...(Object.keys(params).length > 0 ? { params } : {}),
-      ...(action.mode === undefined ? {} : { mode: action.mode }),
-      ...(action.queryId ? { queryId: action.queryId } : {}),
-      ...(action.personalFormId ? { personalFormId: action.personalFormId } : {}),
-      ...(action.adhocQueryJSON === undefined ? {} : { adhocQueryJSON: action.adhocQueryJSON }),
-      ...(action.watchlistId ? { watchlistId: action.watchlistId } : {}),
-    }
-  }
-
-  #finishShellLaunch(
-    launched: boolean,
-    ok: readonly [string, string],
-    fallback: readonly [string, string],
-  ): boolean {
-    const [headline, guidance] = launched ? ok : fallback
-    this.#notice = { status: launched ? 'success' : 'unknown', headline, guidance }
-    this.#onChange()
-    return launched
-  }
-
-  #blockShellHostIfRestricted(label: string, hasHost: boolean): boolean {
-    const effectMode = requireStackEffectMode(this.#env)
-    const restricted = isWriteBlockedEffectMode(effectMode, isOfflineMockEnterpriseOne(this.#e1))
-    if (!isShellActionBlockedByRealm(restricted, hasHost, this.#e1, label)) {
-      return false
-    }
-    const guidance = formatWriteBlockedMessage(effectMode, label, this.#env.durabilityPolicyMessage)
-    const feedback = buildBlockedShellHostFeedback(effectMode, label, guidance)
-    this.#recordActivity(feedback.activity)
-    this.#notice = feedback.notice
-    this.#onChange()
-    return true
-  }
-
-  async #runOpenE1Ube(action: Extract<StackAction, { type: 'openE1Ube' }>): Promise<boolean> {
-    const { ubeId, version, launchAction, promptPO, syncRecent } = action
-    const problem = validateE1UbeLaunch({ ubeId, version })
-    if (problem !== undefined) {
-      return this.#failNotice(`Cannot run ${ubeId}`, problem)
-    }
-    const target = [ubeId, version].filter(Boolean).join(' / ')
-    const runUbe = this.#e1?.runUbe
-    if (this.#blockShellHostIfRestricted(`openE1Ube (${ubeId})`, runUbe !== undefined)) {
-      return false
-    }
-    if (runUbe !== undefined) {
-      await this.#awaitRecoveryBarrier()
-      if (
-        !this.#preflightMutationGate({
-          label: `openE1Ube (${ubeId})`,
-          orchestration: `shell:openE1Ube (${ubeId})`,
-          mode: 'app',
-        })
-      ) {
-        return false
-      }
-    }
-    const launched = runUbe?.({ ubeId, version, launchAction, promptPO }) === true
-    if (launched && syncRecent === true) {
-      this.#e1?.syncRecentReports?.(true)
-    }
-    const notices = buildOpenE1UbeNotices(ubeId, target, runUbe !== undefined)
-    return this.#finishShellLaunch(launched, notices.ok, notices.fallback)
-  }
-
-  #runOpenFastPath(action: Extract<StackAction, { type: 'openFastPath' }>): boolean {
-    const problem = validateFastPathCommand(action.command)
-    if (problem !== undefined) {
-      return this.#failNotice('Invalid Fast Path', problem)
-    }
-    const openFastPath = this.#e1?.openFastPath
-    if (
-      this.#blockShellHostIfRestricted(`openFastPath (${action.command})`, Boolean(openFastPath))
-    ) {
-      return false
-    }
-    const n = buildOpenFastPathNotices(action.command)
-    return this.#finishShellLaunch(openFastPath?.(action.command) === true, n.ok, n.fallback)
+    return runSessionScriptAction(this.#scriptsPort, spec, action, remaining, item)
   }
 
   /** Closes the active UBE PDF preview modal/sheet. */
@@ -5242,529 +3670,6 @@ export class StackSession {
     }
     this.#activePdfPreview = undefined
     this.#onChange()
-  }
-
-  #recordUbeOutcome(key: string, jobState: ube.UbeTrackedJobState, notice?: ExecutionNotice): void {
-    this.#state = { ...this.#state, [key]: jobState }
-    if (notice !== undefined) {
-      this.#notice = notice
-    }
-    this.#onChange()
-  }
-
-  async #completeUbeJob(
-    action: Extract<StackAction, { type: 'runUbe' }>,
-    label: string,
-    targetKey: string,
-    submitted: UbeSubmitResult,
-    latest: UbeJobStatusResult | undefined,
-    epochTicket: SessionEpochTicket,
-  ): Promise<boolean> {
-    const executionServer = latest?.executionServer || submitted.executionServer
-    const server = executionServer || 'EnterpriseOne'
-    const job = submitted.jobNumber
-    const completed = ube.buildUbeTrackedJobState(submitted, 'completed', latest)
-    const guidance = `Job ${job} completed on ${server}.`
-    if (action.downloadPdf !== true) {
-      this.#recordUbeOutcome(targetKey, completed, {
-        status: 'success',
-        headline: `Completed ${label}`,
-        guidance,
-      })
-      return true
-    }
-    this.#recordUbeOutcome(targetKey, completed)
-    const pdf = await ube.downloadSessionUbePdf(this.#host, {
-      jobNumber: job,
-      executionServer,
-      reportName: action.reportName,
-      reportVersion: action.reportVersion,
-      chunkedPdfOrchestration: action.chunkedPdfOrchestration,
-    })
-    if (!epochTicket.isCurrent()) {
-      return false
-    }
-    if (pdf.ok) {
-      this.#activePdfPreview = {
-        fileName: pdf.fileName,
-        dataUri: pdf.dataUri,
-        jobNumber: job,
-        reportName: action.reportName,
-      }
-      const next = { ...completed, pdfFileName: pdf.fileName }
-      this.#recordUbeOutcome(targetKey, next, {
-        status: 'success',
-        headline: `PDF ready: ${pdf.fileName}`,
-        guidance,
-      })
-    } else {
-      const next = { ...completed, status: 'pdf-unavailable' as const, pdfError: pdf.error }
-      const unavailable = `Job ${job} completed on ${server}, but its PDF could not be downloaded. Check Submitted Jobs (WSJ) to retrieve the output.`
-      const notice: ExecutionNotice = {
-        status: 'unknown',
-        headline: `Completed ${label} — PDF unavailable`,
-        guidance: unavailable,
-        technicalDetail: pdf.error,
-      }
-      this.#recordUbeOutcome(targetKey, next, notice)
-    }
-    return true
-  }
-
-  async #runUbeAction(
-    action: Extract<StackAction, { type: 'runUbe' }>,
-    remaining: readonly StackAction[],
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    if (action.confirm === true) {
-      const label = action.label?.trim() || `${action.reportName} (${action.reportVersion})`
-      this.#promptConfirm({
-        title: `Submit ${label}?`,
-        message: `Submit batch report ${action.reportName} (${action.reportVersion}) in JD Edwards EnterpriseOne?`,
-        actionLabel: 'Submit report',
-        destination: `UBE ${action.reportName} (${action.reportVersion})`,
-        facts: [
-          { key: 'Report', value: action.reportName },
-          { key: 'Version', value: action.reportVersion },
-        ],
-        run: () => this.#executeUbeAction(action),
-        remaining,
-        item,
-      })
-      return false
-    }
-    return this.#executeUbeAction(action)
-  }
-
-  async #executeUbeAction(action: Extract<StackAction, { type: 'runUbe' }>): Promise<boolean> {
-    const label = action.label?.trim() || `${action.reportName} (${action.reportVersion})`
-    const targetKey = action.targetStateKey?.trim() || '__lastUbeReport'
-    const active = this.#activeUbeRun
-    if (active?.isCurrent() === true) {
-      const jobNumber = this.#unfinishedUbeJobs.get(active.jobKey)?.jobNumber
-      this.#notice = ube.ubeRunInProgressNotice(label, active, jobNumber)
-      this.#onChange()
-      return false
-    }
-    const epochTicket = this.#captureEpochTicket()
-    const run: ube.ActiveUbeRun = {
-      jobKey: ube.ubeJobKey(this.#buildActiveEnvelope(), action, targetKey),
-      reportName: action.reportName,
-      isCurrent: () => epochTicket.isCurrent(),
-    }
-    this.#activeUbeRun = run
-    try {
-      return await this.#trackUbeJob(action, label, targetKey, run.jobKey, epochTicket)
-    } finally {
-      if (this.#activeUbeRun === run) {
-        this.#activeUbeRun = undefined
-        epochTicket.commit(() => this.#onChange())
-      }
-    }
-  }
-
-  /** Returns the job this action already has unfinished in JDE, or submits a new one. */
-  async #submitOrResumeUbeJob(
-    action: Extract<StackAction, { type: 'runUbe' }>,
-    label: string,
-    jobKey: string,
-    epochTicket: SessionEpochTicket,
-  ): Promise<UbeSubmitResult | undefined> {
-    const unfinished = this.#unfinishedUbeJobs.get(jobKey)
-    if (unfinished !== undefined) {
-      return unfinished
-    }
-    try {
-      const submitted = await this.runUbeReport({
-        reportName: action.reportName,
-        reportVersion: action.reportVersion,
-      })
-      if (submitted !== undefined && submitted.jobNumber !== '') {
-        this.#unfinishedUbeJobs.set(jobKey, submitted)
-      }
-      return submitted
-    } catch (caught: unknown) {
-      if (epochTicket.isCurrent()) {
-        this.#notice = {
-          status: 'failure',
-          headline: `Could not submit ${label}`,
-          guidance: ube.formatUbeStageError(caught),
-        }
-        this.#onChange()
-      }
-      return undefined
-    }
-  }
-
-  async #trackUbeJob(
-    action: Extract<StackAction, { type: 'runUbe' }>,
-    label: string,
-    targetKey: string,
-    jobKey: string,
-    epochTicket: SessionEpochTicket,
-  ): Promise<boolean> {
-    const submitted = await this.#submitOrResumeUbeJob(action, label, jobKey, epochTicket)
-    if (submitted === undefined || !epochTicket.isCurrent()) {
-      return false
-    }
-    this.#recordUbeOutcome(targetKey, ube.buildUbeTrackedJobState(submitted, 'submitted'))
-    const poll = await ube.pollSessionUbeJob(this.#host, submitted.jobNumber, {
-      isCurrent: () => epochTicket.isCurrent(),
-      onPoll: (polled) => {
-        const active = polled.status === 'waiting' || polled.status === 'processing'
-        if (epochTicket.isCurrent() && active) {
-          this.#recordUbeOutcome(
-            targetKey,
-            ube.buildUbeTrackedJobState(submitted, 'running', polled),
-          )
-        }
-      },
-    })
-    if (!epochTicket.isCurrent() || poll.kind === 'aborted') {
-      return false
-    }
-    if (poll.kind === 'completed') {
-      const settled = await this.#completeUbeJob(
-        action,
-        label,
-        targetKey,
-        submitted,
-        poll.latest,
-        epochTicket,
-      )
-      if (settled) {
-        this.#unfinishedUbeJobs.delete(jobKey)
-      }
-      return settled
-    }
-    if (poll.kind === 'failed') {
-      this.#unfinishedUbeJobs.delete(jobKey)
-    }
-    const resolved = ube.resolveUbePollNotice(label, submitted, poll)
-    this.#recordUbeOutcome(targetKey, resolved.jobState, resolved.notice)
-    return resolved.ok
-  }
-
-  #runOpenMessageCenter(): boolean {
-    const openMessageCenter = this.#e1?.openMessageCenter
-    if (this.#blockShellHostIfRestricted('openMessageCenter', openMessageCenter !== undefined)) {
-      return false
-    }
-    return this.#finishShellLaunch(
-      openMessageCenter?.() === true,
-      ['Opened Work Center', 'Opened the EnterpriseOne Work Center.'],
-      [
-        'Work Center preview',
-        'Opening Work Center requires the EnterpriseOne JAS host (openMessageCenter).',
-      ],
-    )
-  }
-
-  #dispatchJasCollaborate(
-    action: Extract<StackAction, { type: 'sendE1Email' | 'sendE1MeetingInvite' }>,
-    base: {
-      readonly formTitle: string
-      readonly parameterizedURL: string
-      readonly recipients?: string
-      readonly showParameterizedURL: boolean | undefined
-    },
-  ): { readonly hasHost: boolean; readonly launched: boolean } {
-    if (action.type === 'sendE1Email') {
-      const fn = this.#e1?.sendE1Email
-      return {
-        hasHost: fn !== undefined,
-        launched: fn?.({ ...base, mailtoInNewWindow: action.mailtoInNewWindow }) === true,
-      }
-    }
-    const fn = this.#e1?.sendE1MeetingInvite
-    return {
-      hasHost: fn !== undefined,
-      launched: fn?.({ ...base, useThunderbird: action.useThunderbird }) === true,
-    }
-  }
-
-  #runJasCollaborate(
-    action: Extract<StackAction, { type: 'sendE1Email' | 'sendE1MeetingInvite' }>,
-    item?: Record<string, unknown>,
-  ): boolean {
-    const ctx = this.context(item)
-    const formTitle = evaluateText(action.formTitle, ctx).trim()
-    const parameterizedURL = evaluateText(action.parameterizedURL, ctx).trim()
-    const copy = buildJasCollaborateNotices(
-      action.type === 'sendE1Email',
-      formTitle || parameterizedURL,
-    )
-    if (formTitle === '' && parameterizedURL === '') {
-      return this.#failNotice(
-        copy.blank,
-        'Provide a form title or parameterized URL before sending.',
-      )
-    }
-    const recipients =
-      action.recipients !== undefined ? evaluateText(action.recipients, ctx).trim() : ''
-    const base = {
-      formTitle,
-      parameterizedURL,
-      ...(recipients ? { recipients } : {}),
-      showParameterizedURL: action.showParameterizedURL,
-    }
-    const hostFn =
-      action.type === 'sendE1Email' ? this.#e1?.sendE1Email : this.#e1?.sendE1MeetingInvite
-    if (this.#blockShellHostIfRestricted(action.type, hostFn !== undefined)) {
-      return false
-    }
-    const { hasHost, launched } = this.#dispatchJasCollaborate(action, base)
-    return this.#finishShellLaunch(launched, copy.ok, hasHost ? copy.refused : copy.preview)
-  }
-
-  #runOpenE1App(action: OpenAppAction, item?: Record<string, unknown>): boolean {
-    const ctx = this.context(item)
-    const params: Record<string, string> = {}
-    for (const [key, expr] of Object.entries(action.params ?? {})) {
-      params[key] = evaluateText(expr, ctx)
-    }
-    const request = this.#buildAppLaunchRequest(action, params)
-    const problem = validateE1AppLaunch(request)
-    if (problem !== undefined) {
-      return this.#failNotice(`Cannot open ${action.appId}`, problem)
-    }
-    const target = [request.appId, request.formId, request.version].filter(Boolean).join(' / ')
-    const openApp = this.#e1?.openApp
-    if (this.#blockShellHostIfRestricted(`openE1App (${request.appId})`, openApp !== undefined)) {
-      return false
-    }
-    const launched = openApp?.(request) === true
-    this.#recordActivity({
-      orchestration: `e1app:${target}`,
-      label: `Open ${request.appId}`,
-      mode: 'app',
-      status: launched ? 'success' : 'unknown',
-      durationMs: 0,
-      message: launched
-        ? `Opened ${target} in EnterpriseOne.`
-        : `Preview mode: ${target} opens automatically when embedded inside EnterpriseOne.`,
-      inputsSummary: summarizeInputs(params),
-    })
-    return this.#finishShellLaunch(
-      launched,
-      [`Opened ${request.appId}`, `Launched ${target} in EnterpriseOne.`],
-      [
-        `EnterpriseOne app preview (${request.appId})`,
-        `${target} requires the EnterpriseOne JAS host (runE1App) to open.`,
-      ],
-    )
-  }
-
-  #runNavigate(spec: StackSpec, action: Extract<StackAction, { type: 'navigate' }>): boolean {
-    const guardCheck = this.canNavigateTo(action.cardId)
-    if (!guardCheck.allowed) {
-      const currentCard = spec.cards.find((candidate) => candidate.id === this.#currentCardId)
-      const targetCard = spec.cards.find((candidate) => candidate.id === action.cardId)
-      const validated = validateCardFormsForGuard(
-        currentCard,
-        targetCard?.guard?.allow,
-        this.context(),
-      )
-      this.#fieldErrors = validated.fieldErrors
-      this.#formErrors = validated.formErrors
-      this.#notice = {
-        status: 'unknown',
-        headline: 'Complete required step first',
-        guidance: guardCheck.reason ?? 'Required step is not complete.',
-      }
-      this.#onChange()
-      return false
-    }
-    if (action.presentation === 'drawer') {
-      this.#drawerCardId = action.cardId
-      this.#cancelPendingScans()
-      this.#fieldErrors = {}
-      this.#formErrors = []
-      this.#onChange()
-      this.#triggerOnEnter(spec, action.cardId)
-      this.#hydrateCardServices(spec, action.cardId)
-      this.#evaluateReactiveResources()
-      return true
-    }
-    this.#currentCardId = action.cardId
-    this.#drawerCardId = undefined
-    this.#stateRevision += 1
-    this.#cancelPendingScans()
-    this.#fieldErrors = {}
-    this.#formErrors = []
-    this.#notice = undefined
-    this.#onChange()
-    this.#triggerOnEnter(spec, action.cardId)
-    this.#hydrateCardServices(spec, action.cardId)
-    this.#evaluateReactiveResources()
-    return true
-  }
-
-  #isShellHostAction(action: StackAction): action is Extract<
-    StackAction,
-    {
-      type:
-        | 'openE1App'
-        | 'openE1Ube'
-        | 'openFastPath'
-        | 'openMessageCenter'
-        | 'sendE1Email'
-        | 'sendE1MeetingInvite'
-    }
-  > {
-    return (
-      action.type === 'openE1App' ||
-      action.type === 'openE1Ube' ||
-      action.type === 'openFastPath' ||
-      action.type === 'openMessageCenter' ||
-      action.type === 'sendE1Email' ||
-      action.type === 'sendE1MeetingInvite'
-    )
-  }
-
-  async #runShellHostAction(
-    action: Extract<
-      StackAction,
-      {
-        type:
-          | 'openE1App'
-          | 'openE1Ube'
-          | 'openFastPath'
-          | 'openMessageCenter'
-          | 'sendE1Email'
-          | 'sendE1MeetingInvite'
-      }
-    >,
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    switch (action.type) {
-      case 'openE1App':
-        return this.#runOpenE1App(action, item)
-      case 'openE1Ube':
-        return await this.#runOpenE1Ube(action)
-      case 'openFastPath':
-        return this.#runOpenFastPath(action)
-      case 'openMessageCenter':
-        return this.#runOpenMessageCenter()
-      case 'sendE1Email':
-      case 'sendE1MeetingInvite':
-        return this.#runJasCollaborate(action, item)
-      default:
-        return assertNever(action)
-    }
-  }
-
-  #prepareWriteTag(
-    spec: StackSpec,
-    action: Extract<StackAction, { type: 'writeTag' }>,
-    item?: Record<string, unknown>,
-    token?: string,
-  ) {
-    const k = action.tag
-    const value = evaluateExpr(action.value, this.context(item))
-    const tagPath = spec.tags?.[k]?.defaultPath?.trim() || k
-    const data = { tagKey: k, tagPath, value, inputsSummary: `${k}=${formatDisplayValue(value)}` }
-    return this.#capturePreparedEnvelope(`tag:${k}`, data, token)
-  }
-
-  async #executeWriteTag(
-    spec: StackSpec,
-    action: Extract<StackAction, { type: 'writeTag' }>,
-    item?: Record<string, unknown>,
-    preparedArg?: gate.PreparedActionEnvelope<
-      Record<'tagKey' | 'tagPath' | 'inputsSummary', string> & { readonly value: unknown }
-    >,
-  ): Promise<boolean> {
-    const tagSpec = spec.tags?.[action.tag]
-    const label = tagSpec?.label ?? action.tag
-    const prepared = preparedArg ?? this.#prepareWriteTag(spec, action, item)
-    if (prepared === undefined) {
-      return false
-    }
-    if (tagSpec === undefined || tagSpec.mode !== 'write') {
-      return this.#failNotice(
-        'Tag write blocked',
-        tagSpec === undefined
-          ? `PLC tag "${action.tag}" is not declared in spec.tags.`
-          : `PLC tag "${label}" is read-only and cannot be written by writeTag.`,
-      )
-    }
-    const bridge = this.#tagBridge
-    if (bridge === undefined) {
-      return this.#failNotice(
-        'PLC tag bridge unavailable',
-        `Tag "${label}" can only be written inside Ignition Perspective or Studio HMI Preview.`,
-      )
-    }
-    const { tagPath, value, inputsSummary } = prepared.evaluatedPayload
-    const res = await dispatchGuardedJdeWrite<TagWriteResult>(this.#host, {
-      bindingKey: `tag:${action.tag}`,
-      orchestration: `tag:${action.tag}`,
-      label: `Write PLC Tag (${label})`,
-      mode: 'app',
-      inputsSummary,
-      failureHeadline: `Could not write tag "${label}"`,
-      resolvedInputs: { tagKey: action.tag, tagPath, value },
-      mappedPayload: { tagKey: action.tag, tagPath, value },
-      intent: compileTagWriteIntent({ tagKey: action.tag, tagPath, value }),
-      scopeKey: (ticket) =>
-        tagWriteScopeKey(
-          { stackId: ticket.scopeId, branchPlant: ticket.branchPlant },
-          ticket.envelope.environment,
-          ticket.envelope.targetIdentity,
-          tagPath,
-        ),
-      isFresh: () => this.#isPreparedFresh(prepared),
-      invoke: async (attempt) => {
-        const executed = await executeIntent(attempt, {
-          tagBridge: bridge,
-          expectedKind: 'tag',
-          effectMode: this.#env.effectMode,
-        })
-        if (executed.kind !== 'tag') {
-          throw new JdeConfigurationError(
-            'Durable tag write intent returned a non-tag execution result.',
-          )
-        }
-        return executed.result
-      },
-      classifyResult: (result) =>
-        classifyTagWriteResult(result, formatDisplayValue(value), tagPath),
-      formatUncertainNotice: (message) => ({
-        headline: `Tag write unconfirmed for "${label}"`,
-        guidance: `${message} Verify the PLC tag value in Ignition before acknowledging reconciliation; repeats and conflicting writes to this tag are blocked.`,
-      }),
-    })
-    return res.ok
-  }
-
-  #runWriteTagAction(
-    spec: StackSpec,
-    action: Extract<StackAction, { type: 'writeTag' }>,
-    remaining: readonly StackAction[],
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    if (action.confirm !== true) {
-      return this.#executeWriteTag(spec, action, item)
-    }
-    const tagSpec = spec.tags?.[action.tag]
-    const label = tagSpec?.label ?? action.tag
-    const valueText = evaluateText(action.value, this.context(item))
-    const prepared = this.#prepareWriteTag(spec, action, item, gate.createConfirmToken())
-    if (prepared === undefined) {
-      return Promise.resolve(false)
-    }
-    this.#promptConfirm({
-      title: `Write PLC tag "${label}"?`,
-      message: `Set ${tagSpec?.defaultPath ?? action.tag} to "${valueText}"?`,
-      actionLabel: 'Write Tag',
-      destination: `PLC ${tagSpec?.defaultPath ?? action.tag}`,
-      confirmToken: prepared.confirmToken,
-      run: () => this.#executeWriteTag(spec, action, item, prepared),
-      remaining,
-      item,
-    })
-    return Promise.resolve(false)
   }
 
   #resetSessionState(spec: StackSpec): void {
@@ -5781,403 +3686,6 @@ export class StackSession {
     this.#onChange()
   }
 
-  #runCollectionAction(
-    action: Extract<StackAction, { type: 'collection' }>,
-    item?: Record<string, unknown>,
-  ): boolean {
-    const currentRows = toRowRecords(this.#state[action.target])
-    const result = applyCollectionAction(currentRows, action, this.context(item))
-    if (!result.ok) {
-      this.#notice = {
-        status: 'failure',
-        headline: 'Could not update list',
-        guidance: result.error ?? 'Collection update was rejected.',
-      }
-      this.#onChange()
-      return false
-    }
-    if (result.changed) {
-      const baseState = clearStaleSelectionsForStateKey(this.#state, action.target, this.#spec)
-      this.#state = { ...baseState, [action.target]: [...result.rows] }
-      this.#stateRevision += 1
-      this.#tableBaselines.delete(action.target)
-      this.#editedTableRows.delete(action.target)
-      this.#dirty = true
-      this.#scheduleDraftPersist(action.target)
-      this.#onChange()
-      this.#evaluateReactiveResources()
-    }
-    return true
-  }
-
-  #runUiStateAction(
-    spec: StackSpec,
-    action: Extract<
-      StackAction,
-      { type: 'setState' | 'collection' | 'resetState' | 'navigate' | 'closeDrawer' }
-    >,
-    item?: Record<string, unknown>,
-  ): boolean {
-    if (action.type === 'setState') {
-      this.setState(action.key, evaluateExpr(action.value, this.context(item)))
-      return true
-    }
-    if (action.type === 'collection') {
-      return this.#runCollectionAction(action, item)
-    }
-    if (action.type === 'resetState') {
-      this.#resetSessionState(spec)
-      return true
-    }
-    if (action.type === 'navigate') {
-      return this.#runNavigate(spec, action)
-    }
-    this.closeDrawer()
-    return true
-  }
-
-  #emitFeedback(tone: 'success' | 'error' | 'warning', message?: string, speak?: string): void {
-    this.#lastFeedback = {
-      id: ++this.#feedbackSeq,
-      tone,
-      ...(message !== undefined && message !== '' ? { message } : {}),
-      ...(speak !== undefined && speak !== '' ? { speak } : {}),
-    }
-  }
-
-  #activateSlotContainingField(
-    blocks: readonly StackBlock[],
-    fieldId: string | undefined,
-    stateKey: string | undefined,
-  ): boolean {
-    for (const block of blocks) {
-      if (block.kind === 'form') {
-        const hit = block.fields.some(
-          (f) =>
-            (fieldId !== undefined && f.id === fieldId) ||
-            (stateKey !== undefined && f.stateKey === stateKey),
-        )
-        if (hit) {
-          return true
-        }
-        continue
-      }
-      for (const slot of getBlockChildLists(block)) {
-        if (this.#activateSlotContainingField(slot.blocks, fieldId, stateKey)) {
-          this.#activeTabs = { ...this.#activeTabs, [block.id]: slot.slot }
-          return true
-        }
-      }
-    }
-    return false
-  }
-
-  #runFocusFieldAction(action: Extract<StackAction, { type: 'focusField' }>): boolean {
-    const activeCardId = this.#drawerCardId ?? this.#currentCardId
-    const activeCard = this.#spec?.cards.find((c) => c.id === activeCardId)
-    if (activeCard !== undefined) {
-      this.#activateSlotContainingField(activeCard.blocks, action.fieldId, action.stateKey)
-    }
-    this.#lastFocusRequest = {
-      id: ++this.#focusSeq,
-      ...(action.fieldId ? { fieldId: action.fieldId } : {}),
-      ...(action.stateKey ? { stateKey: action.stateKey } : {}),
-    }
-    this.#onChange()
-    return true
-  }
-
-  #runAssertAction(
-    action: Extract<StackAction, { type: 'assert' }>,
-    remaining: readonly StackAction[],
-    item?: Record<string, unknown>,
-  ): boolean {
-    const ctx = this.context(item)
-    if (evaluatePredicate(action.when, ctx)) {
-      return true
-    }
-    const message = evaluateText(action.message, ctx).trim() || 'Check the entered values.'
-    const title = action.title !== undefined ? evaluateText(action.title, ctx).trim() : undefined
-    if (action.severity === 'warn') {
-      this.#promptConfirm({
-        title: title || 'Warning — review before continuing',
-        message,
-        actionLabel: 'Continue anyway',
-        run: async () => true,
-        remaining,
-        item,
-      })
-      return false
-    }
-    this.#notice = { status: 'failure', headline: title || 'Check failed', guidance: message }
-    this.#emitFeedback('error', message)
-    this.#onChange()
-    return false
-  }
-
-  #runConfirmAction(
-    action: Extract<StackAction, { type: 'confirm' }>,
-    remaining: readonly StackAction[],
-    item?: Record<string, unknown>,
-  ): boolean {
-    const ctx = this.context(item)
-    const title = evaluateText(action.title, ctx).trim() || 'Confirm action?'
-    const message = evaluateText(action.message, ctx).trim() || 'Continue with this action?'
-    const nextSteps = [...(action.onConfirm ?? []), ...remaining]
-    this.#promptConfirm({
-      title,
-      message,
-      actionLabel: action.actionLabel?.trim() || 'Confirm',
-      run: async () => true,
-      remaining: nextSteps,
-      item,
-    })
-    return false
-  }
-
-  async #runScanMatchAction(
-    action: Extract<StackAction, { type: 'scanMatch' }>,
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    const match = evaluateScanMatch(action, this.context(item), this.#lastScannedValue)
-    if (match.status !== 'matched') {
-      if (action.onNoMatch && action.onNoMatch.length > 0) {
-        const res = await this.runActions(action.onNoMatch, item)
-        return res === 'completed'
-      }
-      this.#notice = {
-        status: 'failure',
-        headline: match.status === 'ambiguous' ? 'Multiple matching lines' : 'No matching line',
-        guidance: match.reason,
-      }
-      this.#emitFeedback('error', match.reason)
-      this.#onChange()
-      return false
-    }
-    const resolvedQty = match.quantity ?? 1
-    const matchedItem: Record<string, unknown> = {
-      ...match.row,
-      __matchedQty: resolvedQty,
-    }
-    if (action.targetStateKey) {
-      this.setState(action.targetStateKey, matchedItem)
-    }
-    if (action.quantityStateKey) {
-      this.setState(action.quantityStateKey, resolvedQty)
-    }
-    if (action.onMatch && action.onMatch.length > 0) {
-      const outcome = await this.runActions(action.onMatch, matchedItem)
-      return outcome === 'completed'
-    }
-    return true
-  }
-
-  #runFeedbackAction(
-    action: Extract<StackAction, { type: 'feedback' }>,
-    item?: Record<string, unknown>,
-  ): boolean {
-    const ctx = this.context(item)
-    const message =
-      action.message !== undefined ? evaluateText(action.message, ctx).trim() : undefined
-    const speak = action.speak !== undefined ? evaluateText(action.speak, ctx).trim() : undefined
-    this.#emitFeedback(action.tone, message, speak)
-    this.#onChange()
-    return true
-  }
-
-  async #runFlowControlAction(
-    action: Extract<
-      StackAction,
-      { type: 'scanMatch' | 'assert' | 'confirm' | 'feedback' | 'focusField' | 'if' }
-    >,
-    remaining: readonly StackAction[],
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    switch (action.type) {
-      case 'scanMatch':
-        return this.#runScanMatchAction(action, item)
-      case 'assert':
-        return this.#runAssertAction(action, remaining, item)
-      case 'confirm':
-        return this.#runConfirmAction(action, remaining, item)
-      case 'feedback':
-        return this.#runFeedbackAction(action, item)
-      case 'focusField':
-        return this.#runFocusFieldAction(action)
-      case 'if':
-        return true
-      default:
-        return assertNever(action)
-    }
-  }
-
-  #failNotice(headline: string, guidance: string): false {
-    this.#notice = { status: 'failure', headline, guidance }
-    this.#onChange()
-    return false
-  }
-
-  async #fetchFreshnessReply(
-    e1: EnterpriseOne,
-    binding: QueryBinding,
-    resolvedInputs: Readonly<Record<string, unknown>>,
-    inputsSummary: string,
-    ticket: SessionWorkTicket,
-  ): Promise<{ readonly ok: true; readonly reply: unknown } | { readonly ok: false }> {
-    const startedAt = this.#env.now()
-    const invoked = await invokeQuery(e1, binding, resolvedInputs)
-    if (!ticket.isCurrent()) {
-      return { ok: false }
-    }
-    if (invoked.kind === 'thrown') {
-      ticket.commit(() => {
-        this.#recordActivity({
-          orchestration: binding.name,
-          label: `Freshness check (${binding.label})`,
-          mode: 'query',
-          status: invoked.thrown.status,
-          durationMs: Math.max(0, this.#env.now() - startedAt),
-          message: invoked.thrown.message,
-          inputsSummary,
-        })
-        this.#failNotice(
-          'Live freshness check failed — update not sent',
-          `${invoked.thrown.message} Refresh live JD Edwards data before retrying.`,
-        )
-      })
-      return { ok: false }
-    }
-    ticket.commit(() => {
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: `Freshness check (${binding.label})`,
-        mode: 'query',
-        status: invoked.outcome.status,
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: invoked.outcome.message,
-        inputsSummary,
-      })
-    })
-    if (invoked.outcome.status !== 'success') {
-      ticket.commit(() => {
-        this.#failNotice(
-          'Live freshness check failed — update not sent',
-          `${invoked.outcome.message} Nothing was posted to JD Edwards.`,
-        )
-      })
-      return { ok: false }
-    }
-    return { ok: true, reply: invoked.reply }
-  }
-
-  #applyFreshnessResult(
-    action: Extract<StackAction, { type: 'freshnessCheck' }>,
-    binding: OrchestrationBinding,
-    ctx: EvalContext,
-    stagedRows: readonly Readonly<Record<string, unknown>>[],
-    reply: unknown,
-  ): boolean {
-    const extracted = binding.resultPath ? readPath(reply, binding.resultPath) : reply
-    const compared = compareRows(stagedRows, extractRowsForCompare(extracted), {
-      keys: action.keys,
-      expect: action.expect,
-      truncated: isTruncatedJdeReply(reply),
-    })
-    if (compared.status !== 'fresh') {
-      const custom = action.message !== undefined ? evaluateText(action.message, ctx).trim() : ''
-      return this.#failNotice(
-        compared.truncated
-          ? 'Freshness check incomplete — update not sent'
-          : 'Live data changed — update not sent',
-        custom !== '' ? `${custom} (${compared.summary})` : compared.summary,
-      )
-    }
-    if (action.targetStateKey?.trim()) {
-      this.#scopedQueryStateKeys.add(action.targetStateKey.trim())
-      this.#state = { ...this.#state, [action.targetStateKey.trim()]: extracted }
-    }
-    this.#clearOfflineSnapshotGuard()
-    this.#onChange()
-    return true
-  }
-
-  async #runFreshnessCheck(
-    spec: StackSpec,
-    action: Extract<StackAction, { type: 'freshnessCheck' }>,
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    const binding = spec.orchestrations[action.binding]
-    const e1 = this.#e1
-    if (this.#disposed || binding === undefined || binding.mode !== 'query' || e1 === undefined) {
-      return this.#failNotice(
-        'Freshness check unavailable — update not sent',
-        'Live JD Edwards verification query is unavailable. Nothing was posted.',
-      )
-    }
-    const ctx = this.context(item)
-    const resolvedInputs = resolveInputs(action.inputs, ctx)
-    const stagedRows = extractRowsForCompare(readPath(this.#state, action.stagedRowsPath))
-    const ok = await this.#runWork<boolean>(
-      'work',
-      async (ticket) => {
-        const fetched = await this.#fetchFreshnessReply(
-          e1,
-          binding,
-          resolvedInputs,
-          summarizeInputs(resolvedInputs),
-          ticket,
-        )
-        if (!fetched.ok) {
-          return false
-        }
-        return (
-          ticket.commit(() =>
-            this.#applyFreshnessResult(action, binding, ctx, stagedRows, fetched.reply),
-          ) === true
-        )
-      },
-      { onRejected: () => false },
-    )
-    return ok === true
-  }
-
-  #runPrintLabelAction(
-    spec: StackSpec,
-    action: Extract<StackAction, { type: 'printLabel' }>,
-    remaining: readonly StackAction[],
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    if (action.confirm !== true) {
-      return runSessionPrintLabel(this.#host, spec, action, item)
-    }
-    const ctx = this.context(item)
-    const endpoint = action.printerEndpoint
-      ? evaluateText(action.printerEndpoint, ctx).trim()
-      : undefined
-    const copiesRaw = action.copies !== undefined ? evaluateExpr(action.copies, ctx) : 1
-    const copiesText =
-      typeof copiesRaw === 'number' || typeof copiesRaw === 'string' ? String(copiesRaw) : '1'
-    const destination =
-      action.format === 'zpl'
-        ? `Printer ${endpoint || 'default Zebra printer'}`
-        : `Report ${action.binding ?? action.label}`
-    this.#promptConfirm({
-      title: `Print "${action.label}"?`,
-      message: `Send "${action.label}" to ${destination}?`,
-      actionLabel: 'Print label',
-      destination,
-      facts: [
-        { key: 'Label', value: action.label },
-        ...(action.format === 'zpl' ? [{ key: 'Copies', value: copiesText }] : []),
-        ...(endpoint ? [{ key: 'Printer', value: endpoint }] : []),
-      ],
-      run: () => runSessionPrintLabel(this.#host, spec, action, item),
-      remaining,
-      item,
-    })
-    return Promise.resolve(false)
-  }
-
   async #runSingle(
     action: StackAction,
     remaining: readonly StackAction[],
@@ -6187,14 +3695,14 @@ export class StackSession {
     if (spec === undefined) {
       return false
     }
-    if (this.#isShellHostAction(action)) {
-      return await this.#runShellHostAction(action, item)
+    if (isShellHostAction(action)) {
+      return await runSessionShellHostAction(this.#shellActionsPort, action, item)
     }
     if (isUiStateAction(action)) {
-      return this.#runUiStateAction(spec, action, item)
+      return runSessionUiStateAction(this.#shellActionsPort, spec, action, item)
     }
     if (isFlowControlAction(action)) {
-      return this.#runFlowControlAction(action, remaining, item)
+      return runSessionFlowControlAction(this.#shellActionsPort, action, remaining, item)
     }
     switch (action.type) {
       case 'callOrchestration':
@@ -6202,15 +3710,15 @@ export class StackSession {
       case 'runScript':
         return this.#runScriptAction(spec, action, remaining, item)
       case 'printLabel':
-        return this.#runPrintLabelAction(spec, action, remaining, item)
+        return runSessionPrintLabelAction(this.#shellActionsPort, spec, action, remaining, item)
       case 'runUbe':
-        return this.#runUbeAction(action, remaining, item)
+        return runSessionUbeAction(this.#shellActionsPort, action, remaining, item)
       case 'writeTag':
-        return this.#runWriteTagAction(spec, action, remaining, item)
+        return runSessionWriteTagAction(this.#shellActionsPort, spec, action, remaining, item)
       case 'runTransaction':
         return this.#runTransactionAction(spec, action, remaining, item)
       case 'freshnessCheck':
-        return this.#runFreshnessCheck(spec, action, item)
+        return runSessionFreshnessCheck(this.#shellActionsPort, spec, action, item)
       default:
         return assertNever(action)
     }

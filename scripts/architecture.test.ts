@@ -194,6 +194,11 @@ const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/session-controller-host.ts',
   'packages/rondo-stacks/src/session-helpers.ts',
   'packages/rondo-stacks/src/session-print.ts',
+  'packages/rondo-stacks/src/session-reactive-resources.ts',
+  'packages/rondo-stacks/src/session-reconcile.ts',
+  'packages/rondo-stacks/src/session-scripts.ts',
+  'packages/rondo-stacks/src/session-shell-actions.ts',
+  'packages/rondo-stacks/src/session-table-drafts.ts',
   'packages/rondo-stacks/src/session-transactions.ts',
   'packages/rondo-stacks/src/session-types.ts',
   'packages/rondo-stacks/src/session-ube.ts',
@@ -5634,7 +5639,7 @@ describe('Studio placeholder ratchet', () => {
 const MONOLITH_LOC_CEILINGS: ReadonlyMap<string, number> = new Map([
   ['apps/studio/app/stacks/studio/VisualStudio.tsx', 4313],
   ['packages/rondo-orchestrator/src/OrchestratorStudio.tsx', 6190],
-  ['packages/rondo-stacks/src/stack-session.ts', 6221],
+  ['packages/rondo-stacks/src/stack-session.ts', 3760],
   ['packages/rondo-orchestrator/src/FlowCanvas.tsx', 490],
 ])
 
