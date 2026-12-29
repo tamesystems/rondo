@@ -176,4 +176,58 @@ describe('M10 E6 FlowCanvas single selection path', () => {
     card?.click()
     expect(commands).toEqual([])
   })
+
+  it('routes / and Tab from a focused flow node to onFocusInspectorFilter or [data-inspector-filter]', () => {
+    const { container } = mount()
+    const filterInput = document.createElement('input')
+    filterInput.setAttribute('data-inspector-filter', 'true')
+    document.body.append(filterInput)
+
+    const card = container.querySelector<HTMLElement>('[data-step-id="step-a"]')
+    expect(card).not.toBeNull()
+    card?.focus()
+    card?.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(filterInput)
+
+    card?.focus()
+    card?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    )
+    expect(document.activeElement).toBe(filterInput)
+
+    let callbackCalls = 0
+    const container2 = document.createElement('div')
+    document.body.append(container2)
+    const root2 = createRoot(container2)
+    roots.push(root2)
+    const doc = orchestrationDoc()
+    const stepIndex = foldStepIdentity(
+      createStepBaseline({
+        namespace: 'selection-test-filter-cb',
+        snapshot: orchestrationSnapshot(),
+      }),
+      [],
+    ).index
+    root2.render(
+      <FlowCanvas
+        doc={doc}
+        analysis={analyzeOrchestrationGraph(doc)}
+        selection={{ kind: 'none' }}
+        stepIndex={stepIndex}
+        onFocusInspectorFilter={() => {
+          callbackCalls += 1
+        }}
+      />,
+    )
+    root2.flush()
+    const card2 = container2.querySelector<HTMLElement>('[data-step-id="step-a"]')
+    card2?.focus()
+    card2?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }),
+    )
+    card2?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    )
+    expect(callbackCalls).toBe(2)
+  })
 })

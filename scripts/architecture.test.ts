@@ -5635,7 +5635,7 @@ const MONOLITH_LOC_CEILINGS: ReadonlyMap<string, number> = new Map([
   ['apps/studio/app/stacks/studio/VisualStudio.tsx', 4313],
   ['packages/rondo-orchestrator/src/OrchestratorStudio.tsx', 6190],
   ['packages/rondo-stacks/src/stack-session.ts', 6221],
-  ['packages/rondo-orchestrator/src/FlowCanvas.tsx', 3073],
+  ['packages/rondo-orchestrator/src/FlowCanvas.tsx', 490],
 ])
 
 const STRICT_PUBLISH_CALL_SITES: readonly string[] = [
