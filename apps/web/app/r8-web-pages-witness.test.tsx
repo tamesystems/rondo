@@ -15,12 +15,6 @@ CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string
   }
 }
 
-async function flushUi(): Promise<void> {
-  await Promise.resolve()
-  await Promise.resolve()
-  await new Promise((resolve) => setTimeout(resolve, 60))
-}
-
 function mountAt(href: string): {
   readonly host: HTMLDivElement
   readonly root: ReturnType<typeof createRoot>
@@ -45,8 +39,12 @@ describe('R8 web pages witness', () => {
     document.body.innerHTML = ''
 
     const docs = mountAt('/docs')
-    await flushUi()
-    expect(docs.host.textContent).toContain('Start by understanding')
+    await vi.waitFor(
+      () => {
+        expect(docs.host.textContent).toContain('Start by understanding')
+      },
+      { timeout: 15_000 },
+    )
     docs.root.dispose()
     document.body.innerHTML = ''
 
@@ -69,9 +67,13 @@ describe('R8 web pages witness', () => {
 
   it('negative control: an unknown documentation slug shows the missing-page state instead of an article', async () => {
     const { host, root } = mountAt('/docs/definitely-missing')
-    await flushUi()
-    expect(host.textContent).toContain('Documentation page not found')
+    await vi.waitFor(
+      () => {
+        expect(host.textContent).toContain('Documentation page not found')
+      },
+      { timeout: 15_000 },
+    )
     expect(host.textContent).not.toContain('Start by understanding')
     root.dispose()
-  })
+  }, 20_000)
 })

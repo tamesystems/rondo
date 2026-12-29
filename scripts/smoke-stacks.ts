@@ -60,7 +60,8 @@ function listZipEntries(bytes: Uint8Array): string[] {
 const SHELL = String.raw`<!doctype html><title>stacks-smoke-shell</title><script>
 window.sent = 0
 window.heldReplies = []
-const releaseReply = () => window.heldReplies.shift()(JSON.stringify({ jde__status: 'SUCCESS' }))
+const releaseReply = () =>
+  window.heldReplies.shift()(JSON.stringify({ jde__status: 'SUCCESS', holdReleased: true }))
 window.getUserId = () => 'SMOKEUSER'
 window.getEnvironment = () => 'JDV920'
 window.AISProxy = {

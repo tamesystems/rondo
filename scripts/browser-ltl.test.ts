@@ -415,7 +415,10 @@ class FakeStudioDesignPage extends FakePageBase {
       this.state = { ...this.state, modalOpen: true }
       return
     }
-    if (text === 'docked preview blocked live call to DEMO_ORCH_ADDRESSBOOKUPDATE') {
+    if (
+      text ===
+      'Blocked (simulated): "Update address book name" was blocked in Preview mode; nothing was sent.'
+    ) {
       if (this.#options.blockedText !== false) {
         this.texts.push(text)
       }
@@ -475,7 +478,7 @@ class FakePreviewPage extends FakePageBase {
   }
 
   override async waitForText(text: string, _label: string): Promise<void> {
-    if (text === 'CaféOne embedded preview (560px)' || text === '240118') {
+    if (text === 'CaféOne embedded preview (640px)' || text === '240118') {
       this.texts.push(text)
       return
     }

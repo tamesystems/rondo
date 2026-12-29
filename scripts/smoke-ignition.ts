@@ -139,6 +139,7 @@ async function readRequestBody(req: IncomingMessage): Promise<string> {
 interface MockGatewayControl {
   aisMode: 'success' | '500' | '444'
   aisCalls: number
+  fenceGeneration: number
   readonly checkpoints: Map<string, string>
   readonly locks: Map<string, string>
 }
@@ -166,6 +167,37 @@ function handleMockLock(
     return true
   }
   return false
+}
+
+function handleMockStationFence(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  ctrl: MockGatewayControl,
+): boolean {
+  const fenceMatch = /^\/data\/e1-stacks\/stations\/([^/]+)\/fence$/.exec(pathname)
+  if (fenceMatch === null || req.method !== 'POST') {
+    return false
+  }
+  const token = req.headers['x-e1-perspective-token']
+  if (typeof token !== 'string' || token.trim() === '') {
+    res
+      .writeHead(401, { 'Content-Type': 'application/json' })
+      .end('{"error":"PERSPECTIVE_SESSION_REQUIRED"}')
+    return true
+  }
+  ctrl.fenceGeneration += 1
+  const stationKey = decodeURIComponent(fenceMatch[1] ?? 'hmi-station')
+  res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+    JSON.stringify({
+      acquired: true,
+      stationKey,
+      sessionId: 'smoke-perspective-session',
+      generation: ctrl.fenceGeneration,
+      updatedAtMs: Date.now(),
+    }),
+  )
+  return true
 }
 
 function handleMockCheckpointOrLock(
@@ -223,7 +255,7 @@ function handleMockCheckpointOrLock(
   if (pathname.startsWith('/data/e1-stacks/locks/')) {
     return handleMockLock(req, res, pathname.slice('/data/e1-stacks/locks/'.length), body, ctrl)
   }
-  return false
+  return handleMockStationFence(req, res, pathname, ctrl)
 }
 
 function handleMockControl(
@@ -362,6 +394,11 @@ function mountBridge(meta, props, eventsLog, writeTagLog) {
   container.appendChild(div);
   vnode.props.ref.current = div;
   instance.componentDidMount();
+  delegate.handleEvent('onSessionIdentity', {
+    userId: props.user && props.user.userId ? props.user.userId : 'HMI_OP',
+    environment: props.user && props.user.environment ? props.user.environment : 'JPD920',
+    perspectiveSessionToken: 'smoke-perspective-token-1',
+  });
   return {
     update(nextProps) {
       instance.props = { ...instance.props, props: nextProps };
@@ -477,7 +514,13 @@ async function runScenario() {
   await until(() => eventsLog.some((e) => e.name === 'onMutationSuccess'), 'onMutationSuccess event');
   report.successAfterAck = eventsLog.some((e) => e.name === 'onMutationSuccess');
   report.mutationSuccessEventFired = eventsLog.some((e) => e.name === 'onMutationSuccess');
-  report.writeTagDispatched = writeTagLog.some((w) => w.tagKey === 'completeAck' && w.value === true);
+  report.writeTagDispatched = writeTagLog.some(
+    (w) =>
+      w.tagKey === 'completeAck' &&
+      w.value === true &&
+      typeof w.stationFenceGeneration === 'number' &&
+      w.stationFenceGeneration > 0,
+  );
 
   bridge.unmount();
   await fetch('/report', { method: 'POST', body: JSON.stringify(report) });
@@ -502,6 +545,7 @@ async function startHarnessServer(
   const ctrl: MockGatewayControl = {
     aisMode: 'success',
     aisCalls: 0,
+    fenceGeneration: 0,
     checkpoints: new Map(),
     locks: new Map(),
   }

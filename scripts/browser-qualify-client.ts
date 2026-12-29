@@ -334,7 +334,7 @@ export async function runStudioDesignScenario(page: ScenarioPage): Promise<Scena
       confirmButtonClicked = await page.tryClickButton('Update record')
       if (confirmButtonClicked) {
         await page.waitForText(
-          'docked preview blocked live call to DEMO_ORCH_ADDRESSBOOKUPDATE',
+          'Blocked (simulated): "Update address book name" was blocked in Preview mode; nothing was sent.',
           'Docked preview blocked live call postcondition',
         )
       }
@@ -358,8 +358,10 @@ export async function runStudioDesignScenario(page: ScenarioPage): Promise<Scena
   check(
     checks,
     'blocked live call postcondition rendered',
-    page.hasText('docked preview blocked live call to DEMO_ORCH_ADDRESSBOOKUPDATE'),
-    'expected the explicit "docked preview blocked live call to DEMO_ORCH_ADDRESSBOOKUPDATE" notice',
+    page.hasText(
+      'Blocked (simulated): "Update address book name" was blocked in Preview mode; nothing was sent.',
+    ),
+    'expected the explicit Preview mode blocked-write notice for Update address book name',
   )
   check(
     checks,
@@ -385,7 +387,7 @@ export async function runStudioDesignScenario(page: ScenarioPage): Promise<Scena
 /** Studio preview viewport: reads are allowlisted, the preview renders, and no write occurs. */
 export async function runPreviewScenario(page: ScenarioPage): Promise<ScenarioResult> {
   await page.open('home.html?stack=held-orders-workbench&preview=cafeone')
-  await page.waitForText('CaféOne embedded preview (560px)', 'CafeOne preview banner')
+  await page.waitForText('CaféOne embedded preview (640px)', 'CafeOne preview banner')
   await page.waitForText('240118', 'held order row in preview')
   const preAction = page.snapshot()
   await page.clickButton('Review')
@@ -422,7 +424,7 @@ export async function runPreviewScenario(page: ScenarioPage): Promise<ScenarioRe
     'post-action preview state rendered the next card',
     allOf(
       postAction.mode === 'run',
-      page.hasText('CaféOne embedded preview (560px)'),
+      page.hasText('CaféOne embedded preview (640px)'),
       page.hasText('Review & Release Hold'),
     ),
     `mode=${postAction.mode}`,

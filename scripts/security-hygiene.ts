@@ -57,10 +57,52 @@ export function scanTextForSecrets(fileLabel: string, text: string): readonly st
   return hits
 }
 
+const FALLBACK_SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'release',
+  '.verifiability-cache',
+  '.expo',
+  '.gradle',
+  '.turbo',
+  'coverage',
+])
+
+function walkFilesFallback(root: string, relDir = ''): string[] {
+  const dir = relDir === '' ? root : join(root, relDir)
+  const out: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (!FALLBACK_SKIP_DIRS.has(entry.name)) {
+        out.push(...walkFilesFallback(root, relDir === '' ? entry.name : `${relDir}/${entry.name}`))
+      }
+      continue
+    }
+    if (entry.isFile()) {
+      out.push(relDir === '' ? entry.name : `${relDir}/${entry.name}`)
+    }
+  }
+  return out
+}
+
+function listFilesForSecretScan(root: string): readonly string[] {
+  try {
+    const listed = execFileSync('git', ['ls-files'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    return listed.split('\n').filter(Boolean)
+  } catch {
+    return walkFilesFallback(root)
+  }
+}
+
 /** Scans all git-tracked source files for leaked private keys or high-signal secret tokens. */
 export function scanTrackedFilesForSecrets(root = resolve('.')): readonly string[] {
-  const listed = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' })
-  const files = listed.split('\n').filter(Boolean)
+  const files = listFilesForSecretScan(root)
   const findings: string[] = []
   for (const rel of files) {
     if (
