@@ -429,17 +429,102 @@ async function inspectRenderedE1Page(cdp: SimpleCdp, contextIds: ReadonlySet<num
   for (const ctxId of contextIds) {
     const info = await cdp
       .eval(
-        `(() => {
+        `(async () => {
           const href = location.href;
           if (!href.includes('e1page') && !href.includes('home.html') && !href.includes('viewContent')) return null;
           const text = (document.body?.innerText || '').trim();
+
+          // 1. Origin-scoped IndexedDB checkpoint write/read/cleanup probe in-frame
+          let idbRoundTrip = false;
+          let idbError = '';
+          try {
+            const dbName = '__rondo_live_jas_probe__';
+            const db = await new Promise((resolve, reject) => {
+              const req = indexedDB.open(dbName, 1);
+              req.onupgradeneeded = () => {
+                if (!req.result.objectStoreNames.contains('checkpoints')) {
+                  req.result.createObjectStore('checkpoints', { keyPath: 'scopeKey' });
+                }
+              };
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(req.error || new Error('open failed'));
+            });
+            await new Promise((resolve, reject) => {
+              const tx = db.transaction('checkpoints', 'readwrite');
+              tx.objectStore('checkpoints').put({ scopeKey: 'probe', rev: 1, ok: true });
+              tx.oncomplete = () => resolve(true);
+              tx.onerror = () => reject(tx.error || new Error('put failed'));
+            });
+            const row = await new Promise((resolve, reject) => {
+              const tx = db.transaction('checkpoints', 'readonly');
+              const req = tx.objectStore('checkpoints').get('probe');
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(req.error || new Error('get failed'));
+            });
+            db.close();
+            await new Promise((resolve) => {
+              const del = indexedDB.deleteDatabase(dbName);
+              del.onsuccess = () => resolve(true);
+              del.onerror = () => resolve(false);
+              del.onblocked = () => resolve(false);
+            });
+            idbRoundTrip = Boolean(row && row.rev === 1 && row.ok === true);
+          } catch (err) {
+            idbError = err instanceof Error ? err.message : String(err);
+          }
+
+          // 2. Embedded Ed25519 Trust Manifest & WebCrypto Ed25519 in-frame probe
+          const rawManifest = globalThis.__RONDO_TRUST_MANIFEST_JSON__;
+          let trustManifest = null;
+          if (typeof rawManifest === 'string' && rawManifest.trim() !== '') {
+            try {
+              const parsed = JSON.parse(rawManifest);
+              trustManifest = {
+                version: parsed?.version ?? null,
+                keyIds: parsed?.publicKeys && typeof parsed.publicKeys === 'object' ? Object.keys(parsed.publicKeys) : [],
+                allowedEnvironments: Array.isArray(parsed?.allowedEnvironments) ? parsed.allowedEnvironments : [],
+              };
+            } catch {
+              trustManifest = { parseError: true };
+            }
+          }
+          let webCryptoEd25519 = { available: Boolean(globalThis.crypto?.subtle), verified: false, tamperRejected: false, error: '' };
+          if (globalThis.crypto?.subtle) {
+            try {
+              const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']);
+              const payload = new TextEncoder().encode('rondo-jas-ed25519-probe');
+              const sig = await crypto.subtle.sign('Ed25519', pair.privateKey, payload);
+              const ok = await crypto.subtle.verify('Ed25519', pair.publicKey, sig, payload);
+              const tampered = new TextEncoder().encode('rondo-jas-ed25519-tampered');
+              const bad = await crypto.subtle.verify('Ed25519', pair.publicKey, sig, tampered);
+              webCryptoEd25519 = { available: true, verified: ok === true, tamperRejected: bad === false, error: '' };
+            } catch (err) {
+              webCryptoEd25519 = { available: true, verified: false, tamperRejected: false, error: err instanceof Error ? err.message : String(err) };
+            }
+          }
+
+          // 3. CafeOne live interconnect surface check in-frame
+          const cafeOne = {
+            formInterconnectAvailable: typeof window.formInterconnectAvailable === 'function',
+            getFormInterconnectById: typeof window.getFormInterconnectById === 'function',
+            getFormInterconnectByDesc: typeof window.getFormInterconnectByDesc === 'function',
+            topHasFistruct: Array.isArray(window.top?.FISTRUCT) || Array.isArray(window.FISTRUCT),
+          };
+
           return {
             href,
+            origin: location.origin,
+            isSecureContext: Boolean(window.isSecureContext),
             title: document.title,
             hasAISProxy: typeof window.top?.AISProxy?.callOrchestration === 'function',
             hasCallService: typeof window.top?.AISProxy?.callService === 'function',
             hasGetUserId: typeof window.top?.getUserId === 'function',
             hasOfflineMock: text.includes('Offline mock'),
+            idbRoundTrip,
+            ...(idbError ? { idbError } : {}),
+            trustManifest,
+            webCryptoEd25519,
+            cafeOne,
             snippet: text.replace(/\\s+/g, ' ').slice(0, 350),
           };
         })()`,
