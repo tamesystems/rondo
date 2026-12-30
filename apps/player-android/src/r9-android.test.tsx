@@ -77,7 +77,11 @@ async function waitForUi(ms = 25): Promise<void> {
 
 function createFakeSqliteDb(): SqliteDatabaseAdapter {
   const map = new Map<string, string>()
-  const journalMap = new Map<string, { record_json: string; updated_at_ms: number }>()
+  const journalMap = new Map<
+    string,
+    { record_json: string; updated_at_ms: number; write_seq: number }
+  >()
+  let lastWriteSeq = 0
   let userVersion = 0
   let journalMode = 'delete'
   let synchronous = 1
@@ -103,19 +107,25 @@ function createFakeSqliteDb(): SqliteDatabaseAdapter {
       if (sql === 'PRAGMA synchronous') {
         return [{ synchronous }]
       }
-      if (sql.includes('MAX(updated_at_ms)')) {
-        let max: number | null = null
-        for (const row of journalMap.values()) {
-          max = max === null ? row.updated_at_ms : Math.max(max, row.updated_at_ms)
-        }
-        return [{ max_updated_at_ms: max }]
+      if (sql.includes('pragma_table_info')) {
+        return [{ n: 1 }]
+      }
+      if (sql.includes('RETURNING last_seq')) {
+        lastWriteSeq += 1
+        return [{ last_seq: lastWriteSeq }]
       }
       const key = String(params[0] ?? '')
       if (sql.includes('record_json')) {
         const record = journalMap.get(key)
         return record === undefined
           ? []
-          : [{ record_json: record.record_json, updated_at_ms: record.updated_at_ms }]
+          : [
+              {
+                record_json: record.record_json,
+                updated_at_ms: record.updated_at_ms,
+                write_seq: record.write_seq,
+              },
+            ]
       }
       const val = map.get(key)
       return val === undefined ? [] : [{ value: val }]
@@ -126,11 +136,13 @@ function createFakeSqliteDb(): SqliteDatabaseAdapter {
           journalMap.set(String(params[0]), {
             record_json: String(params[1]),
             updated_at_ms: Number(params[2] ?? 0),
+            write_seq: Number(params[3] ?? 0),
           })
         } else if (sql.startsWith('UPDATE')) {
-          journalMap.set(String(params[2]), {
+          journalMap.set(String(params[3]), {
             record_json: String(params[0]),
             updated_at_ms: Number(params[1] ?? 0),
+            write_seq: Number(params[2] ?? 0),
           })
         } else if (sql.startsWith('DELETE')) {
           journalMap.delete(String(params[0]))

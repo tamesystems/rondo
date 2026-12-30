@@ -209,9 +209,37 @@ function initializeNodeSqlite(
   if (readNumberColumn(syncRow, 'synchronous') !== 2) {
     throw new CheckpointWriteError('SQLite FULL synchronous durability could not be enabled.')
   }
+  withImmediateTransaction(db, () => migrateNodeSqliteSchema(db, tableName))
+}
+
+// Revisions fold in a write sequence persisted in `<table>_seq`, so they never repeat across
+// deletes or process restarts even when the clock stands still.
+function migrateNodeSqliteSchema(db: NodeSqliteDatabaseLike, tableName: string): void {
   db.exec(
-    `CREATE TABLE IF NOT EXISTS "${tableName}" (scope_key TEXT PRIMARY KEY COLLATE BINARY NOT NULL, record_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);`,
+    `CREATE TABLE IF NOT EXISTS "${tableName}" (scope_key TEXT PRIMARY KEY COLLATE BINARY NOT NULL, record_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, write_seq INTEGER NOT NULL DEFAULT 0);`,
   )
+  const column = db
+    .prepare(`SELECT COUNT(*) AS n FROM pragma_table_info(?) WHERE name = 'write_seq'`)
+    .get(tableName)
+  if (readNumberColumn(column, 'n') !== 1) {
+    db.exec(`ALTER TABLE "${tableName}" ADD COLUMN write_seq INTEGER NOT NULL DEFAULT 0`)
+  }
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS "${tableName}_seq" (id INTEGER PRIMARY KEY CHECK (id = 1), last_seq INTEGER NOT NULL); INSERT OR IGNORE INTO "${tableName}_seq" (id, last_seq) SELECT 1, COALESCE(MAX(write_seq), 0) FROM "${tableName}";`,
+  )
+}
+
+function allocateNodeWriteSeq(conn: NodeSqliteDatabaseLike, tableName: string): number {
+  const row = conn
+    .prepare(
+      `UPDATE "${tableName}_seq" SET last_seq = last_seq + 1 WHERE id = 1 RETURNING last_seq`,
+    )
+    .get()
+  const writeSeq = readNumberColumn(row, 'last_seq')
+  if (writeSeq === undefined) {
+    throw new CheckpointWriteError(`SQLite write sequence table "${tableName}_seq" has no row.`)
+  }
+  return writeSeq
 }
 
 function withImmediateTransaction<T>(db: NodeSqliteDatabaseLike, work: () => T): T {
@@ -232,7 +260,7 @@ function withImmediateTransaction<T>(db: NodeSqliteDatabaseLike, work: () => T):
 
 interface StoredSqliteRow {
   readonly value: string
-  readonly updatedAtMs: number
+  readonly writeSeq: number
   readonly revision: string
 }
 
@@ -242,20 +270,20 @@ function readRawRow(
   scopeKey: string,
 ): StoredSqliteRow | null {
   const row = db
-    .prepare(`SELECT record_json, updated_at_ms FROM "${tableName}" WHERE scope_key = ? LIMIT 1`)
+    .prepare(`SELECT record_json, write_seq FROM "${tableName}" WHERE scope_key = ? LIMIT 1`)
     .get(scopeKey)
   if (row === undefined || row === null) {
     return null
   }
   const value = readStringColumn(row, 'record_json')
-  const updatedAtMs = readNumberColumn(row, 'updated_at_ms')
-  if (value === undefined || updatedAtMs === undefined) {
+  const writeSeq = readNumberColumn(row, 'write_seq')
+  if (value === undefined || writeSeq === undefined) {
     throw new CheckpointWriteError(
-      'Persisted SQLite journal row is missing record_json or updated_at_ms.',
+      'Persisted SQLite journal row is missing record_json or write_seq.',
       { scopeKey },
     )
   }
-  return { value, updatedAtMs, revision: computeOpaqueCasRevision(value, updatedAtMs) }
+  return { value, writeSeq, revision: computeOpaqueCasRevision(value, writeSeq) }
 }
 
 function wrapStorageError(caught: unknown, scopeKey?: string): never {
@@ -284,10 +312,10 @@ function listNodeRows(
   const stmt =
     prefix === ''
       ? conn.prepare(
-          `SELECT scope_key, record_json, updated_at_ms FROM "${tableName}" ORDER BY scope_key ASC`,
+          `SELECT scope_key, record_json, write_seq FROM "${tableName}" ORDER BY scope_key ASC`,
         )
       : conn.prepare(
-          `SELECT scope_key, record_json, updated_at_ms FROM "${tableName}" WHERE instr(CAST(scope_key AS BLOB), CAST(? AS BLOB)) = 1 ORDER BY scope_key ASC`,
+          `SELECT scope_key, record_json, write_seq FROM "${tableName}" WHERE instr(CAST(scope_key AS BLOB), CAST(? AS BLOB)) = 1 ORDER BY scope_key ASC`,
         )
   if (typeof stmt.all !== 'function') {
     throw new CheckpointWriteError('SQLite statement does not support all() for list().')
@@ -297,13 +325,13 @@ function listNodeRows(
   for (const row of rows) {
     const key = readStringColumn(row, 'scope_key')
     const value = readStringColumn(row, 'record_json')
-    const updatedAtMs = readNumberColumn(row, 'updated_at_ms')
-    if (key === undefined || value === undefined || updatedAtMs === undefined) {
+    const writeSeq = readNumberColumn(row, 'write_seq')
+    if (key === undefined || value === undefined || writeSeq === undefined) {
       throw new CheckpointWriteError(
-        'Persisted SQLite journal row is missing scope_key, record_json, or updated_at_ms.',
+        'Persisted SQLite journal row is missing scope_key, record_json, or write_seq.',
       )
     }
-    entries.push({ key, value, revision: computeOpaqueCasRevision(value, updatedAtMs) })
+    entries.push({ key, value, revision: computeOpaqueCasRevision(value, writeSeq) })
   }
   return entries
 }
@@ -324,26 +352,6 @@ function resolveNodeSqliteConfig(options: NodeSqliteJournalStoreOptions) {
   return { tableName, busyTimeoutMs, isMemoryPath, durability }
 }
 
-let nodeSqliteLastWriteSeq = 0
-
-function nextMonotonicUpdatedAtMs(
-  conn: NodeSqliteDatabaseLike,
-  tableName: string,
-  current: StoredSqliteRow | null,
-  nowMs: number | undefined,
-): number {
-  const baseNow = typeof nowMs === 'number' && Number.isInteger(nowMs) ? nowMs : Date.now()
-  const maxRow = conn
-    .prepare(`SELECT MAX(updated_at_ms) AS max_updated_at_ms FROM "${tableName}"`)
-    .get()
-  const floor = Math.max(
-    nodeSqliteLastWriteSeq,
-    readNumberColumn(maxRow, 'max_updated_at_ms') ?? 0,
-    current?.updatedAtMs ?? 0,
-  )
-  return (nodeSqliteLastWriteSeq = baseNow > floor ? baseNow : floor + 1)
-}
-
 function writeNodeRow(
   conn: NodeSqliteDatabaseLike,
   tableName: string,
@@ -352,20 +360,23 @@ function writeNodeRow(
   value: string,
   nowMs: number | undefined,
 ): CasResult {
-  const updatedAtMs = nextMonotonicUpdatedAtMs(conn, tableName, current, nowMs)
+  const updatedAtMs = typeof nowMs === 'number' && Number.isInteger(nowMs) ? nowMs : Date.now()
+  const writeSeq = allocateNodeWriteSeq(conn, tableName)
   if (current === null) {
     conn
       .prepare(
-        `INSERT INTO "${tableName}" (scope_key, record_json, updated_at_ms) VALUES (?, ?, ?)`,
+        `INSERT INTO "${tableName}" (scope_key, record_json, updated_at_ms, write_seq) VALUES (?, ?, ?, ?)`,
       )
-      .run(key, value, updatedAtMs)
+      .run(key, value, updatedAtMs, writeSeq)
   } else {
     conn
-      .prepare(`UPDATE "${tableName}" SET record_json = ?, updated_at_ms = ? WHERE scope_key = ?`)
-      .run(value, updatedAtMs, key)
+      .prepare(
+        `UPDATE "${tableName}" SET record_json = ?, updated_at_ms = ?, write_seq = ? WHERE scope_key = ?`,
+      )
+      .run(value, updatedAtMs, writeSeq, key)
   }
   const stored = readRawRow(conn, tableName, key)
-  if (stored === null || stored.value !== value || stored.updatedAtMs !== updatedAtMs) {
+  if (stored === null || stored.value !== value || stored.writeSeq !== writeSeq) {
     throw new CheckpointWriteError('SQLite failed to persist the journal record.', {
       scopeKey: key,
     })
@@ -391,7 +402,6 @@ function executeNodeSqliteCas(
     return writeNodeRow(conn, tableName, key, current, value, casOptions?.nowMs)
   }
   if (current !== null) {
-    nodeSqliteLastWriteSeq = Math.max(nodeSqliteLastWriteSeq, current.updatedAtMs)
     conn.prepare(`DELETE FROM "${tableName}" WHERE scope_key = ?`).run(key)
     if (readRawRow(conn, tableName, key) !== null) {
       throw new CheckpointWriteError('SQLite failed to delete the journal record.', {

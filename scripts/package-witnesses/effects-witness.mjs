@@ -535,19 +535,14 @@ function createStrictFakeIdb(durability = 'strict') {
 }
 
 /**
- * @param {Map<string, { readonly record_json: string; readonly updated_at_ms: number }>} map
+ * @param {Map<string, { readonly record_json: string; readonly updated_at_ms: number; readonly write_seq: number }>} map
  * @param {string} sql
  * @param {readonly (string | number)[]} params
  * @returns {readonly unknown[]}
  */
 function queryFakeExpoRows(map, sql, params) {
-  if (sql.includes('MAX(updated_at_ms)')) {
-    /** @type {number | null} */
-    let max = null
-    for (const row of map.values()) {
-      max = max === null ? row.updated_at_ms : Math.max(max, row.updated_at_ms)
-    }
-    return [{ max_updated_at_ms: max }]
+  if (sql.includes('pragma_table_info')) {
+    return [{ n: 1 }]
   }
   if (sql.includes('SELECT scope_key, record_json')) {
     const prefix = params.length > 0 ? String(params[0] ?? '') : ''
@@ -558,15 +553,35 @@ function queryFakeExpoRows(map, sql, params) {
         scope_key,
         record_json: row.record_json,
         updated_at_ms: row.updated_at_ms,
+        write_seq: row.write_seq,
       }))
   }
   if (sql.includes('SELECT record_json')) {
     const row = map.get(String(params[0] ?? ''))
     return row === undefined
       ? []
-      : [{ record_json: row.record_json, updated_at_ms: row.updated_at_ms }]
+      : [
+          {
+            record_json: row.record_json,
+            updated_at_ms: row.updated_at_ms,
+            write_seq: row.write_seq,
+          },
+        ]
   }
   return []
+}
+
+/**
+ * @param {string | number | undefined} json
+ * @param {string | number | undefined} updatedAtMs
+ * @param {string | number | undefined} writeSeq
+ */
+function fakeExpoRow(json, updatedAtMs, writeSeq) {
+  return {
+    record_json: String(json ?? ''),
+    updated_at_ms: Number(updatedAtMs ?? 0),
+    write_seq: Number(writeSeq ?? 0),
+  }
 }
 
 /**
@@ -574,10 +589,11 @@ function queryFakeExpoRows(map, sql, params) {
  * @returns {ExpoDbLike}
  */
 function createStrictFakeExpoDb(options = {}) {
-  /** @type {Map<string, { readonly record_json: string; readonly updated_at_ms: number }>} */
+  /** @type {Map<string, { readonly record_json: string; readonly updated_at_ms: number; readonly write_seq: number }>} */
   const rows = new Map()
-  /** @type {Map<string, { readonly record_json: string; readonly updated_at_ms: number }> | undefined} */
+  /** @type {Map<string, { readonly record_json: string; readonly updated_at_ms: number; readonly write_seq: number }> | undefined} */
   let activeSnapshot
+  let lastWriteSeq = 0
   const currentMap = () => activeSnapshot ?? rows
   /** @type {ExpoTxnLike} */
   const exec = {
@@ -589,20 +605,18 @@ function createStrictFakeExpoDb(options = {}) {
       if (sql === 'PRAGMA synchronous') {
         return [{ synchronous: options.synchronous ?? 2 }]
       }
+      if (sql.includes('RETURNING last_seq')) {
+        lastWriteSeq += 1
+        return [{ last_seq: lastWriteSeq }]
+      }
       return queryFakeExpoRows(currentMap(), sql, params)
     },
     async runAsync(sql, ...params) {
       const target = currentMap()
       if (sql.startsWith('INSERT INTO')) {
-        target.set(String(params[0] ?? ''), {
-          record_json: String(params[1] ?? ''),
-          updated_at_ms: Number(params[2] ?? 0),
-        })
+        target.set(String(params[0] ?? ''), fakeExpoRow(params[1], params[2], params[3]))
       } else if (sql.startsWith('UPDATE')) {
-        target.set(String(params[2] ?? ''), {
-          record_json: String(params[0] ?? ''),
-          updated_at_ms: Number(params[1] ?? 0),
-        })
+        target.set(String(params[3] ?? ''), fakeExpoRow(params[0], params[1], params[2]))
       } else if (sql.startsWith('DELETE FROM')) {
         target.delete(String(params[0] ?? ''))
       }

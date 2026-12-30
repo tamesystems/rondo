@@ -1,7 +1,13 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   createExpoSqliteCasKv,
+  type CasResult,
   createExpoSqliteJournalStore,
   type ExpoSqliteCasKv,
   type ExpoSqlParam,
@@ -14,6 +20,7 @@ import { runCasKvConformance, runJournalStoreConformance } from './testing.ts'
 interface FakeExpoRow {
   readonly record_json: string
   readonly updated_at_ms: number
+  readonly write_seq?: number
 }
 
 interface FakeExpoDb {
@@ -27,12 +34,8 @@ function queryFakeExpoRows(
   sql: string,
   params: readonly ExpoSqlParam[],
 ): readonly unknown[] {
-  if (sql.includes('MAX(updated_at_ms)')) {
-    let max: number | null = null
-    for (const row of map.values()) {
-      max = max === null ? row.updated_at_ms : Math.max(max, row.updated_at_ms)
-    }
-    return [{ max_updated_at_ms: max }]
+  if (sql.includes('pragma_table_info')) {
+    return [{ n: 1 }]
   }
   if (sql.includes('SELECT scope_key, record_json')) {
     const prefix = params.length > 0 ? String(params[0] ?? '') : ''
@@ -48,6 +51,7 @@ function queryFakeExpoRows(
         scope_key,
         record_json: row.record_json,
         updated_at_ms: row.updated_at_ms,
+        write_seq: row.write_seq ?? 0,
       }))
   }
   if (sql.includes('SELECT record_json')) {
@@ -55,9 +59,27 @@ function queryFakeExpoRows(
     const row = map.get(key)
     return row === undefined
       ? []
-      : [{ record_json: row.record_json, updated_at_ms: row.updated_at_ms }]
+      : [
+          {
+            record_json: row.record_json,
+            updated_at_ms: row.updated_at_ms,
+            write_seq: row.write_seq ?? 0,
+          },
+        ]
   }
   return []
+}
+
+function fakeExpoRow(
+  json: ExpoSqlParam | undefined,
+  updatedAtMs: ExpoSqlParam | undefined,
+  writeSeq: ExpoSqlParam | undefined,
+): FakeExpoRow {
+  return {
+    record_json: String(json ?? ''),
+    updated_at_ms: Number(updatedAtMs ?? 0),
+    write_seq: Number(writeSeq ?? 0),
+  }
 }
 
 function applyFakeExpoSql(
@@ -66,15 +88,9 @@ function applyFakeExpoSql(
   params: readonly ExpoSqlParam[],
 ): void {
   if (sql.startsWith('INSERT INTO')) {
-    target.set(String(params[0] ?? ''), {
-      record_json: String(params[1] ?? ''),
-      updated_at_ms: Number(params[2] ?? 0),
-    })
+    target.set(String(params[0] ?? ''), fakeExpoRow(params[1], params[2], params[3]))
   } else if (sql.startsWith('UPDATE')) {
-    target.set(String(params[2] ?? ''), {
-      record_json: String(params[0] ?? ''),
-      updated_at_ms: Number(params[1] ?? 0),
-    })
+    target.set(String(params[3] ?? ''), fakeExpoRow(params[0], params[1], params[2]))
   } else if (sql.startsWith('DELETE FROM')) {
     target.delete(String(params[0] ?? ''))
   }
@@ -117,6 +133,7 @@ function createFakeExpoDatabase(options?: {
 }): FakeExpoDb {
   const rows = new Map<string, FakeExpoRow>()
   const pragmasExecuted: string[] = []
+  let lastWriteSeq = 0
   let activeSnapshot: Map<string, FakeExpoRow> | undefined
 
   const currentMap = (): Map<string, FakeExpoRow> => activeSnapshot ?? rows
@@ -147,6 +164,10 @@ function createFakeExpoDatabase(options?: {
       sql: string,
       ...params: readonly ExpoSqlParam[]
     ): Promise<readonly unknown[]> {
+      if (sql.includes('RETURNING last_seq')) {
+        lastWriteSeq += 1
+        return [{ last_seq: lastWriteSeq }]
+      }
       return readFakePragmaRows(sql, options) ?? queryFakeExpoRows(currentMap(), sql, params)
     },
     async runAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<unknown> {
@@ -389,5 +410,115 @@ describe('expo-sqlite durability tier and PRAGMA enforcement', () => {
     const badFsync = createFakeExpoDatabase({ fullFsync: 0 })
     const badFsyncKv = createExpoSqliteCasKv(badFsync.db, { enableFullFsync: true })
     await expect(badFsyncKv.get('k')).rejects.toSatisfy(isCheckpointWriteError)
+  })
+})
+
+// Real SQLite behind the expo-sqlite surface; a restart re-imports the module and reopens the file,
+// so only state persisted in SQLite survives it.
+function openRealExpoDatabase(dbPath: string): ExpoSqliteDatabaseLike & { close(): void } {
+  const db = new DatabaseSync(dbPath)
+  return {
+    execAsync: async (sql) => db.exec(sql),
+    runAsync: async (sql, ...params) => db.prepare(sql).run(...params),
+    getAllAsync: async (sql, ...params) => db.prepare(sql).all(...params),
+    async withTransactionAsync(work) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        await work()
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+    },
+    close: () => db.close(),
+  }
+}
+
+async function restartExpoSqliteModule(dbPath: string) {
+  vi.resetModules()
+  const { createExpoSqliteCasKv: create } = await import('./expo-sqlite.ts')
+  const db = openRealExpoDatabase(dbPath)
+  return { kv: create(db), close: () => db.close() }
+}
+
+function committedRevision(result: CasResult): string {
+  if (result.status !== 'committed' || result.revision === null) {
+    throw new Error(`Expected a committed write, got ${JSON.stringify(result)}`)
+  }
+  return result.revision
+}
+
+describe('expo-sqlite cross-restart revision ABA (M2)', () => {
+  const now = () => 1700000000000
+
+  it('never reissues a revision for A -> B -> restart -> A, or after delete -> restart -> A, under a frozen clock', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-effects-expo-restart-'))
+    const dbPath = join(dir, 'restart.db')
+    try {
+      const first = await restartExpoSqliteModule(dbPath)
+      const firstA = committedRevision(await first.kv.cas('k', null, 'A', { nowMs: now() }))
+      const b = committedRevision(await first.kv.cas('k', firstA, 'B', { nowMs: now() }))
+      first.close()
+
+      const second = await restartExpoSqliteModule(dbPath)
+      const secondA = committedRevision(await second.kv.cas('k', b, 'A', { nowMs: now() }))
+      expect(secondA).not.toBe(firstA)
+      expect(await second.kv.cas('k', firstA, 'stale', { nowMs: now() })).toEqual({
+        status: 'conflict',
+      })
+      expect(await second.kv.cas('k', secondA, null, { nowMs: now() })).toEqual({
+        status: 'committed',
+        revision: null,
+      })
+      second.close()
+
+      const third = await restartExpoSqliteModule(dbPath)
+      try {
+        const thirdA = committedRevision(await third.kv.cas('k', null, 'A', { nowMs: now() }))
+        expect([firstA, secondA]).not.toContain(thirdA)
+        expect(await third.kv.cas('k', firstA, 'stale', { nowMs: now() })).toEqual({
+          status: 'conflict',
+        })
+      } finally {
+        third.close()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('migrates a table created without write_seq and never reissues its pre-migration revisions', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-effects-expo-migrate-'))
+    const dbPath = join(dir, 'legacy.db')
+    const raw = new DatabaseSync(dbPath)
+    raw.exec(
+      'CREATE TABLE "durable_effects_journal" (scope_key TEXT PRIMARY KEY COLLATE BINARY NOT NULL, record_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)',
+    )
+    raw.prepare('INSERT INTO "durable_effects_journal" VALUES (?, ?, ?)').run('k', 'A', now())
+    raw.close()
+    try {
+      const first = await restartExpoSqliteModule(dbPath)
+      const legacy = await first.kv.get('k')
+      expect(legacy?.value).toBe('A')
+      const legacyRevision = legacy!.revision
+      expect(await first.kv.cas('k', legacyRevision, null, { nowMs: now() })).toEqual({
+        status: 'committed',
+        revision: null,
+      })
+      first.close()
+      const second = await restartExpoSqliteModule(dbPath)
+      try {
+        const rewritten = committedRevision(await second.kv.cas('k', null, 'A', { nowMs: now() }))
+        expect(rewritten).not.toBe(legacyRevision)
+        expect(await second.kv.cas('k', legacyRevision, 'stale', { nowMs: now() })).toEqual({
+          status: 'conflict',
+        })
+      } finally {
+        second.close()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

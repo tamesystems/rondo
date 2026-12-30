@@ -13,7 +13,11 @@ import {
   reconcileAttempt,
   runDurableEffect,
 } from './index.ts'
-import { createNodeSqliteCasKv, createNodeSqliteJournalStore } from './node-sqlite.ts'
+import {
+  createNodeSqliteCasKv,
+  createNodeSqliteJournalStore,
+  type CasResult,
+} from './node-sqlite.ts'
 import { runCasKvConformance, runJournalStoreConformance } from './testing.ts'
 
 runJournalStoreConformance(
@@ -514,6 +518,95 @@ describe('createNodeSqliteCasKv SQLite-specific invariants', () => {
       }
     } finally {
       await kvA.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+// A process restart drops every in-memory counter; only state persisted in SQLite survives it.
+async function restartNodeSqliteModule(): Promise<typeof import('./node-sqlite.ts')> {
+  vi.resetModules()
+  return import('./node-sqlite.ts')
+}
+
+function committedRevision(result: CasResult): string {
+  if (result.status !== 'committed' || result.revision === null) {
+    throw new Error(`Expected a committed write, got ${JSON.stringify(result)}`)
+  }
+  return result.revision
+}
+
+describe('createNodeSqliteCasKv cross-restart revision ABA (M2)', () => {
+  const now = () => 1700000000000
+
+  it('never reissues a revision for A -> B -> restart -> A, or after delete -> restart -> A, under a frozen clock', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-effects-caskv-restart-'))
+    const dbPath = join(dir, 'restart.db')
+    try {
+      const kvA = (await restartNodeSqliteModule()).createNodeSqliteCasKv({ path: dbPath })
+      const firstA = committedRevision(await kvA.cas('k', null, 'A', { nowMs: now() }))
+      const b = committedRevision(await kvA.cas('k', firstA, 'B', { nowMs: now() }))
+      await kvA.close()
+
+      const kvB = (await restartNodeSqliteModule()).createNodeSqliteCasKv({ path: dbPath })
+      const secondA = committedRevision(await kvB.cas('k', b, 'A', { nowMs: now() }))
+      expect(secondA).not.toBe(firstA)
+      expect(await kvB.cas('k', firstA, 'stale', { nowMs: now() })).toEqual({ status: 'conflict' })
+      expect(await kvB.cas('k', secondA, null, { nowMs: now() })).toEqual({
+        status: 'committed',
+        revision: null,
+      })
+      await kvB.close()
+
+      const kvC = (await restartNodeSqliteModule()).createNodeSqliteCasKv({ path: dbPath })
+      try {
+        const thirdA = committedRevision(await kvC.cas('k', null, 'A', { nowMs: now() }))
+        expect([firstA, secondA]).not.toContain(thirdA)
+        expect(await kvC.cas('k', firstA, 'stale', { nowMs: now() })).toEqual({
+          status: 'conflict',
+        })
+      } finally {
+        await kvC.close()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('migrates a table created without write_seq and never reissues its pre-migration revisions', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-effects-caskv-migrate-'))
+    const dbPath = join(dir, 'legacy.db')
+    const raw = new DatabaseSync(dbPath)
+    raw.exec(
+      'CREATE TABLE "durable_effects_journal" (scope_key TEXT PRIMARY KEY COLLATE BINARY NOT NULL, record_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)',
+    )
+    raw.prepare('INSERT INTO "durable_effects_journal" VALUES (?, ?, ?)').run('k', 'A', now())
+    raw.close()
+    try {
+      const kv = (await restartNodeSqliteModule()).createNodeSqliteCasKv({ path: dbPath })
+      try {
+        const legacy = await kv.get('k')
+        expect(legacy?.value).toBe('A')
+        const legacyRevision = legacy!.revision
+        expect(await kv.cas('k', legacyRevision, null, { nowMs: now() })).toEqual({
+          status: 'committed',
+          revision: null,
+        })
+        await kv.close()
+        const reopened = (await restartNodeSqliteModule()).createNodeSqliteCasKv({ path: dbPath })
+        try {
+          const rewritten = committedRevision(await reopened.cas('k', null, 'A', { nowMs: now() }))
+          expect(rewritten).not.toBe(legacyRevision)
+          expect(await reopened.cas('k', legacyRevision, 'stale', { nowMs: now() })).toEqual({
+            status: 'conflict',
+          })
+        } finally {
+          await reopened.close()
+        }
+      } finally {
+        await kv.close()
+      }
+    } finally {
       rmSync(dir, { recursive: true, force: true })
     }
   })

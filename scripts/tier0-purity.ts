@@ -935,6 +935,109 @@ function checkModuleCollectionMutationCall(ctx: PurityWalkerContext, node: Estre
   }
 }
 
+const MODULE_REFERENCE_ACCESSORS = new Set(['get', 'at', 'find', 'findLast'])
+const MUTATING_OBJECT_STATICS = new Set([
+  'assign',
+  'defineProperty',
+  'defineProperties',
+  'setPrototypeOf',
+])
+
+function readMemberMethodName(callee: EstreeNode): string | undefined {
+  if (callee.type !== 'MemberExpression' || !isEstreeNode(callee.property)) {
+    return undefined
+  }
+  return callee.computed === true
+    ? staticStringValue(callee.property)
+    : readIdentifierName(callee.property)
+}
+
+// Follows member accesses and reference-returning accessor calls (`MOD.a`, `MOD.get(k)`) back to
+// a module-scoped root so nested module collections cannot be mutated in place.
+function readModuleRootName(ctx: PurityWalkerContext, node: EstreeNode): string | undefined {
+  const unwrapped = unwrapExpression(node)
+  const name = readIdentifierName(unwrapped)
+  if (name !== undefined) {
+    return resolveBindingScope(ctx.scopes, name) === 'module' ? name : undefined
+  }
+  if (unwrapped.type === 'MemberExpression' && isEstreeNode(unwrapped.object)) {
+    return readModuleRootName(ctx, unwrapped.object)
+  }
+  if (unwrapped.type !== 'CallExpression' || !isEstreeNode(unwrapped.callee)) {
+    return undefined
+  }
+  const callee = unwrapExpression(unwrapped.callee)
+  const method = readMemberMethodName(callee)
+  return method !== undefined &&
+    MODULE_REFERENCE_ACCESSORS.has(method) &&
+    isEstreeNode(callee.object)
+    ? readModuleRootName(ctx, callee.object)
+    : undefined
+}
+
+function readCallMember(
+  node: EstreeNode,
+): { readonly object: EstreeNode; readonly method: string } | undefined {
+  if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+    return undefined
+  }
+  const callee = unwrapExpression(node.callee)
+  const method = readMemberMethodName(callee)
+  return method !== undefined && isEstreeNode(callee.object)
+    ? { object: callee.object, method }
+    : undefined
+}
+
+function checkObjectStaticMutationCall(ctx: PurityWalkerContext, node: EstreeNode): void {
+  const call = readCallMember(node)
+  if (
+    call === undefined ||
+    !MUTATING_OBJECT_STATICS.has(call.method) ||
+    readIdentifierName(unwrapExpression(call.object)) !== 'Object' ||
+    resolveBindingScope(ctx.scopes, 'Object') !== 'global'
+  ) {
+    return
+  }
+  const args: unknown = node.arguments
+  const target: unknown = Array.isArray(args) ? args[0] : undefined
+  const root = isEstreeNode(target) ? readModuleRootName(ctx, target) : undefined
+  if (root !== undefined) {
+    const line = lineOfOffset(ctx.sourceText, node.start ?? 0)
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden in-place mutation of module-level binding "${root}" via Object.${call.method}(...) in Tier-0 kernel`,
+    )
+  }
+}
+
+function checkNestedModuleMutationCall(ctx: PurityWalkerContext, node: EstreeNode): void {
+  const call = readCallMember(node)
+  // Direct `MOD.push(...)` calls are reported by checkModuleCollectionMutationCall.
+  if (
+    call === undefined ||
+    !MUTATING_COLLECTION_METHODS.has(call.method) ||
+    readIdentifierName(unwrapExpression(call.object)) !== undefined
+  ) {
+    return
+  }
+  const root = readModuleRootName(ctx, call.object)
+  if (root !== undefined) {
+    const line = lineOfOffset(ctx.sourceText, node.start ?? 0)
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden nested in-place mutation of module-level binding "${root}" via .${call.method}(...) in Tier-0 kernel`,
+    )
+  }
+}
+
+function checkModuleDeleteMutation(ctx: PurityWalkerContext, node: EstreeNode): void {
+  if (
+    node.type === 'UnaryExpression' &&
+    node.operator === 'delete' &&
+    isEstreeNode(node.argument)
+  ) {
+    checkModuleMutationTarget(ctx, node.argument, lineOfOffset(ctx.sourceText, node.start ?? 0))
+  }
+}
+
 function isDirectObjectPatternSource(
   effectiveParent: EstreeNode | undefined,
   effectiveKey: string,
@@ -1012,6 +1115,9 @@ const NON_VALUE_IMPORT_SPEC_PARENTS = new Set([
 
 function isNonValuePosition(parent: EstreeNode | undefined, parentKey: string): boolean {
   if (parent === undefined) {
+    return false
+  }
+  if (parent.type === 'TSEnumMember' && parentKey === 'initializer') {
     return false
   }
   if (TS_EXPRESSION_WRAPPERS.has(parent.type)) {
@@ -1294,10 +1400,13 @@ function checkNodeExpressionsPurity(options: {
   readonly visitNode: PurityNodeVisitor
 }): void {
   const { ctx, node, parent, parentKey, effectiveParent, effectiveKey, visitNode } = options
+  checkModuleDeleteMutation(ctx, node)
   if (node.type === 'MemberExpression') {
     checkMemberExpressionPurity(ctx, node)
   } else if (node.type === 'CallExpression') {
     checkModuleCollectionMutationCall(ctx, node)
+    checkNestedModuleMutationCall(ctx, node)
+    checkObjectStaticMutationCall(ctx, node)
   } else if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
     checkAssignmentOrUpdatePurity(ctx, node)
   } else if (node.type === 'VariableDeclarator' && isEstreeNode(node.id)) {
@@ -1475,6 +1584,9 @@ function checkKernelTestsOwnership(kernel: Tier0KernelSpec, rootDir: string): re
       `${kernel.file}: Tier-0 kernel must reside under packages/<pkg>/ or apps/<app>/`,
     )
     return violations
+  }
+  if (kernel.tests.length === 0) {
+    violations.push(`${kernel.file}: Tier-0 kernel must declare at least one owning test file`)
   }
   for (const testFile of kernel.tests) {
     if (!existsSync(resolve(rootDir, testFile))) {

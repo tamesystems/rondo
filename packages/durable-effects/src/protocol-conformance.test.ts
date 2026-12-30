@@ -27,6 +27,7 @@ import {
   decodeJournalRecord,
   reconcileAttempt,
   runDurableEffect,
+  type JournalDataStore,
   type JournalRecord,
   type JournalStore,
   type SettleRequest,
@@ -48,6 +49,7 @@ import {
 import { createNodeSqliteJournalStore } from './node-sqlite.ts'
 import { createInProcessDispatchOwnership, dispatchOwnershipKey } from './ownership.ts'
 import { createFaultyJournalStore, createMemoryJournalStore } from './testing.ts'
+import { survivesEncoding } from './types.ts'
 
 // Model-driven protocol trace-replay conformance tests for `@tamesystems/durable-effects`.
 // Every scenario runs real `runDurableEffect` / `reconcileAttempt` / `attestAttempt` calls over
@@ -526,8 +528,10 @@ function createExpoSqliteBackend(): BackendFixture {
   interface FakeRow {
     readonly record_json: string
     readonly updated_at_ms: number
+    readonly write_seq?: number
   }
   const rows = new Map<string, FakeRow>()
+  let lastWriteSeq = 0
   let txnChain: Promise<unknown> = Promise.resolve()
 
   const queryRows = (
@@ -541,12 +545,12 @@ function createExpoSqliteBackend(): BackendFixture {
     if (sql === 'PRAGMA synchronous') {
       return [{ synchronous: 2 }]
     }
-    if (sql.includes('MAX(updated_at_ms)')) {
-      let max: number | null = null
-      for (const row of target.values()) {
-        max = max === null ? row.updated_at_ms : Math.max(max, row.updated_at_ms)
-      }
-      return [{ max_updated_at_ms: max }]
+    if (sql.includes('pragma_table_info')) {
+      return [{ n: 1 }]
+    }
+    if (sql.includes('RETURNING last_seq')) {
+      lastWriteSeq += 1
+      return [{ last_seq: lastWriteSeq }]
     }
     if (sql.includes('SELECT scope_key, record_json')) {
       const prefix = params.length > 0 ? String(params[0] ?? '') : ''
@@ -562,6 +566,7 @@ function createExpoSqliteBackend(): BackendFixture {
           scope_key,
           record_json: row.record_json,
           updated_at_ms: row.updated_at_ms,
+          write_seq: row.write_seq ?? 0,
         }))
     }
     if (sql.includes('SELECT record_json')) {
@@ -569,10 +574,26 @@ function createExpoSqliteBackend(): BackendFixture {
       const row = target.get(key)
       return row === undefined
         ? []
-        : [{ record_json: row.record_json, updated_at_ms: row.updated_at_ms }]
+        : [
+            {
+              record_json: row.record_json,
+              updated_at_ms: row.updated_at_ms,
+              write_seq: row.write_seq ?? 0,
+            },
+          ]
     }
     return []
   }
+
+  const toRow = (
+    json: ExpoSqlParam | undefined,
+    updatedAtMs: ExpoSqlParam | undefined,
+    writeSeq: ExpoSqlParam | undefined,
+  ): FakeRow => ({
+    record_json: String(json ?? ''),
+    updated_at_ms: Number(updatedAtMs ?? 0),
+    write_seq: Number(writeSeq ?? 0),
+  })
 
   const applySql = (
     target: Map<string, FakeRow>,
@@ -580,15 +601,9 @@ function createExpoSqliteBackend(): BackendFixture {
     params: readonly ExpoSqlParam[],
   ): void => {
     if (sql.startsWith('INSERT INTO')) {
-      target.set(String(params[0] ?? ''), {
-        record_json: String(params[1] ?? ''),
-        updated_at_ms: Number(params[2] ?? 0),
-      })
+      target.set(String(params[0] ?? ''), toRow(params[1], params[2], params[3]))
     } else if (sql.startsWith('UPDATE')) {
-      target.set(String(params[2] ?? ''), {
-        record_json: String(params[0] ?? ''),
-        updated_at_ms: Number(params[1] ?? 0),
-      })
+      target.set(String(params[3] ?? ''), toRow(params[0], params[1], params[2]))
     } else if (sql.startsWith('DELETE FROM')) {
       target.delete(String(params[0] ?? ''))
     }
@@ -2487,4 +2502,111 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
       expect(res.failures.some((msg) => msg.includes('diverges'))).toBe(true)
     })
   })
+})
+
+// `store.data` shares each backend's CasKv with journal claims under the reserved `d/` prefix.
+describe('JournalDataStore conformance across journal backends (M2)', () => {
+  const dataBackends: readonly { readonly label: string; readonly make: () => BackendFixture }[] = [
+    { label: 'memory', make: createMemoryBackend },
+    { label: 'node-sqlite', make: createSqliteBackend },
+    { label: 'indexeddb', make: createIndexedDbBackend },
+    { label: 'expo-sqlite', make: createExpoSqliteBackend },
+    { label: 'cross-handle-kv-locks', make: createCrossHandleKvLocksBackend },
+  ]
+
+  function requireData(store: JournalStore): JournalDataStore {
+    if (store.data === undefined) {
+      throw new Error('Journal backend does not expose store.data')
+    }
+    return store.data
+  }
+
+  const claimAt = (store: JournalStore, scopeKey: string) =>
+    store.claim({
+      scopeKey,
+      attemptId: `att:${scopeKey}`,
+      nextRevision: `rev:${scopeKey}`,
+      payload: { scopeKey },
+      stepIndex: 0,
+      steps: [],
+      nowMs: 1700000000000,
+    })
+
+  for (const { label, make } of dataBackends) {
+    it(`isolates d/ data keys from claim keys (${label})`, async () => {
+      const backend = make()
+      try {
+        const storeA = backend.createHandleA()
+        const data = requireData(storeA)
+        const put = await data.putData('order:1', { kind: 'data' }, { ifMatch: null })
+        expect(await storeA.read('order:1')).toBeNull()
+        expect(await storeA.list('')).toEqual([])
+
+        const claimed = await claimAt(storeA, 'order:1')
+        await expect(claimAt(storeA, 'd/order:1')).rejects.toBeInstanceOf(CheckpointWriteError)
+        await expect(storeA.read('d/order:1')).rejects.toBeInstanceOf(CheckpointWriteError)
+
+        const storeB = backend.createHandleB()
+        expect((await storeB.list('')).map((record) => record.scopeKey)).toEqual(['order:1'])
+        expect(await storeB.read('order:1')).toEqual(claimed)
+        expect(await requireData(storeB).listData('')).toEqual([
+          { status: 'ok', key: 'order:1', value: { kind: 'data' }, revision: put.revision },
+        ])
+
+        await requireData(storeB).deleteData('order:1', { ifMatch: put.revision })
+        expect(await data.getData('order:1')).toBeNull()
+        expect(await storeA.read('order:1')).toEqual(claimed)
+      } finally {
+        await backend.cleanup()
+      }
+    })
+
+    it(`round-trips values exactly when survivesEncoding holds and rejects lossy values (${label})`, async () => {
+      const backend = make()
+      try {
+        const data = requireData(backend.createHandleA())
+        const exact = {
+          text: 'line\nbreak "quoted" \u00e9\u{1F600}',
+          empty: '',
+          numbers: [0, -1, 1.5, Number.MAX_SAFE_INTEGER],
+          nested: { flag: false, none: null, list: [[], {}] },
+        }
+        const withOmittedUndefined = { kept: 1, dropped: undefined }
+        expect(survivesEncoding(exact, JSON.parse(JSON.stringify(exact)))).toBe(true)
+        const exactPut = await data.putData('exact', exact)
+        const omittedPut = await data.putData('omitted', withOmittedUndefined)
+
+        const reader = requireData(backend.createHandleB())
+        const loaded = await reader.getData<typeof exact>('exact')
+        expect(loaded).toEqual({
+          status: 'ok',
+          key: 'exact',
+          value: exact,
+          revision: exactPut.revision,
+        })
+        expect(loaded?.status === 'ok' && survivesEncoding(exact, loaded.value)).toBe(true)
+        expect(await reader.getData('omitted')).toEqual({
+          status: 'ok',
+          key: 'omitted',
+          value: { kept: 1 },
+          revision: omittedPut.revision,
+        })
+
+        const lossy: readonly unknown[] = [
+          Number.NaN,
+          -0,
+          { at: new Date(0) },
+          [1, undefined],
+          new Map([['a', 1]]),
+        ]
+        for (const value of lossy) {
+          expect(survivesEncoding(value, JSON.parse(JSON.stringify(value) ?? 'null'))).toBe(false)
+          await expect(data.putData('lossy', value)).rejects.toBeInstanceOf(CheckpointWriteError)
+        }
+        expect(await reader.getData('lossy')).toBeNull()
+      } finally {
+        await backend.cleanup()
+      }
+    })
+  }
 })

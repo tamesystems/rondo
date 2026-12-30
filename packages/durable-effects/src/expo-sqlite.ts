@@ -226,18 +226,48 @@ async function initializeExpoDatabase(
   if (options.runQuickCheck) {
     await verifyQuickCheck(db)
   }
-  await runImmediateTransaction(db, async (txn) => {
-    await txn.execAsync(
-      `CREATE TABLE IF NOT EXISTS "${tableName}" (scope_key TEXT PRIMARY KEY COLLATE BINARY NOT NULL, record_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);`,
-    )
-  })
+  await runImmediateTransaction(db, (txn) => migrateExpoSchema(txn, tableName))
 }
 
-let expoSqliteLastWriteSeq = 0
+// Revisions fold in a write sequence persisted in `<table>_seq`, so they never repeat across
+// deletes or app restarts even when the clock stands still.
+async function migrateExpoSchema(txn: ExpoSqliteTransactionLike, tableName: string): Promise<void> {
+  await txn.execAsync(
+    `CREATE TABLE IF NOT EXISTS "${tableName}" (scope_key TEXT PRIMARY KEY COLLATE BINARY NOT NULL, record_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, write_seq INTEGER NOT NULL DEFAULT 0);`,
+  )
+  const columns = await txn.getAllAsync(
+    `SELECT COUNT(*) AS n FROM pragma_table_info(?) WHERE name = 'write_seq'`,
+    tableName,
+  )
+  if (readNumberColumn(columns[0], 'n') !== 1) {
+    await txn.execAsync(
+      `ALTER TABLE "${tableName}" ADD COLUMN write_seq INTEGER NOT NULL DEFAULT 0`,
+    )
+  }
+  await txn.execAsync(
+    `CREATE TABLE IF NOT EXISTS "${tableName}_seq" (id INTEGER PRIMARY KEY CHECK (id = 1), last_seq INTEGER NOT NULL); INSERT OR IGNORE INTO "${tableName}_seq" (id, last_seq) SELECT 1, COALESCE(MAX(write_seq), 0) FROM "${tableName}";`,
+  )
+}
+
+async function allocateExpoWriteSeq(
+  txn: ExpoSqliteTransactionLike,
+  tableName: string,
+): Promise<number> {
+  const rows = await txn.getAllAsync(
+    `UPDATE "${tableName}_seq" SET last_seq = last_seq + 1 WHERE id = 1 RETURNING last_seq`,
+  )
+  const writeSeq = readNumberColumn(rows[0], 'last_seq')
+  if (writeSeq === undefined) {
+    throw new CheckpointWriteError(
+      `Expo SQLite write sequence table "${tableName}_seq" has no row.`,
+    )
+  }
+  return writeSeq
+}
 
 interface StoredExpoRow {
   readonly value: string
-  readonly updatedAtMs: number
+  readonly writeSeq: number
   readonly revision: string
 }
 
@@ -247,7 +277,7 @@ async function readRawRowAsync(
   scopeKey: string,
 ): Promise<StoredExpoRow | null> {
   const rows = await db.getAllAsync(
-    `SELECT record_json, updated_at_ms FROM "${tableName}" WHERE scope_key = ? LIMIT 2`,
+    `SELECT record_json, write_seq FROM "${tableName}" WHERE scope_key = ? LIMIT 2`,
     scopeKey,
   )
   if (rows.length > 1) {
@@ -259,32 +289,14 @@ async function readRawRowAsync(
     return null
   }
   const value = readStringColumn(rows[0], 'record_json')
-  const updatedAtMs = readNumberColumn(rows[0], 'updated_at_ms')
-  if (value === undefined || updatedAtMs === undefined) {
+  const writeSeq = readNumberColumn(rows[0], 'write_seq')
+  if (value === undefined || writeSeq === undefined) {
     throw new CheckpointWriteError(
-      'Persisted SQLite journal row is missing record_json or updated_at_ms.',
+      'Persisted SQLite journal row is missing record_json or write_seq.',
       { scopeKey },
     )
   }
-  return { value, updatedAtMs, revision: computeOpaqueCasRevision(value, updatedAtMs) }
-}
-
-async function nextMonotonicExpoUpdatedAtMsAsync(
-  txn: ExpoSqliteTransactionLike,
-  tableName: string,
-  current: StoredExpoRow | null,
-  nowMs: number | undefined,
-): Promise<number> {
-  const baseNow = typeof nowMs === 'number' && Number.isInteger(nowMs) ? nowMs : Date.now()
-  const maxRows = await txn.getAllAsync(
-    `SELECT MAX(updated_at_ms) AS max_updated_at_ms FROM "${tableName}"`,
-  )
-  const floor = Math.max(
-    expoSqliteLastWriteSeq,
-    readNumberColumn(maxRows[0], 'max_updated_at_ms') ?? 0,
-    current?.updatedAtMs ?? 0,
-  )
-  return (expoSqliteLastWriteSeq = baseNow > floor ? baseNow : floor + 1)
+  return { value, writeSeq, revision: computeOpaqueCasRevision(value, writeSeq) }
 }
 
 function wrapExpoError(caught: unknown, scopeKey?: string): never {
@@ -316,26 +328,26 @@ async function listExpoRowsAsync(
   const rows =
     prefix === ''
       ? await database.getAllAsync(
-          `SELECT scope_key, record_json, updated_at_ms FROM "${tableName}" ORDER BY scope_key ASC`,
+          `SELECT scope_key, record_json, write_seq FROM "${tableName}" ORDER BY scope_key ASC`,
         )
       : await database.getAllAsync(
-          `SELECT scope_key, record_json, updated_at_ms FROM "${tableName}" WHERE instr(CAST(scope_key AS BLOB), CAST(? AS BLOB)) = 1 ORDER BY scope_key ASC`,
+          `SELECT scope_key, record_json, write_seq FROM "${tableName}" WHERE instr(CAST(scope_key AS BLOB), CAST(? AS BLOB)) = 1 ORDER BY scope_key ASC`,
           prefix,
         )
   const records: CasKvEntry[] = []
   for (const row of rows) {
     const scopeKey = readStringColumn(row, 'scope_key')
     const raw = readStringColumn(row, 'record_json')
-    const updatedAtMs = readNumberColumn(row, 'updated_at_ms')
-    if (scopeKey === undefined || raw === undefined || updatedAtMs === undefined) {
+    const writeSeq = readNumberColumn(row, 'write_seq')
+    if (scopeKey === undefined || raw === undefined || writeSeq === undefined) {
       throw new CheckpointWriteError(
-        'Persisted SQLite journal row is missing scope_key, record_json, or updated_at_ms.',
+        'Persisted SQLite journal row is missing scope_key, record_json, or write_seq.',
       )
     }
     records.push({
       key: scopeKey,
       value: raw,
-      revision: computeOpaqueCasRevision(raw, updatedAtMs),
+      revision: computeOpaqueCasRevision(raw, writeSeq),
     })
   }
   return records
@@ -350,26 +362,28 @@ async function applyExpoCasMutation(
   requestedNowMs: number | undefined,
 ): Promise<CasResult> {
   const nowMs =
-    value === null
-      ? 0
-      : await nextMonotonicExpoUpdatedAtMsAsync(txn, tableName, current, requestedNowMs)
+    typeof requestedNowMs === 'number' && Number.isInteger(requestedNowMs)
+      ? requestedNowMs
+      : Date.now()
+  const writeSeq = value === null ? 0 : await allocateExpoWriteSeq(txn, tableName)
   if (value === null) {
     if (current !== null) {
-      expoSqliteLastWriteSeq = Math.max(expoSqliteLastWriteSeq, current.updatedAtMs)
       await txn.runAsync(`DELETE FROM "${tableName}" WHERE scope_key = ?`, key)
     }
   } else if (current === null) {
     await txn.runAsync(
-      `INSERT INTO "${tableName}" (scope_key, record_json, updated_at_ms) VALUES (?, ?, ?)`,
+      `INSERT INTO "${tableName}" (scope_key, record_json, updated_at_ms, write_seq) VALUES (?, ?, ?, ?)`,
       key,
       value,
       nowMs,
+      writeSeq,
     )
   } else {
     await txn.runAsync(
-      `UPDATE "${tableName}" SET record_json = ?, updated_at_ms = ? WHERE scope_key = ?`,
+      `UPDATE "${tableName}" SET record_json = ?, updated_at_ms = ?, write_seq = ? WHERE scope_key = ?`,
       value,
       nowMs,
+      writeSeq,
       key,
     )
   }
@@ -377,7 +391,7 @@ async function applyExpoCasMutation(
   if (
     value === null
       ? stored !== null
-      : stored === null || stored.value !== value || stored.updatedAtMs !== nowMs
+      : stored === null || stored.value !== value || stored.writeSeq !== writeSeq
   ) {
     throw new CheckpointWriteError('Expo SQLite failed to persist the journal record.', {
       scopeKey: key,
