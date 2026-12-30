@@ -384,8 +384,11 @@ export function lintStackSpecForPublish(
 }
 
 /** Runs strict M11 publish-gate checks + async Psychoscript compilation unconditionally. */
-export async function lintStackSpecForPublishAsync(spec: StackSpec): Promise<LintFinding[]> {
-  const syncFindings = lintStackSpecForPublish(spec)
+export async function lintStackSpecForPublishAsync(
+  spec: StackSpec,
+  options?: LintStackOptions,
+): Promise<LintFinding[]> {
+  const syncFindings = lintStackSpecForPublish(spec, options)
   const scriptFindings = await lintStackScripts(spec)
   return [...syncFindings, ...scriptFindings]
 }
@@ -397,6 +400,7 @@ export async function lintStackSpecForPublishAsync(spec: StackSpec): Promise<Lin
  */
 export async function preflightStackSpecForPublishAsync(
   rawSpec: unknown,
+  options?: LintStackOptions,
 ): Promise<PublishPreflightResult> {
   const parsed = parseStackSpec(rawSpec)
   if (!parsed.ok) {
@@ -407,7 +411,7 @@ export async function preflightStackSpecForPublishAsync(
       message: `Fix preflight errors before publishing: ${parsed.errors[0] ?? 'invalid StackSpec.'}`,
     }
   }
-  const findings = await lintStackSpecForPublishAsync(parsed.spec)
+  const findings = await lintStackSpecForPublishAsync(parsed.spec, options)
   if (hasLintErrors(findings)) {
     const first = findings.find((finding) => finding.severity === 'error')
     return {

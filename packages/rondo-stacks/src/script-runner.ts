@@ -340,6 +340,7 @@ function createOrchestrationInvoker(bridge: ScriptHostBridge) {
   let worstStatus: JdeOutcomeStatus = 'success'
   const scriptRunToken = createUniqueToken('scr')
   let callIndex = 0
+  let pendingMutations = 0
 
   const invoke = Host.fn(
     async (args) => {
@@ -364,17 +365,22 @@ function createOrchestrationInvoker(bridge: ScriptHostBridge) {
       switch (binding.mode) {
         case 'mutation': {
           callIndex += 1
-          const result = await invokeDurableScriptMutation({
-            bridge,
-            bindingKey,
-            binding,
-            rawInputs: args[1],
-            payload,
-            scriptRunToken,
-            callIndex,
-          })
-          worstStatus = mergeOutcomeStatus(worstStatus, result.status)
-          return result
+          pendingMutations += 1
+          try {
+            const result = await invokeDurableScriptMutation({
+              bridge,
+              bindingKey,
+              binding,
+              rawInputs: args[1],
+              payload,
+              scriptRunToken,
+              callIndex,
+            })
+            worstStatus = mergeOutcomeStatus(worstStatus, result.status)
+            return result
+          } finally {
+            pendingMutations -= 1
+          }
         }
         case 'query': {
           const resolvedInputs = isPlainObject(args[1]) ? args[1] : {}
@@ -412,7 +418,11 @@ function createOrchestrationInvoker(bridge: ScriptHostBridge) {
     },
   )
 
-  return { invokeHostCall: invoke, getWorstStatus: () => worstStatus }
+  // A VM timeout can detach host calls while the durable dispatcher still owns the claim.
+  return {
+    invokeHostCall: invoke,
+    getWorstStatus: (): JdeOutcomeStatus => (pendingMutations > 0 ? 'unknown' : worstStatus),
+  }
 }
 
 function createScriptRuntime(bridge: ScriptHostBridge, invokeHostCall: ReturnType<typeof Host.fn>) {

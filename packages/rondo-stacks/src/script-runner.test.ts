@@ -1,11 +1,11 @@
 import { fromBytes, Host, Runtime, toBytes } from 'psychoscript'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
 import { HELD_ORDERS_STACK, lintStackSpecDeep, type StackScript, type StackSpec } from './core.ts'
 import { compileStackScript, runStackScript } from './script-runner.ts'
-import { createMemoryStackRuntimeEnv } from './testing.ts'
+import { createMemoryJournalStore, createMemoryStackRuntimeEnv } from './testing.ts'
 
 describe('confined Psychoscript Level 4 runner', () => {
   it('blocks ambient browser/network/eval access inside guest scripts', async () => {
@@ -59,6 +59,38 @@ describe('confined Psychoscript Level 4 runner', () => {
     expect(result.status).toBe('failure')
     expect(result.message).toContain('Read-only script')
     expect(calls).toEqual([])
+  })
+
+  it('leaves a timed-out in-flight JDE write pending and reports unknown', async () => {
+    vi.useFakeTimers()
+    try {
+      const journalStore = createMemoryJournalStore()
+      const { client, calls } = createFakeOrchestrationClient(() => new Promise<never>(() => {}))
+      const running = runStackScript({
+        spec: HELD_ORDERS_STACK,
+        script: {
+          label: 'Release hold',
+          mutates: true,
+          code: `return await call('releaseHold', { Order_Number: '240118' })`,
+        },
+        enterpriseOne: { client, user: { userId: 'BAUSER', environment: 'JDV920' } },
+        env: { ...createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }), journalStore },
+        getState: () => ({}),
+        setState: () => {},
+        navigate: () => {},
+      })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(calls).toHaveLength(1)
+      const pending = await journalStore.list('v2|script-call|')
+      expect(pending).toMatchObject([{ status: 'pending' }])
+      await vi.advanceTimersByTimeAsync(10_000)
+      const result = await running
+      expect(result.message).toMatch(/timed out/i)
+      expect(await journalStore.list('v2|script-call|')).toEqual(pending)
+      expect(result.status).toBe('unknown')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('runs a multi-step mutating script and surfaces WARNING as unconfirmed', async () => {

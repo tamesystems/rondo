@@ -22,6 +22,18 @@ const TOKEN_PATH = '/jderest/v2/tokenrequest'
 const CUSTOMER_ORCH = '/jderest/orchestrator/ORCH_CustomerLookup'
 const EXPORT_ZIP_PATH = '/jderest/studio/importexport/export/true'
 
+function acceptedActionPaths(world: World, since: number): string[] {
+  return world.wireLog
+    .slice(since)
+    .filter(
+      (event) =>
+        event.kind === 'accept' &&
+        (event.path.startsWith('/jderest/orchestrator/') ||
+          event.path.startsWith('/jderest/studio/importexport/')),
+    )
+    .map((event) => event.path)
+}
+
 async function openLiveOrchestratorStudio(page: Page, world: World): Promise<FrameLocator> {
   await page.goto(
     world.jasUrl('studio', {
@@ -77,6 +89,7 @@ test('J10: live test reply held while switching orchestration document never att
     await expect(runLiveBtn).toBeEnabled()
 
     // Hold the live test HTTP reply in flight while switching to ORCH_ItemAvailability.
+    const sinceAction = world.wireLog.length
     const barrier = world.armBarrier({ path: CUSTOMER_ORCH, phase: 'before-reply' })
     await runLiveBtn.click()
     const entered = await barrier.waitEntered(10_000)
@@ -109,6 +122,8 @@ test('J10: live test reply held while switching orchestration document never att
     await expect(app.getByText(/STALE_ORCH_A_SENTINEL_999/)).toHaveCount(0)
     await expect(app.getByText(/AIS returned SUCCESS for ORCH_CustomerLookup/)).toHaveCount(0)
 
+    expect(acceptedActionPaths(world, sinceAction)).toEqual([CUSTOMER_ORCH])
+
     // Negative control: stay on ORCH_CustomerLookup and run live test -> result DOES attach.
     await app
       .getByRole('button', { name: /ORCH_CustomerLookup/ })
@@ -123,6 +138,7 @@ test('J10: live test reply held while switching orchestration document never att
       { sinceSeq: sinceSameDraft, timeoutMs: 10_000 },
     )
     await expect(app.getByText('AIS returned SUCCESS for ORCH_CustomerLookup')).toBeVisible()
+    expect(acceptedActionPaths(world, sinceAction)).toEqual([CUSTOMER_ORCH, CUSTOMER_ORCH])
     world.assertNoViolations()
   } finally {
     await context.close()
@@ -161,6 +177,7 @@ test('J10 Studio ZIP export race: held export reply discarded on document switch
     await expect(modal).toBeVisible()
     await modal.getByRole('button', { name: 'Studio ZIP' }).click()
 
+    const sinceAction = world.wireLog.length
     const exportBarrier = world.armBarrier({ path: EXPORT_ZIP_PATH, phase: 'before-reply' })
     await modal.getByRole('button', { name: 'Export Studio ZIP' }).click()
     const entered = await exportBarrier.waitEntered(10_000)
@@ -189,12 +206,15 @@ test('J10 Studio ZIP export race: held export reply discarded on document switch
     expect(downloads).toEqual([])
     await expect(modal.getByText('Started the Studio ZIP download')).toHaveCount(0)
 
+    expect(acceptedActionPaths(world, sinceAction)).toEqual([EXPORT_ZIP_PATH])
+
     // Negative control: stay on ORCH_ItemAvailability -> Export Studio ZIP downloads cleanly.
     const downloadPromise = page.waitForEvent('download')
     await modal.getByRole('button', { name: 'Export Studio ZIP' }).click()
     const download = await downloadPromise
     expect(download.suggestedFilename()).toBe('ORCH_260101004.zip')
     await expect(modal.getByText('Started the Studio ZIP download')).toBeVisible()
+    expect(acceptedActionPaths(world, sinceAction)).toEqual([EXPORT_ZIP_PATH, EXPORT_ZIP_PATH])
     world.assertNoViolations()
   } finally {
     await context.close()

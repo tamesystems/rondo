@@ -4,6 +4,7 @@ import {
   lintStackSpec,
   lintStackSpecForPublish,
   parseStackSpec,
+  preflightStackSpecForPublishAsync,
   type LintFinding,
   type StackAction,
   type StackBlock,
@@ -99,6 +100,21 @@ describe('R13.B3.2: declared binding mode against the real footprint', () => {
       expect(found[0]?.message).toContain(reason)
     }
   })
+
+  it.each(['mutates', 'external-io'] as const)(
+    'blocks %s query bindings in async publish preflight',
+    async (footprint) => {
+      const spec = specWith({ read: query('ORCH_CUSTOM') })
+      expect((await preflightStackSpecForPublishAsync(spec)).ok).toBe(true)
+      const result = await preflightStackSpecForPublishAsync(spec, {
+        orchestrationFootprints: new Map([['ORCH_CUSTOM', footprint]]),
+      })
+      expect(result.ok).toBe(false)
+      expect(errorsAt(result.findings)).toEqual([
+        ['BINDING_MODE_FOOTPRINT_MISMATCH', 'orchestrations.read'],
+      ])
+    },
+  )
 
   it('accepts a read-only footprint, a query contract, and a mutation binding on a write', () => {
     const spec = specWith({

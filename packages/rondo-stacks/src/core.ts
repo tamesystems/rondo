@@ -1196,7 +1196,7 @@ export {
   type SessionOperatorCommand,
   type StackSessionSnapshot,
 } from './stack-session.ts'
-export type { JournalCommandOptions } from './session-transactions.ts'
+export { journalRunTokenOf, type JournalCommandOptions } from './session-transactions.ts'
 export {
   buildTableXlsxBytes,
   buildXlsxCell,

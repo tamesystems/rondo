@@ -44,8 +44,24 @@ const SENSITIVE_FIELD_KEY_RE =
 
 const SENSITIVE_EXACT_KEY_RE = /^(?:token|pwd|pat|auth|jwt|key)$/i
 
-const PEM_PRIVATE_KEY_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g
+const PEM_MARKER_RE = /-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----/g
+
+/** Pair the first open marker with the next end without rescanning an unterminated suffix. */
+function redactPrivateKeys(text: string): string {
+  let start: number | undefined
+  let cursor = 0
+  let out = ''
+  for (const marker of text.matchAll(PEM_MARKER_RE)) {
+    if (marker[1] === 'BEGIN') {
+      start ??= marker.index
+    } else if (start !== undefined) {
+      out += text.slice(cursor, start) + REDACTED_VALUE
+      cursor = marker.index + marker[0].length
+      start = undefined
+    }
+  }
+  return out + text.slice(cursor)
+}
 
 const AUTH_HEADER_RE =
   /\b(Authorization|Proxy-Authorization|jde-AIS-Auth|Cookie|Set-Cookie|X-API-Key)\s*:\s*[^\r\n;]+/gi
@@ -65,8 +81,11 @@ const URL_QUERY_SECRET_RE =
 const QUOTED_SECRET_KV_RE =
   /("(?:[^"\\]*(?:password|passwd|secret|ps_?token|access_?token|refresh_?token|id_?token|jde-?ais-?auth|api_?key|private_?key|client_?secret|authorization|cookie|credential|token))"\s*:\s*")([^"\\]*)(")/gi
 
+const NAME_VALUE_RE = /("name"\s*:\s*"([^"\\]*)"\s*,\s*"value"\s*:\s*")(?:[^"\\]|\\.)*"/gi
+
+// A comma inside an unquoted value is sensitive unless it separates fields or ends the word.
 const PLAIN_SECRET_KV_RE =
-  /\b(password|passwd|ps_?token|access_?token|refresh_?token|id_?token|session_?token|jde-?ais-?auth|api_?key|client_?secret|private_?key|secret|token)(\s*[:=]\s*)(\[REDACTED\]|[^,\s;&"'`}\]]+)/gi
+  /\b(password|passwd|ps_?token|access_?token|refresh_?token|id_?token|session_?token|jde-?ais-?auth|api_?key|client_?secret|private_?key|secret|token)(\s*[:=]\s*)(\[REDACTED\]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:[^,\s;&"'`}\]]|,(?!\s|$|[\w.-]+\s*[:=]))+)/gi
 
 const REDACT_DEPTH_MAX = 24
 const KNOWN_SECRET_MIN_LEN = 6
@@ -120,7 +139,8 @@ function replacePlainSecret(_match: string, key: string, sep: string, value: str
   ) {
     return `${key}${sep}${value}`
   }
-  return `${key}${sep}${REDACTED_VALUE}`
+  const quote = value.startsWith('"') || value.startsWith("'") ? value[0] : ''
+  return `${key}${sep}${quote}${REDACTED_VALUE}${quote}`
 }
 
 /**
@@ -135,7 +155,10 @@ export function redactInlineSecrets(text: string, knownSecrets?: readonly string
     return text
   }
   let out = replaceKnownSecrets(text, knownSecrets)
-  out = out.replaceAll(PEM_PRIVATE_KEY_RE, REDACTED_VALUE)
+  out = redactPrivateKeys(out)
+  out = out.replaceAll(NAME_VALUE_RE, (match, prefix: string, name: string) =>
+    isSensitiveFieldKey(name) ? `${prefix}${REDACTED_VALUE}"` : match,
+  )
   out = out.replaceAll(AUTH_HEADER_RE, `$1: ${REDACTED_VALUE}`)
   out = out.replaceAll(URL_USERINFO_RE, `$1${REDACTED_VALUE}:${REDACTED_VALUE}@`)
   out = out.replaceAll(URL_QUERY_SECRET_RE, `$1${REDACTED_VALUE}`)

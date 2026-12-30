@@ -46,6 +46,42 @@ describe('M8 / GC-1.1 shared secret redaction boundary', () => {
     expect(redactInlineSecrets(clean)).toBe(clean)
   })
 
+  it.each([
+    ['password="hunter2abc"', 'password="[REDACTED]"'],
+    ["password='hunter2abc'", "password='[REDACTED]'"],
+    ['password=abc,token="secret"', 'password=[REDACTED],token="[REDACTED]"'],
+    ['password=abc,def,ghi user=JDE', 'password=[REDACTED] user=JDE'],
+    ['"password=abc,def"', '"password=[REDACTED]"'],
+  ])('scrubs the entire assignment in %s', (input, expected) => {
+    expect(redactInlineSecrets(input)).toBe(expected)
+    expect(redactInlineSecrets(expected)).toBe(expected)
+  })
+
+  it.each([
+    ['Authorization', 'Bearer secret123'],
+    ['jde-AIS-Auth', 'tok123'],
+    ['Cookie', 'PS_TOKEN=abc'],
+  ])('redacts the whole serialized %s header value', (name, value) => {
+    const headers = (secret: string) =>
+      JSON.stringify([
+        { name, value: secret },
+        { name: 'Accept', value: 'json' },
+      ])
+    expect(redactInlineSecrets(headers(value))).toBe(headers(REDACTED_VALUE))
+  })
+
+  it('scans 250 KiB of unmatched PEM starts in under 250 ms and still scrubs complete keys', () => {
+    const marker = '-----BEGIN PRIVATE KEY-----'
+    const text = marker.repeat(Math.ceil((250 * 1024) / marker.length))
+    const start = performance.now()
+    const clean = redactInlineSecrets(text)
+    const elapsed = performance.now() - start
+    expect(clean).toBe(text)
+    expect(elapsed).toBeLessThan(250)
+    const key = marker + 'hidden-----END PRIVATE KEY-----'
+    expect(redactInlineSecrets(key + ' safe ' + key)).toBe('[REDACTED] safe [REDACTED]')
+  })
+
   it('preserves operational JDE errors and safe OMW field names', () => {
     expect(isSensitiveFieldKey('tokenProjectName')).toBe(false)
     expect(isSensitiveFieldKey('password')).toBe(true)

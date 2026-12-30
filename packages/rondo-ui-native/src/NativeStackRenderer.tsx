@@ -12,6 +12,7 @@ import {
   formatSnapshotAsOf,
   hasLintErrors,
   isAttachmentLoadErrorNotice,
+  journalRunTokenOf,
   lintStackSpec,
   mutationCheckpointTokenOf,
   ORPHANED_TRANSACTION_ID,
@@ -265,6 +266,7 @@ function NativeJournalRepairForm({
     findOutputRepairSubUnit(activeStep)?.outputRepairKind ?? activeStep?.outputRepairKind
   const isMissingId = repairKind === 'missing-server-id'
   const expectedEnvelope = session.snapshot.executionEnvelope
+  const expectedToken = journalRunTokenOf(run)
   return (
     <View style={styles.journalActionsGap}>
       <NativeTextField
@@ -296,6 +298,7 @@ function NativeJournalRepairForm({
           void session
             .resolveUnconfirmedJournalStep(run.runId, 'confirmed-succeeded', parsed.value, {
               expectedEnvelope,
+              expectedToken,
             })
             .then((resolved) => {
               if (resolved !== undefined) {
@@ -470,14 +473,7 @@ function renderNativeJournalActions(options: {
   const stepNum = run.currentStepIndex + 1
   const activeStep = run.steps[run.currentStepIndex]
   const isOrphaned = run.transactionId === ORPHANED_TRANSACTION_ID
-  const orphanToken =
-    isOrphaned && activeStep?.scopeKey && activeStep.attemptId && activeStep.revision
-      ? {
-          scopeKey: activeStep.scopeKey,
-          attemptId: activeStep.attemptId,
-          revision: activeStep.revision,
-        }
-      : undefined
+  const expectedToken = journalRunTokenOf(run)
   const needsOutputRepair = stepRequiresOutputRepair(activeStep)
   const discard = renderNativeJournalDiscardControl({
     runId: run.runId,
@@ -486,7 +482,7 @@ function renderNativeJournalActions(options: {
     onRequestDiscard,
     onConfirmDiscard: () => {
       onRequestDiscard(undefined)
-      void session.discardJournalRun(run.runId, { expectedEnvelope })
+      void session.discardJournalRun(run.runId, { expectedEnvelope, expectedToken })
     },
   })
   if (run.status === 'paused_failed') {
@@ -513,7 +509,7 @@ function renderNativeJournalActions(options: {
           busy={busy}
           expectedEnvelope={expectedEnvelope}
           isQuarantined={activeStep?.quarantined === true}
-          orphanToken={orphanToken}
+          orphanToken={expectedToken}
           run={run}
           session={session}
         />
@@ -541,7 +537,7 @@ function renderNativeJournalActions(options: {
               run.runId,
               'confirmed-succeeded',
               undefined,
-              { expectedEnvelope },
+              { expectedEnvelope, expectedToken },
             )
           }}
           testID={`native-journal-confirm-${run.runId}`}
@@ -554,6 +550,7 @@ function renderNativeJournalActions(options: {
           onPress={() => {
             void session.resolveUnconfirmedJournalStep(run.runId, 'explicit-retry', undefined, {
               expectedEnvelope,
+              expectedToken,
             })
           }}
           testID={`native-journal-retry-${run.runId}`}
@@ -759,6 +756,13 @@ function renderSessionOverlays(
   onRequestDiscardRun: (runId: string | undefined) => void,
 ): ReactNode {
   const { recoveredBulk, notice, bulkSummary, pendingConfirm } = snap
+  const offlineCommand = (entryId: string) => {
+    const entry = snap.offlineQueue.find((item) => item.id === entryId)
+    return {
+      expectedEnvelope: snap.executionEnvelope,
+      expectedToken: entry && mutationCheckpointTokenOf(entry),
+    }
+  }
   return (
     <>
       {snap.entitlementDenied !== undefined ? (
@@ -774,10 +778,10 @@ function renderSessionOverlays(
         entries={snap.offlineQueue}
         isOnline={isOnline}
         onDiscardEntry={(entryId) => {
-          void session.discardOfflineEntry(entryId, { expectedEnvelope: snap.executionEnvelope })
+          void session.discardOfflineEntry(entryId, offlineCommand(entryId))
         }}
         onRetryEntry={(entryId) => {
-          void session.retryOfflineEntry(entryId, { expectedEnvelope: snap.executionEnvelope })
+          void session.retryOfflineEntry(entryId, offlineCommand(entryId))
         }}
         onSyncNow={() => {
           void session.syncOfflineQueue()
