@@ -117,7 +117,7 @@ jobs:
       - name: Add a CycloneDX SBOM to the release artifacts
         run: node scripts/generate-sbom.ts --out=release-artifacts/sbom.cdx.json
       - name: Upload signed release artifact with SHA-256
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e1-player-android-signed-release
           path: release-artifacts/
@@ -188,7 +188,7 @@ jobs:
           arch: arm64-v8a
           script: bash apps/player-android/scripts/release-emulator-smoke.sh "$E1_TEST_APK"
       - name: Upload signed release test evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e1-player-android-test-evidence
           path: /tmp/e1-test-evidence.json
@@ -297,7 +297,7 @@ jobs:
           )
           NODE
       - name: Upload signed release with evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e1-player-android-release-evidence
           path: release/
@@ -368,7 +368,7 @@ jobs:
           )
           NODE
       - name: Upload signed iOS release with evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e1-player-ios-release-evidence
           path: release/
