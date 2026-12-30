@@ -1124,6 +1124,10 @@
           {
             "file": "packages/rondo-stacks/src/stack-renderer.browser.test.tsx",
             "name": "hides an open detail drawer and visibly locks write-form submit buttons while a reconcile is pending"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "forbids retired session symbols in every extracted session-*.ts controller"
           }
         ],
         "steps": [
@@ -1390,6 +1394,14 @@
           {
             "file": "packages/rondo-stacks/src/slice-2a-write-admission.test.ts",
             "name": "AT3: freezes evaluated payload before confirm/await for callOrchestration, writeTag, and bulk, and aborts with blob release on scope change across awaits"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces R10.4 no self-comparison assertions in any test file"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "enforces R10.4 destination truth in every e2e journey (World state or wire log)"
           }
         ],
         "steps": [
@@ -2995,6 +3007,11 @@
           {
             "file": "packages/jde-orchestrator/src/studio.test.ts",
             "name": "AT4: derives all five allowlist prefix arrays from STUDIO_CANONICAL_ROUTES preserving all routes except studioFormService"
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc1-3-effect-mode-matrix.test.ts",
+            "name": "refuses a \"%s\" intent with zero transport calls",
+            "entrypoint": "executeIntent"
           }
         ],
         "steps": [

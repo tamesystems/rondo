@@ -1,6 +1,6 @@
 import { runDurableEffect } from '@tamesystems/durable-effects'
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
-import { JdeConfigurationError } from '@tamesystems/jde-wire'
+import { isJdeError, JdeConfigurationError } from '@tamesystems/jde-wire'
 import {
   DATA_SERVICE,
   DISCOVER_SERVICE,
@@ -14,14 +14,21 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import type { StackEffectMode, StackRuntimeEnv } from './bulk-recovery.ts'
 import {
   compileFormServiceWriteIntent,
+  compileIgnitionProjectPushIntent,
   compileLabelPrintIntent,
   compileMediaObjectTextIntent,
   compileMediaObjectUploadIntent,
   compileOrchestrationWriteIntent,
+  compileStudioDebugStepIntent,
+  compileStudioGitPullRequestIntent,
+  compileStudioImportCommitIntent,
+  compileStudioImportStageIntent,
+  compileStudioWorkflowActionIntent,
   compileTagWriteIntent,
   compileUbeSubmitIntent,
   executeIntent,
   type DurableWriteIntent,
+  type DurableWriteTransports,
 } from './durable-write-capability.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
 import type { LabelPrinterDriver } from './label-print.ts'
@@ -30,6 +37,198 @@ import { StackSession } from './stack-session.ts'
 import { isReadOnlyAisServiceCall, toReadOnlyClient } from './transport-ports.ts'
 
 const WRITE_BLOCKED_MODES: readonly StackEffectMode[] = ['preview', 'design', 'read-only']
+
+type IntentKind = DurableWriteIntent['kind']
+type RestrictedMode = Exclude<StackEffectMode, 'live'>
+
+// Both maps are keyed by the whole union: a new mode or intent kind fails `pnpm check` until listed.
+const RESTRICTED_MODES: Readonly<Record<RestrictedMode, true>> = {
+  preview: true,
+  simulation: true,
+  design: true,
+  'read-only': true,
+  demo: true,
+}
+
+const UPLOAD_BYTES = new Uint8Array([1, 2, 3, 4])
+const GIT_PULL_REQUEST = {
+  provider: 'github',
+  repository: 'acme/stacks',
+  baseBranch: 'main',
+  headBranch: 'release/1',
+  commitMessage: 'Release 1',
+  title: 'Release 1',
+  description: '',
+  token: 'memory-only',
+  files: { 'stack.json': '{}' },
+} as const
+
+const MATRIX_INTENTS: {
+  readonly [K in IntentKind]: () => Extract<DurableWriteIntent, { readonly kind: K }>
+} = {
+  orchestration: () => compileOrchestrationWriteIntent('ORCH_RELEASE_HOLD', { inputs: [] }),
+  formService: () =>
+    compileFormServiceWriteIntent('P4113_FORM', {
+      formName: 'P4113_W4113A',
+      formServiceAction: 'C',
+    }),
+  moText: () =>
+    compileMediaObjectTextIntent({ moStructure: 'GT4311', moKey: ['1001'], inputText: 'hello' }),
+  moUpload: () =>
+    compileMediaObjectUploadIntent({
+      moStructure: 'GT4311',
+      moKey: ['1001'],
+      fileName: 'photo.png',
+      mimeType: 'image/png',
+      bytes: UPLOAD_BYTES,
+    }),
+  ube: () => compileUbeSubmitIntent({ reportName: 'R43500', reportVersion: 'ZJDE0001' }),
+  print: () => compileLabelPrintIntent({ label: 'Pallet', zpl: '^XA^XZ', copies: 1 }),
+  tag: () =>
+    compileTagWriteIntent({ tagKey: 'startBelt', tagPath: '[default]Line1/Start', value: 1 }),
+  studioImportStage: () =>
+    compileStudioImportStageIntent({
+      fileName: 'udo.zip',
+      uniqueId: 'IMPORT1',
+      bytes: UPLOAD_BYTES,
+    }),
+  studioImportCommit: () =>
+    compileStudioImportCommitIntent({ uniqueId: 'IMPORT1', selectedFiles: ['a.json'] }),
+  studioDebugStep: () =>
+    compileStudioDebugStepIntent({
+      omwObjectName: 'ORCH_1',
+      environment: 'JDV920',
+      action: 'start',
+    }),
+  studioWorkflowAction: () =>
+    compileStudioWorkflowActionIntent({
+      action: 'activate',
+      processName: 'PROC_1',
+      version: 'ZJDE0001',
+      environment: 'JDV920',
+    }),
+  studioLifecycleWrite: () => ({
+    kind: 'studioLifecycleWrite',
+    action: 'reserve',
+    udoType: 'ORCH',
+    omwObjectName: 'ORCH_1',
+    environment: 'JDV920',
+    draftFingerprint: 'fp-1',
+  }),
+  studioGitPullRequest: () =>
+    compileStudioGitPullRequestIntent({
+      ...GIT_PULL_REQUEST,
+      stackId: 'stock',
+      version: '1.0.0',
+      environment: 'JDV920',
+    }),
+  ignitionProjectPush: () =>
+    compileIgnitionProjectPushIntent({
+      gatewayUrl: 'https://gateway.example',
+      projectName: 'line1',
+      bytes: UPLOAD_BYTES,
+    }),
+}
+
+const INTENT_KINDS = Object.keys(MATRIX_INTENTS) as IntentKind[]
+
+/** Every transport `executeIntent` can reach, all wired, so only the mode guard can stop a send. */
+function makeTransports() {
+  const { client, calls, serviceCalls } = createFakeOrchestrationClient(
+    () => ({ jde__status: 'SUCCESS' }),
+    {
+      serviceHandler: () => ({ jde__status: 'SUCCESS' }),
+      fileHandler: () => ({ jde__status: 'SUCCESS' }),
+    },
+  )
+  const sent: string[] = []
+  const record = <T>(channel: string, reply: T) => {
+    sent.push(channel)
+    return Promise.resolve(reply)
+  }
+  const transports = {
+    client,
+    printer: { printZpl: () => record('printZpl', { acknowledged: true }) },
+    tagBridge: {
+      getSnapshot: () => ({}),
+      subscribe: () => () => {},
+      writeTag: () => record('writeTag', { status: 'confirmed' as const, message: 'ok' }),
+    },
+    studioImport: {
+      stageImportFile: (_fileName, uniqueId) =>
+        record('stageImportFile', { uniqueId, uploadComplete: true, fileList: ['a.json'] }),
+      commitStagedImport: (_uniqueId, files) => record('commitStagedImport', files),
+    },
+    studioDebug: { dispatchStep: () => record('dispatchStep', {}) },
+    studioWorkflow: {
+      dispatchWorkflowAction: (request) => record('dispatchWorkflowAction', request),
+    },
+    studioLifecycle: {
+      client: {
+        reserveUdo: () => record('reserveUdo', {}),
+        unreserveUdo: () => record('unreserveUdo', {}),
+        saveUdo: () => record('saveUdo', {}),
+        saveAsUdo: () => record('saveAsUdo', {}),
+        requestPublish: () => record('requestPublish', {}),
+        updateNote: () => record('updateNote', {}),
+        deleteNote: () => record('deleteNote', {}),
+      },
+      args: [],
+      isNotSent: () => false,
+    },
+    studioGitPullRequest: {
+      input: GIT_PULL_REQUEST,
+      opener: () =>
+        record('openGitPullRequest', {
+          provider: 'github' as const,
+          url: 'https://github.example/pr/1',
+          number: 1,
+          branch: 'release/1',
+          commitSha: 'abc',
+          filesCommitted: 1,
+        }),
+    },
+    ignitionProjectPush: {
+      gatewayUrl: 'https://gateway.example',
+      apiToken: 'memory-only',
+      projectName: 'line1',
+      pusher: () =>
+        record('pushIgnitionProject', {
+          gatewayUrl: 'https://gateway.example',
+          projectName: 'line1',
+          statusCode: 200,
+          byteLength: UPLOAD_BYTES.byteLength,
+          verifiedReadback: false,
+        }),
+    },
+    mediaUploadBytes: UPLOAD_BYTES,
+  } satisfies DurableWriteTransports
+  return { transports, dispatches: () => [...sent, ...calls, ...serviceCalls] }
+}
+
+/** Claims `kind` durably and hands it to `executeIntent` in `mode`, returning what it threw. */
+async function dispatchInMode(kind: IntentKind, mode: StackEffectMode) {
+  const { transports, dispatches } = makeTransports()
+  const intent = MATRIX_INTENTS[kind]()
+  let refusal: unknown
+  const result = await runDurableEffect({
+    store: createMemoryJournalStore({ durability: 'strict' }),
+    scopeKey: `gc1-3:${mode}:${kind}`,
+    attemptId: `att-${mode}-${kind}`,
+    payload: { intent },
+    terminal: 'release',
+    dispatch: async (attempt) => {
+      try {
+        await executeIntent(attempt, { ...transports, expectedKind: kind, effectMode: mode })
+        return { outcome: 'confirmed', output: 'sent' }
+      } catch (error) {
+        refusal = error
+        return { outcome: 'rejected', dispatch: 'not-sent', error }
+      }
+    },
+  })
+  return { result, refusal, dispatches: dispatches() }
+}
 
 function makeRuntimeEnv(
   effectMode: StackEffectMode,
@@ -117,80 +316,28 @@ const MATRIX_SPEC: StackSpec = {
 }
 
 describe('GC-1.3 / R10.2: capability-layer effectMode enforcement', () => {
-  it.each(WRITE_BLOCKED_MODES)(
-    'executeIntent rejects every durable write intent kind in "%s" mode with zero transport calls',
-    async (mode) => {
-      const store = createMemoryJournalStore({ durability: 'strict' })
-      const { client, calls, serviceCalls } = createFakeOrchestrationClient(() => ({
-        jde__status: 'SUCCESS',
-      }))
-      const printZpl = vi.fn(async () => ({ acknowledged: true }))
-      const writeTag = vi.fn(async () => ({ status: 'confirmed' as const, message: 'ok' }))
-      const uploadBytes = new Uint8Array([1, 2, 3, 4])
-
-      const intents: readonly DurableWriteIntent[] = [
-        compileOrchestrationWriteIntent('ORCH_RELEASE_HOLD', { inputs: [] }),
-        compileFormServiceWriteIntent('P4113_FORM', {
-          formName: 'P4113_W4113A',
-          formServiceAction: 'C',
-        }),
-        compileMediaObjectTextIntent({
-          moStructure: 'GT4311',
-          moKey: ['1001'],
-          inputText: 'hello',
-        }),
-        compileMediaObjectUploadIntent({
-          moStructure: 'GT4311',
-          moKey: ['1001'],
-          fileName: 'photo.png',
-          mimeType: 'image/png',
-          bytes: uploadBytes,
-        }),
-        compileUbeSubmitIntent({ reportName: 'R43500', reportVersion: 'ZJDE0001' }),
-        compileLabelPrintIntent({ label: 'Pallet', zpl: '^XA^XZ', copies: 1 }),
-        compileTagWriteIntent({ tagKey: 'startBelt', tagPath: '[default]Line1/Start', value: 1 }),
-      ]
-
-      for (const [idx, intent] of intents.entries()) {
-        const result = await runDurableEffect({
-          store,
-          scopeKey: `gc1-3:${mode}:${intent.kind}:${idx}`,
-          attemptId: `att-${idx}`,
-          payload: { intent },
-          terminal: 'release',
-          dispatch: async (attempt) => {
-            try {
-              await executeIntent(attempt, {
-                client,
-                printer: { printZpl },
-                tagBridge: {
-                  getSnapshot: () => ({}),
-                  subscribe: () => () => {},
-                  writeTag,
-                },
-                mediaUploadBytes: uploadBytes,
-                expectedKind: intent.kind,
-                effectMode: mode,
-              })
-              return { outcome: 'confirmed', output: 'unexpected' }
-            } catch (error) {
-              expect(error).toBeInstanceOf(JdeConfigurationError)
-              return { outcome: 'rejected', dispatch: 'not-sent', error }
-            }
-          },
-        })
+  describe.each(Object.keys(RESTRICTED_MODES) as RestrictedMode[])(
+    'executeIntent in "%s" mode',
+    (mode) => {
+      it.each(INTENT_KINDS)('refuses a "%s" intent with zero transport calls', async (kind) => {
+        const { result, refusal, dispatches } = await dispatchInMode(kind, mode)
         expect(result.outcome).toBe('rejected')
         if (result.outcome === 'rejected') {
           expect(result.dispatch).toBe('not-sent')
         }
-      }
-
-      expect(calls).toEqual([])
-      expect(serviceCalls).toEqual([])
-      expect(printZpl).not.toHaveBeenCalled()
-      expect(writeTag).not.toHaveBeenCalled()
+        expect(refusal).toBeInstanceOf(JdeConfigurationError)
+        expect(isJdeError(refusal) && refusal.domainCode).toBe('EFFECT_MODE_BLOCKED')
+        expect(dispatches).toEqual([])
+      })
     },
   )
+
+  // Control: the same intent and transports do send in live mode, so the refusals above are real.
+  it.each(INTENT_KINDS)('executeIntent sends a "%s" intent once in "live" mode', async (kind) => {
+    const { refusal, dispatches } = await dispatchInMode(kind, 'live')
+    expect(refusal).toBeUndefined()
+    expect(dispatches).toHaveLength(1)
+  })
 
   it.each(['simulation', 'demo'] as const)(
     'executeIntent rejects physical label print intents in "%s" mode with zero printer calls',

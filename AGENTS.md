@@ -21,6 +21,7 @@ Static single-page apps that run inside JD Edwards EnterpriseOne as Classic Page
 
 - Parse external data once, where it enters (`parseStackSpec`, `parseStackPatch`), then trust the type. JDE execution replies have no schema; `classifyJdeOutcome` is their parse step and keeps the raw body.
 - Session state is replaced, not cleared. Async work checks it still belongs to the session. Uncertain writes settle to `unknown` behind operator reconciliation, never silently retried.
+- Every defect fix names its defect class and adds or extends that class's mechanical guard (a test, lint rule or `scripts/architecture.test.ts` check), so the whole class fails the build, not just the instance (R10.6).
 - Invariants go through `assert`, and exhaustive switches end in `assertNever` (both from `@tamesystems/rondo-host`). `any` and `!` only in tests.
 - User-facing copy stays on one line so it stays searchable, and follows `WRITING_STYLE.md`. Assert wording in the owning module's tests.
 - State machines: `xstate/fsm` for flat lifecycles, full `xstate` v6 only for hierarchy, timers or actors; object/function transitions only. Read `.agents/skills/xstate-v6/SKILL.md` first.

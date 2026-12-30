@@ -3471,7 +3471,504 @@ function checkRetiredNameAuthority(): string[] {
   return failures
 }
 
+interface ExpectAssertion {
+  readonly matcher: string
+  /** `resolves` / `rejects`: the matcher sees the settled value, not the subject expression. */
+  readonly settles: boolean
+  readonly subject: EstreeNode
+  readonly expected: EstreeNode | undefined
+}
+
+const EXPECT_MODIFIERS: ReadonlySet<string> = new Set(['not', 'resolves', 'rejects'])
+
+/** Walks `.not` / `.resolves` / `.rejects` back to the `expect(...)` call. */
+function expectChainRoot(
+  target: unknown,
+): { readonly root: EstreeNode; readonly settles: boolean } | undefined {
+  let current = target
+  let settles = false
+  while (isEstreeNode(current) && current.type === 'MemberExpression') {
+    const modifier = readIdentifierName(current.property)
+    if (modifier === undefined || !EXPECT_MODIFIERS.has(modifier)) {
+      return undefined
+    }
+    settles ||= modifier !== 'not'
+    current = current.object
+  }
+  return isEstreeNode(current) && current.type === 'CallExpression'
+    ? { root: current, settles }
+    : undefined
+}
+
+/** `''` for `expect(...)`, the member name for `expect.soft(...)` / `expect.poll(...)`. */
+function expectVariant(callee: unknown): string | undefined {
+  if (!isEstreeNode(callee)) {
+    return undefined
+  }
+  if (callee.type === 'MemberExpression') {
+    return readIdentifierName(callee.object) === 'expect'
+      ? readIdentifierName(callee.property)
+      : undefined
+  }
+  return readIdentifierName(callee) === 'expect' ? '' : undefined
+}
+
+function firstArgument(call: EstreeNode): EstreeNode | undefined {
+  const first: unknown = Array.isArray(call.arguments) ? call.arguments[0] : undefined
+  return isEstreeNode(first) ? first : undefined
+}
+
+/** Reads `expect(subject)[.not].matcher(expected)`, including `expect.soft` and `expect.poll`. */
+function readExpectAssertion(node: EstreeNode): ExpectAssertion | undefined {
+  if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+    return undefined
+  }
+  const matcher = extractCalledName(node.callee)
+  const chain = expectChainRoot(node.callee.object)
+  if (matcher === undefined || chain === undefined) {
+    return undefined
+  }
+  const variant = expectVariant(chain.root.callee)
+  const subject = firstArgument(chain.root)
+  if (variant === undefined || subject === undefined) {
+    return undefined
+  }
+  return {
+    matcher,
+    settles: chain.settles,
+    subject,
+    expected: firstArgument(node),
+  }
+}
+
+const EQUALITY_MATCHERS: ReadonlySet<string> = new Set([
+  'toBe',
+  'toEqual',
+  'toStrictEqual',
+  'toMatchObject',
+])
+
+/**
+ * Canonical text of a pure reference (`a`, `a.b?.c`, `this.#d`, `rows[0]`). Calls and literals
+ * return `undefined`: `expect(f()).toBe(f())` evaluates twice and can fail.
+ */
+function referenceKey(node: unknown): string | undefined {
+  if (!isEstreeNode(node)) {
+    return undefined
+  }
+  const inner = unwrapExpression(node)
+  if (inner.type === 'ThisExpression') {
+    return 'this'
+  }
+  if (inner.type === 'PrivateIdentifier') {
+    return `#${String(inner.name)}`
+  }
+  if (inner.type !== 'MemberExpression') {
+    return readIdentifierName(inner)
+  }
+  const object = referenceKey(inner.object)
+  if (object === undefined) {
+    return undefined
+  }
+  if (inner.computed !== true) {
+    const property = referenceKey(inner.property)
+    return property === undefined ? undefined : `${object}.${property}`
+  }
+  const index = isEstreeNode(inner.property) ? unwrapExpression(inner.property) : undefined
+  const key = index?.type === 'Literal' ? JSON.stringify(index.value) : referenceKey(index)
+  return key === undefined ? undefined : `${object}[${key}]`
+}
+
+/** R10.4: a binding check must compare independent sources, never a value with itself. */
+function selfComparisonViolations(
+  file: string,
+  sourceText: string,
+  program: EstreeNode | undefined = parseModuleAst(file, sourceText).program,
+): string[] {
+  if (program === undefined) {
+    return [`${file}: could not parse source to check self-comparison assertions`]
+  }
+  const failures: string[] = []
+  walkAstNodes(program, (node) => {
+    const assertion = readExpectAssertion(node)
+    if (assertion === undefined || assertion.settles || !EQUALITY_MATCHERS.has(assertion.matcher)) {
+      return
+    }
+    const subject = referenceKey(assertion.subject)
+    if (subject !== undefined && subject === referenceKey(assertion.expected)) {
+      failures.push(
+        `${file}:${lineOfOffset(sourceText, node.start ?? 0)}: self-comparison assertion "${subject}" ${assertion.matcher} itself (compare independent sources)`,
+      )
+    }
+  })
+  return failures
+}
+
+function checkNoSelfComparisonAssertions(): string[] {
+  const failures: string[] = []
+  for (const root of ['apps', 'packages', 'scripts', 'e2e']) {
+    for (const file of sourceFiles(root)) {
+      if (!isTest(file) && !/\.spec\.tsx?$/.test(file)) {
+        continue
+      }
+      const { sourceText, program } = parseFileCached(file)
+      failures.push(...selfComparisonViolations(file, sourceText, program))
+    }
+  }
+  return failures
+}
+
+const UI_LOCATOR_CALL = /^(?:getBy|locator$|frameLocator$)/
+const WORLD_DESTINATION_PROPERTIES: ReadonlySet<string> = new Set(['state', 'wireLog'])
+const WORLD_EVENT_CALLS: ReadonlySet<string> = new Set(['waitForEvent', 'armBarrier'])
+
+function isFunctionLike(node: EstreeNode): boolean {
+  return isFunctionNode(node) || node.type === 'FunctionDeclaration'
+}
+
+function returnedExpressions(node: unknown): EstreeNode[] {
+  if (Array.isArray(node)) {
+    return node.flatMap(returnedExpressions)
+  }
+  if (!isEstreeNode(node) || isFunctionLike(node)) {
+    return []
+  }
+  if (node.type === 'ReturnStatement') {
+    return isEstreeNode(node.argument) ? [node.argument] : []
+  }
+  return Object.values(node).flatMap((child) =>
+    typeof child === 'object' && child !== null ? returnedExpressions(child) : [],
+  )
+}
+
+/** Child fields whose value flows into the value of each expression kind. */
+const VALUE_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  NewExpression: ['arguments'],
+  AwaitExpression: ['argument'],
+  UnaryExpression: ['argument'],
+  SpreadElement: ['argument'],
+  BinaryExpression: ['left', 'right'],
+  LogicalExpression: ['left', 'right'],
+  ConditionalExpression: ['consequent', 'alternate'],
+  ArrayExpression: ['elements'],
+  ObjectExpression: ['properties'],
+  Property: ['value'],
+  TemplateLiteral: ['expressions'],
+}
+
+function callReadsDestination(call: EstreeNode, derived: ReadonlySet<string>): boolean {
+  const callee = isEstreeNode(call.callee) ? unwrapExpression(call.callee) : undefined
+  if (callee === undefined) {
+    return false
+  }
+  const name = extractCalledName(callee) ?? ''
+  if (UI_LOCATOR_CALL.test(name)) {
+    return false
+  }
+  const worldEvent =
+    callee.type === 'MemberExpression' &&
+    readIdentifierName(callee.object) === 'world' &&
+    WORLD_EVENT_CALLS.has(name)
+  return worldEvent || readsDestination([callee, call.arguments], derived)
+}
+
+function memberReadsDestination(member: EstreeNode, derived: ReadonlySet<string>): boolean {
+  const worldRead =
+    readIdentifierName(member.object) === 'world' &&
+    WORLD_DESTINATION_PROPERTIES.has(readIdentifierName(member.property) ?? '')
+  return worldRead || readsDestination(member.object, derived)
+}
+
+function functionReturnsDestination(fn: EstreeNode, derived: ReadonlySet<string>): boolean {
+  const body = isEstreeNode(fn.body) ? fn.body : undefined
+  return readsDestination(
+    body?.type === 'BlockStatement' ? returnedExpressions(body.body) : body,
+    derived,
+  )
+}
+
+/**
+ * True when the value of `node` comes from what landed in the World: `world.state`, `world.wireLog`,
+ * a World event, or a local binding / helper return that derives from one. UI locators never do,
+ * even when World data selects them.
+ */
+function readsDestination(node: unknown, derived: ReadonlySet<string>): boolean {
+  if (Array.isArray(node)) {
+    return node.some((entry) => readsDestination(entry, derived))
+  }
+  if (!isEstreeNode(node)) {
+    return false
+  }
+  const inner = unwrapExpression(node)
+  if (isFunctionLike(inner)) {
+    return functionReturnsDestination(inner, derived)
+  }
+  switch (inner.type) {
+    case 'Identifier':
+      return derived.has(String(inner.name))
+    case 'MemberExpression':
+      return memberReadsDestination(inner, derived)
+    case 'CallExpression':
+      return callReadsDestination(inner, derived)
+    default:
+      return (VALUE_FIELDS[inner.type] ?? []).some((field) =>
+        readsDestination(inner[field], derived),
+      )
+  }
+}
+
+function patternNames(pattern: unknown): string[] {
+  const names: string[] = []
+  walkAstNodes(pattern, (node) => {
+    const name = readIdentifierName(node)
+    if (name !== undefined) {
+      names.push(name)
+    }
+  })
+  return names
+}
+
+/** Names bound (anywhere in the file) to destination values, and helpers that return them. */
+function destinationBindings(program: EstreeNode): ReadonlySet<string> {
+  const bindings: { readonly names: readonly string[]; readonly value: unknown }[] = []
+  walkAstNodes(program, (node) => {
+    if (node.type === 'VariableDeclarator') {
+      bindings.push({ names: patternNames(node.id), value: node.init })
+    } else if (node.type === 'AssignmentExpression') {
+      bindings.push({ names: patternNames(node.left), value: node.right })
+    } else if (node.type === 'FunctionDeclaration') {
+      bindings.push({ names: patternNames(node.id), value: node })
+    }
+  })
+  const derived = new Set<string>()
+  let size = -1
+  while (size !== derived.size) {
+    size = derived.size
+    for (const { names, value } of bindings) {
+      if (readsDestination(value, derived)) {
+        for (const name of names) {
+          derived.add(name)
+        }
+      }
+    }
+  }
+  return derived
+}
+
+/** R10.4: a journey proves where the effect landed, so UI text alone is never enough. */
+function destinationTruthViolations(file: string, sourceText: string): string[] {
+  const { program } = parseModuleAst(file, sourceText)
+  if (program === undefined) {
+    return [`${file}: could not parse journey to check destination assertions`]
+  }
+  const derived = destinationBindings(program)
+  const assertsDestination = hasMatchingAstNode(program, (node) => {
+    const assertion = readExpectAssertion(node)
+    return assertion !== undefined && readsDestination(assertion.subject, derived)
+  })
+  return assertsDestination
+    ? []
+    : [
+        `${file}: journey asserts only UI text; expect(...) on world.state, world.wireLog or a World event`,
+      ]
+}
+
+function checkJourneyDestinationTruth(): string[] {
+  const journeys = sourceFiles('e2e/journeys').filter((file) =>
+    /\/j\d+-[^/]*\.spec\.ts$/.test(file),
+  )
+  if (journeys.length === 0) {
+    return ['e2e/journeys: no j*.spec.ts journey specs found']
+  }
+  return journeys.flatMap((file) => destinationTruthViolations(file, readFileSync(file, 'utf8')))
+}
+
+const SESSION_CONTROLLER_RETIRED_SYMBOLS: ReadonlySet<string> = new Set([
+  '#effectScopeId',
+  'dismissRecoveredBulk',
+  'resolveHostIdentity',
+  '#activeHostIdentity',
+  '#runPrintZpl',
+  '#runPrintLabel',
+  'matchesOwnerIdentity',
+  '#matchesOwnerIdentity',
+  '#resolveAckVerdict',
+  '#acknowledgingReconcileToken',
+  '#isCurrentScopeEpoch',
+  // Controllers compare epochs through ticket.isCurrent(), never the session's private counter.
+  '#sessionEpoch',
+])
+
+function literalText(node: EstreeNode): string | undefined {
+  const value =
+    node.type === 'TemplateElement'
+      ? (node.value as { raw?: unknown } | undefined)?.raw
+      : node.value
+  return (node.type === 'TemplateElement' || node.type === 'Literal') && typeof value === 'string'
+    ? value
+    : undefined
+}
+
+function retiredSessionSymbol(node: EstreeNode): string | undefined {
+  if (node.type === 'Identifier' || node.type === 'PrivateIdentifier') {
+    const name = `${node.type === 'PrivateIdentifier' ? '#' : ''}${String(node.name)}`
+    return SESSION_CONTROLLER_RETIRED_SYMBOLS.has(name) ? name : undefined
+  }
+  return literalText(node)?.includes('::mcu:') ? '::mcu:' : undefined
+}
+
+/** Holds extracted session controllers to the retired-symbol rules of `stack-session.ts`. */
+function sessionRetiredSymbolViolations(
+  file: string,
+  sourceText: string,
+  program: EstreeNode | undefined = parseModuleAst(file, sourceText).program,
+): string[] {
+  if (program === undefined) {
+    return [`${file}: could not parse source to check retired session symbols`]
+  }
+  const found = new Set<string>()
+  walkAstNodes(program, (node) => {
+    const symbol = retiredSessionSymbol(node)
+    if (symbol !== undefined) {
+      found.add(symbol)
+    }
+  })
+  return [...found].map(
+    (symbol) => `${file}: retired "${symbol}" is forbidden in session controllers`,
+  )
+}
+
+function sessionControllerFiles(): readonly string[] {
+  return sourceFiles('packages/rondo-stacks/src').filter(
+    (file) => /\/session-[^/]*\.tsx?$/.test(file) && !isTest(file),
+  )
+}
+
+function checkSessionControllerRetiredSymbols(): string[] {
+  return sessionControllerFiles().flatMap((file) => {
+    const { sourceText, program } = parseFileCached(file)
+    return sessionRetiredSymbolViolations(file, sourceText, program)
+  })
+}
+
 describe('architectural boundaries', () => {
+  it('enforces R10.4 no self-comparison assertions in any test file', () => {
+    expect(checkNoSelfComparisonAssertions()).toEqual([])
+    const file = 'packages/rondo-stacks/src/negative-fixture.test.ts'
+    const flagged = [
+      'expect(env).toEqual(env)',
+      'expect(session.env).toBe(session.env)',
+      'expect(this.#env).toStrictEqual(this.#env)',
+      'expect(rows[0]?.id).toBe(rows[0]!.id)',
+      'expect.soft(env).not.toBe(env)',
+      'expect(reply as Reply).toMatchObject(reply)',
+    ]
+    for (const assertion of flagged) {
+      expect(selfComparisonViolations(file, assertion), assertion).toEqual([
+        expect.stringMatching(/:1: self-comparison assertion/),
+      ])
+    }
+    const independent = [
+      'expect(session.env).toBe(host.env)',
+      'expect(digest(bytes)).toBe(digest(bytes))',
+      'expect(rows[0]).toEqual(rows[1])',
+      'expect(env).toEqual({ env })',
+      'expect(session.env).toBe(env)',
+      "const text = 'expect(env).toEqual(env)'",
+    ]
+    for (const assertion of independent) {
+      expect(selfComparisonViolations(file, assertion), assertion).toEqual([])
+    }
+  })
+
+  it('enforces R10.4 destination truth in every e2e journey (World state or wire log)', () => {
+    expect(checkJourneyDestinationTruth()).toEqual([])
+    const file = 'e2e/journeys/j0-negative-fixture.spec.ts'
+    const violation = [expect.stringMatching(/asserts only UI text/)]
+    const uiOnly = [
+      "await expect(app.getByText('Saved')).toBeVisible()",
+      // Synchronizing on the World is not asserting what landed there.
+      `const since = world.wireLog.length
+await world.waitForEvent('reply', (event) => event.status === 200, { sinceSeq: since })
+await expect(app.getByText('Saved')).toBeVisible()
+world.assertNoViolations()`,
+      // A helper that reads the World but returns the UI does not make UI assertions count.
+      `async function open(page, world) {
+  const since = world.wireLog.length
+  return page.frameLocator('#app')
+}
+const app = await open(page, world)
+await expect(app.getByText('Saved')).toBeVisible()`,
+      // World data used as the expected UI text is still a UI assertion.
+      'await expect(app.getByText(world.state.f4211Rows()[0].doco)).toBeVisible()',
+      'const rows = world.state.f4211Rows()',
+      'expect(world.state.f4211Rows())',
+    ]
+    for (const source of uiOnly) {
+      expect(destinationTruthViolations(file, source), source).toEqual(violation)
+    }
+    const destination = [
+      'expect(world.state.f4211Rows()).toHaveLength(1)',
+      'const writes = world.wireLog.filter((e) => e.kind === "commit")\nexpect(writes).toEqual([])',
+      `function commits(world) {
+  return world.wireLog.filter((e) => e.kind === 'commit').length
+}
+expect(commits(world)).toBe(1)`,
+      `const count = (world) => world.wireLog.length
+await expect.poll(() => count(world)).toBe(1)`,
+      "const event = await world.waitForEvent('commit')\nexpect(event.path).toBe(PATH)",
+      `const barrier = world.armBarrier({ path: PATH, phase: 'after-commit' })
+const entered = await barrier.waitEntered(10_000)
+expect(entered.kind).toBe('commit')`,
+    ]
+    for (const source of destination) {
+      expect(destinationTruthViolations(file, source), source).toEqual([])
+    }
+  })
+
+  it('forbids retired session symbols in every extracted session-*.ts controller', () => {
+    expect(sessionControllerFiles()).toEqual(
+      expect.arrayContaining([
+        'packages/rondo-stacks/src/session-bulk.ts',
+        'packages/rondo-stacks/src/session-print.ts',
+        'packages/rondo-stacks/src/session-transactions.ts',
+      ]),
+    )
+    expect(sessionControllerFiles().filter((file) => isTest(file))).toEqual([])
+    expect(checkSessionControllerRetiredSymbols()).toEqual([])
+    const file = 'packages/rondo-stacks/src/session-negative-fixture.ts'
+    const fixtures: readonly [string, string][] = [
+      ['#effectScopeId', 'class C { #effectScopeId = 1 }'],
+      ['::mcu:', "const scope = 'stack::mcu:00030'"],
+      ['::mcu:', 'const scope = `${stack}::mcu:${mcu}`'],
+      ['dismissRecoveredBulk', 'class C { dismissRecoveredBulk() {} }'],
+      ['resolveHostIdentity', 'export function resolveHostIdentity() {}'],
+      ['#activeHostIdentity', 'class C { run() { return this.#activeHostIdentity } }'],
+      ['#runPrintZpl', 'class C { #runPrintZpl() {} }'],
+      ['#runPrintLabel', 'class C { run() { this.#runPrintLabel() } }'],
+      ['matchesOwnerIdentity', 'class C { matchesOwnerIdentity() {} }'],
+      ['#matchesOwnerIdentity', 'class C { #matchesOwnerIdentity() {} }'],
+      ['#resolveAckVerdict', 'class C { #resolveAckVerdict() {} }'],
+      ['#acknowledgingReconcileToken', 'class C { #acknowledgingReconcileToken = 1 }'],
+      ['#isCurrentScopeEpoch', 'class C { #isCurrentScopeEpoch() {} }'],
+      ['#sessionEpoch', 'class C { run(e) { return e === this.#sessionEpoch } }'],
+    ]
+    for (const [symbol, source] of fixtures) {
+      expect(sessionRetiredSymbolViolations(file, source), source).toEqual([
+        `${file}: retired "${symbol}" is forbidden in session controllers`,
+      ])
+    }
+    expect(
+      sessionRetiredSymbolViolations(file, '// ::mcu: and #runPrintZpl stay retired\nexport {}'),
+    ).toEqual([])
+  })
+
+  it('states the R10.6 class-guard rule in AGENTS.md', () => {
+    expect(readFileSync('AGENTS.md', 'utf8')).toContain(
+      "Every defect fix names its defect class and adds or extends that class's mechanical guard",
+    )
+  })
+
   it('enforces one sampler-port drag entry point with no legacy drag API', () => {
     expect(checkSingleDragEntryPoint()).toEqual([])
     expect(
