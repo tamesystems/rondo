@@ -167,23 +167,24 @@ describe('Studio Slice 3B-2: inline description clear, Escape propagation, rail 
     document.body.innerHTML = ''
   })
 
-  it('exposes each full outline label on hover, including fields and workflow sections', () => {
+  it('exposes each full outline label on hover, including fields and workflow sections', async () => {
     const studio = mountStudio(makeSpec(), { initialPanel: 'outline' })
     cleanups.push(studio.dispose)
     const rail = studio.container.querySelector('aside[aria-label="App outline and resources"]')!
     const labels = Array.from(rail.querySelectorAll('button span'))
-    for (const text of [
-      'Card Alpha',
-      'Form (1)',
-      'Item Number',
-      'Search',
-      'Reactive Resources',
-      'App settings & targets',
-    ]) {
+    for (const text of ['Card Alpha', 'Form (1)', 'Item Number', 'Search', 'Reactive Resources']) {
       const label = labels.find((node) => node.textContent === text && !node.firstElementChild)
       expect(label, text).toBeDefined()
       expect(label?.getAttribute('title'), text).toBe(text)
     }
+    const settingsBtn = Array.from(rail.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'App settings & targets',
+    )
+    expect(settingsBtn).toBeDefined()
+    settingsBtn!.dispatchEvent(new Event('focusin', { bubbles: true }))
+    await Promise.resolve()
+    expect(rail.querySelector('[role="tooltip"]')?.textContent).toBe('App settings & targets')
+    settingsBtn!.dispatchEvent(new Event('focusout', { bubbles: true }))
   })
 
   it('AT1: clears card description when inline edit is submitted blank or blurred', () => {

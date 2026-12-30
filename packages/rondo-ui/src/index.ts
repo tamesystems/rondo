@@ -131,7 +131,7 @@ export {
   type ToggleButtonTone,
   type ToggleButtonVariant,
 } from './ToggleButton.tsx'
-export { Tooltip, type TooltipAlign, type TooltipProps } from './Tooltip.tsx'
+export { Tooltip, type TooltipAlign, type TooltipPlacement, type TooltipProps } from './Tooltip.tsx'
 export {
   button,
   card,

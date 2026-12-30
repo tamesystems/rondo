@@ -13,7 +13,9 @@ import {
   Icon,
   muted,
   StatusBadge,
+  Tooltip,
   type IconName,
+  type TooltipAlign,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
@@ -204,6 +206,31 @@ function renderPhase20OutlineSection(
   )
 }
 
+function renderRailToolButton(options: {
+  readonly label: string
+  readonly icon: IconName
+  readonly iconColor: string
+  readonly align: TooltipAlign
+  readonly selected?: boolean | undefined
+  readonly wideOnly?: boolean | undefined
+  readonly onPress: () => void
+}): RemixNode {
+  const { label, icon, iconColor, align, selected, wideOnly, onPress } = options
+  const content = (
+    <Tooltip label={label} placement="top" align={align}>
+      <button
+        type="button"
+        aria-current={selected ? 'true' : undefined}
+        mix={[railToolBtn, selected ? railItemSelected : undefined, on('click', onPress)]}
+      >
+        <Icon name={icon} size={14} color={iconColor} />
+        <span mix={railLabel}>{label}</span>
+      </button>
+    </Tooltip>
+  )
+  return wideOnly ? <span mix={railToolWide}>{content}</span> : content
+}
+
 function renderRailToolsFooter(props: StudioOutlineRailProps): RemixNode {
   const {
     selection,
@@ -219,61 +246,56 @@ function renderRailToolsFooter(props: StudioOutlineRailProps): RemixNode {
   return (
     <div mix={railFooter}>
       <div mix={railHeading}>App tools</div>
-      <button
-        type="button"
-        title="App settings & targets"
-        aria-current={selection.kind === 'stack' ? 'true' : undefined}
-        mix={[
-          railToolBtn,
-          selection.kind === 'stack' ? railItemSelected : undefined,
-          on('click', () => onSelect({ kind: 'stack' })),
-        ]}
-      >
-        <Icon name="sliders" size={14} color={color.textSecondary} />
-        {renderRailLabel('App settings & targets')}
-      </button>
-      <button
-        type="button"
-        title="Publish to Rondo Player"
-        mix={[railToolBtn, on('click', onOpenPublish)]}
-      >
-        <Icon name="cloudUpload" size={14} color={color.brand} />
-        {renderRailLabel('Publish to Rondo Player')}
-      </button>
-      {onAddDataService ? (
-        <button
-          type="button"
-          title="Add JDE table / view"
-          mix={[railToolBtn, railToolWide, on('click', onAddDataService)]}
-        >
-          <Icon name="database" size={14} color={color.textSecondary} />
-          {renderRailLabel('Add JDE table / view')}
-        </button>
-      ) : null}
-      {onOpenDriftCheck ? (
-        <button
-          type="button"
-          title="Check read-only calls"
-          mix={[railToolBtn, on('click', onOpenDriftCheck)]}
-        >
-          <Icon name="activity" size={14} color={color.textSecondary} />
-          {renderRailLabel('Check read-only calls')}
-        </button>
-      ) : null}
-      <button
-        type="button"
-        title="Saved snapshots"
-        mix={[railToolBtn, on('click', onOpenSnapshots)]}
-      >
-        <Icon name="history" size={14} color={color.textSecondary} />
-        {renderRailLabel('Saved snapshots')}
-      </button>
-      {onOpenCopilot ? (
-        <button type="button" title="AI Co-Pilot" mix={[railToolBtn, on('click', onOpenCopilot)]}>
-          <Icon name="sparkles" size={14} color={color.brand} />
-          {renderRailLabel('AI Co-Pilot')}
-        </button>
-      ) : null}
+      {renderRailToolButton({
+        label: 'App settings & targets',
+        icon: 'sliders',
+        iconColor: color.textSecondary,
+        align: 'start',
+        selected: selection.kind === 'stack',
+        onPress: () => onSelect({ kind: 'stack' }),
+      })}
+      {renderRailToolButton({
+        label: 'Publish to Rondo Player',
+        icon: 'cloudUpload',
+        iconColor: color.brand,
+        align: 'start',
+        onPress: onOpenPublish,
+      })}
+      {onAddDataService
+        ? renderRailToolButton({
+            label: 'Add JDE table / view',
+            icon: 'database',
+            iconColor: color.textSecondary,
+            align: 'center',
+            wideOnly: true,
+            onPress: onAddDataService,
+          })
+        : null}
+      {onOpenDriftCheck
+        ? renderRailToolButton({
+            label: 'Check read-only calls',
+            icon: 'activity',
+            iconColor: color.textSecondary,
+            align: 'center',
+            onPress: onOpenDriftCheck,
+          })
+        : null}
+      {renderRailToolButton({
+        label: 'Saved snapshots',
+        icon: 'history',
+        iconColor: color.textSecondary,
+        align: 'center',
+        onPress: onOpenSnapshots,
+      })}
+      {onOpenCopilot
+        ? renderRailToolButton({
+            label: 'AI Co-Pilot',
+            icon: 'sparkles',
+            iconColor: color.brand,
+            align: 'center',
+            onPress: onOpenCopilot,
+          })
+        : null}
       <div mix={aiToolRow}>
         <button
           type="button"
@@ -395,7 +417,7 @@ const rail = css({
   borderRight: `1px solid ${color.border}`,
   minWidth: 0,
   minHeight: 0,
-  overflow: 'hidden',
+  overflow: 'visible',
 })
 
 const railScrollArea = css({
@@ -411,6 +433,7 @@ const railScrollArea = css({
 })
 
 const railFooter = css({
+  position: 'relative',
   display: 'grid',
   gap: '2px',
   padding: '8px 10px 10px',
@@ -421,7 +444,7 @@ const railFooter = css({
   [SHORT_WINDOW]: { display: 'flex', '& > div': { display: 'none !important' } },
 })
 
-const railToolWide = css({ [SHORT_WINDOW]: { display: 'none' } })
+const railToolWide = css({ display: 'grid', [SHORT_WINDOW]: { display: 'none' } })
 
 const railToolBtn = css({
   appearance: 'none',

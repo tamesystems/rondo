@@ -4,12 +4,15 @@ import { requestRender } from './render.ts'
 import { color, elevation, font, typeScale, zIndex } from './styles.ts'
 
 export type TooltipAlign = 'center' | 'start' | 'end'
+export type TooltipPlacement = 'bottom' | 'top'
 
 export interface TooltipProps {
   /** Short plain-English tooltip label shown on hover and keyboard focus. */
   readonly label: string
   /** Optional keyboard shortcut keycap(s), e.g. `⌘Z` or `Ctrl+Z`. */
   readonly shortcut?: string | undefined
+  /** Vertical placement relative to the trigger (use `'top'` near bottom panel edges). */
+  readonly placement?: TooltipPlacement | undefined
   /** Horizontal alignment relative to the trigger (use `'end'` near right panel edges). */
   readonly align?: TooltipAlign | undefined
   readonly children: RemixNode
@@ -57,7 +60,8 @@ export function Tooltip(handle: Handle<TooltipProps>) {
   handle.signal.addEventListener('abort', clearTimer)
 
   return () => {
-    const { label, shortcut, align = 'center', children } = handle.props
+    const { label, shortcut, placement = 'bottom', align = 'center', children } = handle.props
+    const placementStyle = placementStyles[placement]
     const alignStyle = alignStyles[align]
     return (
       <span
@@ -76,7 +80,7 @@ export function Tooltip(handle: Handle<TooltipProps>) {
       >
         {children}
         {open ? (
-          <span role="tooltip" mix={[tooltipBubble, alignStyle]}>
+          <span role="tooltip" mix={[tooltipBubble, placementStyle, alignStyle]}>
             <span>{label}</span>
             {shortcut ? <kbd mix={kbdChip}>{shortcut}</kbd> : null}
           </span>
@@ -94,7 +98,6 @@ const tooltipWrap = css({
 
 const tooltipBubble = css({
   position: 'absolute',
-  top: 'calc(100% + 6px)',
   zIndex: zIndex.tooltip,
   display: 'inline-flex',
   alignItems: 'center',
@@ -113,10 +116,28 @@ const tooltipBubble = css({
     position: 'absolute',
     left: 0,
     right: 0,
-    top: '-8px',
     height: '8px',
   },
 })
+
+const tooltipBottom = css({
+  top: 'calc(100% + 6px)',
+  '&::before': {
+    top: '-8px',
+  },
+})
+
+const tooltipTop = css({
+  bottom: 'calc(100% + 6px)',
+  '&::before': {
+    bottom: '-8px',
+  },
+})
+
+const placementStyles = {
+  bottom: tooltipBottom,
+  top: tooltipTop,
+} as const
 
 const tooltipCenter = css({
   left: '50%',

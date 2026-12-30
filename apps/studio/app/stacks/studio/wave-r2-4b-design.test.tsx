@@ -528,10 +528,20 @@ describe('R2-4b AT5: Outline, Co-Pilot, command palette and block labels use pla
     ])
   })
 
-  it('gives each icon-row tool a tooltip that names it', () => {
+  it('gives each icon-row tool a hover/focus tooltip popover that names it', async () => {
     const { footer } = rail()
-    const tools = [...footer.querySelectorAll(':scope > button')]
-    expect(tools.map((el) => el.getAttribute('title'))).toEqual([
+    const tools = [...footer.querySelectorAll('button')].slice(0, 6)
+    const titles: string[] = []
+    for (const el of tools) {
+      expect(el.hasAttribute('title')).toBe(false)
+      el.dispatchEvent(new Event('focusin', { bubbles: true }))
+      await Promise.resolve()
+      const tip = footer.querySelector('[role="tooltip"]')
+      titles.push(tip?.textContent ?? '')
+      el.dispatchEvent(new Event('focusout', { bubbles: true }))
+      await Promise.resolve()
+    }
+    expect(titles).toEqual([
       'App settings & targets',
       'Publish to Rondo Player',
       'Add JDE table / view',
@@ -764,7 +774,7 @@ describe('R3-3 AT4: Design panels and accessible names say app, not Stack', () =
     )
     const settings = container.querySelector<HTMLElement>('button[aria-current="true"]')
     expect(settings?.textContent).toBe('App settings & targets')
-    expect(settings?.title).toBe('App settings & targets')
+    settings?.dispatchEvent(new Event('focusin', { bubbles: true }))
     expect(stackWords(container)).toEqual([])
   })
 

@@ -520,29 +520,42 @@ describe('R2-4b AT5: Outline tools and Co-Pilot in real Chromium', () => {
     container.querySelector('aside[aria-label="App outline and resources"]')!
       .lastElementChild as HTMLElement
 
-  it('collapses the outline tools to one row of 5 icon buttons at 820px tall and below', async () => {
+  it('collapses the outline tools to one row of 5 icon buttons at 820px tall and below with upward hover popovers', async () => {
     await page.viewport(1280, 820)
     const { container } = mountStudio({})
     await nextFrames()
     const footer = footerOf(container)
     const visible = [...footer.querySelectorAll<HTMLElement>('button')].filter(shown)
-    expect(visible.map((el) => el.getAttribute('title'))).toEqual([
+    const expectedLabels = [
       'App settings & targets',
       'Publish to Rondo Player',
       'Check read-only calls',
       'Saved snapshots',
       'AI Co-Pilot',
-    ])
+    ]
+    expect(visible.map((el) => el.textContent)).toEqual(expectedLabels)
     const tops = new Set(visible.map((el) => Math.round(el.getBoundingClientRect().top)))
     expect(tops.size).toBe(1)
-    for (const el of visible) {
+    for (let i = 0; i < visible.length; i += 1) {
+      const el = visible[i]!
       const rect = el.getBoundingClientRect()
       expect(rect.width).toBeLessThanOrEqual(36)
       expect(rect.width).toBeGreaterThanOrEqual(24)
       expect(el.querySelector('svg')!.getBoundingClientRect().width).toBeGreaterThan(8)
       // The name stays in the accessibility tree while only the icon shows.
-      expect(el.textContent).toBe(el.getAttribute('title'))
       expect(el.querySelector('span')!.getBoundingClientRect().width).toBeLessThanOrEqual(1)
+      // Hover/focus opens a styled upward tooltip popover with the title inside the viewport.
+      el.dispatchEvent(new Event('focusin', { bubbles: true }))
+      await nextFrames()
+      const tip = footer.querySelector<HTMLElement>('[role="tooltip"]')
+      expect(tip?.textContent).toBe(expectedLabels[i])
+      const tipRect = tip!.getBoundingClientRect()
+      expect(tipRect.bottom).toBeLessThanOrEqual(rect.top)
+      expect(tipRect.left).toBeGreaterThanOrEqual(0)
+      expect(tipRect.right).toBeLessThanOrEqual(window.innerWidth)
+      expect(tipRect.top).toBeGreaterThanOrEqual(0)
+      el.dispatchEvent(new Event('focusout', { bubbles: true }))
+      await nextFrames()
     }
     expect(footer.getBoundingClientRect().height).toBeLessThanOrEqual(48)
     expect(shown(footer.firstElementChild!)).toBe(false)

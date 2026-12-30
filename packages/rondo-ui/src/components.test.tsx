@@ -290,6 +290,23 @@ describe('@tamesystems/rondo-ui components', () => {
     await vi.waitFor(() => {
       expect(el.querySelector('[role="tooltip"]')).toBeNull()
     })
+
+    const topEl = mount(
+      <Tooltip label="Saved snapshots" placement="top" align="start">
+        <Button size="sm" variant="ghost">
+          History
+        </Button>
+      </Tooltip>,
+    )
+    const topWrap = topEl.querySelector('span')!
+    topWrap.dispatchEvent(new Event('focusin', { bubbles: true }))
+    await vi.waitFor(() => {
+      expect(topEl.querySelector('[role="tooltip"]')?.textContent).toBe('Saved snapshots')
+    })
+    topWrap.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await vi.waitFor(() => {
+      expect(topEl.querySelector('[role="tooltip"]')).toBeNull()
+    })
   })
 
   it('TextField masks secrets when type="password" and fields wire aria-describedby', () => {
