@@ -1,3 +1,5 @@
+import { assert } from '@tamesystems/rondo-host'
+
 import { createBrowserZip, type BrowserZipEntry } from './browser-zip.ts'
 export {
   pushIgnitionProjectToGateway,
@@ -371,13 +373,30 @@ export function findNativePerspectiveUnsupportedReasons(
   return reasons
 }
 
+function jythonUnicodeLiteral(value: string): string {
+  // JSON handles quotes, backslashes and ASCII controls. Jython needs a Unicode
+  // literal with one escape per non-ASCII code point, including supplementary characters.
+  const ascii = JSON.stringify(value).replaceAll(/[\u007f-\u{10ffff}]/gu, (character) => {
+    const codePoint = character.codePointAt(0)
+    assert(codePoint !== undefined, 'A matched character must have a code point.')
+    const hex = codePoint.toString(16)
+    return codePoint <= 0xffff ? `\\u${hex.padStart(4, '0')}` : `\\U${hex.padStart(8, '0')}`
+  })
+  return `u${ascii}`
+}
+
 function buildNativeButtonJythonScript(
   button: Record<string, unknown>,
   spec: IgnitionExportSpecLike,
 ): string {
   const requiredTagPaths = Object.entries(spec.tags ?? {})
     .filter(([, tag]) => tag.mode === 'read' && tag.requireGoodQuality !== false)
-    .map(([key, tag]) => tag.defaultPath?.trim() || `[default]E1Stacks/${spec.meta.id}/${key}`)
+    .map(([key, tag]) =>
+      jythonUnicodeLiteral(
+        tag.defaultPath?.trim() ? tag.defaultPath : `[default]E1Stacks/${spec.meta.id}/${key}`,
+      ),
+    )
+  const paths = `[${requiredTagPaths.join(', ')}]`
   const rawActions = Array.isArray(button.actions) ? button.actions : []
   const callAction = rawActions.find(
     (entry): entry is Record<string, unknown> =>
@@ -388,9 +407,9 @@ function buildNativeButtonJythonScript(
   const bindingKey = typeof callAction?.binding === 'string' ? callAction.binding : ''
   const orchName = spec.orchestrations?.[bindingKey]?.name ?? bindingKey
   if (orchName !== '') {
-    return `\ta = self.view.custom.get("aisBaseUrl", "")\n\te1_stacks.safety.invoke_safe_mutation(a, ${JSON.stringify(orchName)}, {}, ${JSON.stringify(requiredTagPaths)})\n`
+    return `\ta = self.view.custom.get("aisBaseUrl", "")\n\te1_stacks.safety.invoke_safe_mutation(a, ${jythonUnicodeLiteral(orchName)}, {}, ${paths})\n`
   }
-  return `\te1_stacks.safety.check_required_tags_good(${JSON.stringify(requiredTagPaths)})\n`
+  return `\te1_stacks.safety.check_required_tags_good(${paths})\n`
 }
 
 function compileNativePerspectiveBlock(
@@ -509,7 +528,8 @@ function buildNativePerspectiveViewJson(spec: IgnitionExportSpecLike): string {
   return `${JSON.stringify(view, null, 2)}\n`
 }
 
-const JYTHON_HOOKS_PY = `# Auto-generated JD Edwards E1 Stacks Perspective event hooks (Ignition 8.3).
+const JYTHON_HOOKS_PY = `# -*- coding: utf-8 -*-
+# Auto-generated JD Edwards E1 Stacks Perspective event hooks (Ignition 8.3).
 # Customize these functions to drive plant-floor stack lights, alarm journals, or MES audit logs.
 
 import system
@@ -526,13 +546,13 @@ def handle_mutation_success(component, event):
 def handle_mutation_unconfirmed(component, event):
 \t"""Called when a JDE write settles to Unconfirmed (HTTP 5xx, timeout, or WARNING)."""
 \torch = event.get("orchestration", "")
-\tLOGGER.warn("JDE mutation UNCONFIRMED — operator reconciliation required: %s" % orch)
+\tLOGGER.warn(u"JDE mutation UNCONFIRMED — operator reconciliation required: %s" % orch)
 
 
 def handle_mutation_failure(component, event):
 \t"""Called when JD Edwards rejects a write or OPC-UA tag quality gate blocks dispatch."""
 \torch = event.get("orchestration", "")
-\tLOGGER.warn("JDE mutation rejected/blocked: %s — %s" % (orch, event.get("message", "")))
+\tLOGGER.warn(u"JDE mutation rejected/blocked: %s — %s" % (orch, event.get("message", "")))
 `
 
 function buildIgnitionProjectReadme(options: {

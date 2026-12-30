@@ -1,7 +1,9 @@
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import * as fc from 'fast-check'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -16,6 +18,7 @@ import {
   bakeIgnitionProjectBrowserZip,
   buildIgnitionProjectFiles,
   pushIgnitionProjectToGateway,
+  type IgnitionProjectOptions,
 } from '../packages/rondo-packager/src/ignition-project.ts'
 import {
   compileIgnitionProjectPushIntent,
@@ -29,6 +32,227 @@ import { ejectStack, parseEjectArgs } from './eject-stack.ts'
 import { bakeIgnitionStackProject } from './ignition-generators.ts'
 
 const tempDirs: string[] = []
+
+const HOOKS_PATH = 'ignition/script-python/e1_stacks/hooks/code.py'
+const SAFETY_PATH = 'ignition/script-python/e1_stacks/safety/code.py'
+const VIEW_PATH = 'com.inductiveautomation.perspective/views/E1Stacks/fixture/view.json'
+const GOLDEN_DIR = join(import.meta.dirname, '../fixtures/ignition-golden')
+
+function fixtureOptions({
+  title = 'Line 1 — Completion',
+  label = 'Complete "work order"',
+  orchestration = 'Compléter 😀',
+  tagPath = '[default]Ligne/État',
+} = {}): IgnitionProjectOptions {
+  return {
+    version: '1.2.0',
+    projectName: 'Line1_Completion',
+    spec: {
+      version: 1,
+      meta: { id: 'fixture', title },
+      orchestrations: { complete: { name: orchestration, mode: 'mutation' } },
+      tags: {
+        ready: { label: 'Ready', mode: 'read', defaultPath: tagPath },
+        fallback: { label: 'Interlock', mode: 'read' },
+        optional: { label: 'Optional', mode: 'read', requireGoodQuality: false },
+        output: { label: 'Output', mode: 'write' },
+      },
+      cards: [
+        {
+          blocks: [
+            {
+              kind: 'form',
+              id: 'completion',
+              fields: [],
+              actions: [
+                {
+                  id: 'complete',
+                  label,
+                  actions: [{ type: 'callOrchestration', binding: 'complete' }],
+                },
+                { id: 'check', label: 'Check readiness', actions: [] },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  }
+}
+
+const INSPECT_JYTHON = String.raw`
+import ast
+import json
+import sys
+from types import SimpleNamespace
+
+data = json.load(sys.stdin)
+for path, source in data["modules"]:
+    ast.parse(source.encode("utf-8"), filename=path)
+
+calls = []
+def record_mutation(_url, name, _payload, paths):
+    calls.append(["mutation", name, paths])
+def record_check(paths):
+    calls.append(["check", paths])
+
+for path, script in data["events"]:
+    tree = ast.parse("def runAction(self, event):\n" + script, filename=path)
+    if data["evaluate"]:
+        # Python 3 treats bare literals as Unicode. Jython 2.7 requires the u prefix.
+        # Encoding also rejects surrogate-pair escapes in place of a single code point.
+        script.encode("ascii")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value not in ("aisBaseUrl", ""):
+                assert node.kind == "u", "Expected a Python 2 Unicode literal: " + repr(node.value)
+                node.value.encode("utf-8")
+        scope = {"e1_stacks": SimpleNamespace(safety=SimpleNamespace(
+            invoke_safe_mutation=record_mutation, check_required_tags_good=record_check))}
+        exec(compile(tree, path, "exec"), scope)
+        scope["runAction"](SimpleNamespace(view=SimpleNamespace(custom={})), None)
+
+print(json.dumps(calls))
+`
+
+function getInlineScripts(value: unknown, path = 'view.json'): [string, string][] {
+  if (typeof value !== 'object' || value === null) {
+    return []
+  }
+  return Object.entries(value).flatMap(([key, child]: [string, unknown]) => {
+    const childPath = `${path}.${key}`
+    if (
+      key === 'config' &&
+      child &&
+      typeof child === 'object' &&
+      'script' in child &&
+      typeof child.script === 'string'
+    ) {
+      return [[`${childPath}.script`, child.script]]
+    }
+    return getInlineScripts(child, childPath)
+  })
+}
+
+function inspectJython(projects: readonly Readonly<Record<string, string>>[], evaluate = false) {
+  const files = projects.flatMap((project) => Object.entries(project))
+  const modules = files.filter(([path]) => path.endsWith('.py'))
+  const events = files.flatMap(([path, source]) =>
+    path.endsWith('/view.json') ? getInlineScripts(JSON.parse(source), path) : [],
+  )
+  const python = process.platform === 'win32' ? 'python' : 'python3'
+  const run = spawnSync(python, ['-c', INSPECT_JYTHON], {
+    input: JSON.stringify({ modules, events, evaluate }),
+    encoding: 'utf8',
+    timeout: 5000,
+  })
+  if (run.error) {
+    throw run.error
+  }
+  return run
+}
+
+describe('R13.A4 generated Ignition files', () => {
+  it('parses every generated Jython module and inline event and rejects invalid syntax', () => {
+    const baked = buildIgnitionProjectFiles(fixtureOptions())
+    const native = buildIgnitionProjectFiles({ ...fixtureOptions(), nativePerspectiveOnly: true })
+    expect(baked[HOOKS_PATH]).toBeDefined()
+    expect(native[SAFETY_PATH]).toBeDefined()
+    expect(getInlineScripts(JSON.parse(baked[VIEW_PATH]!))).toHaveLength(3)
+    expect(getInlineScripts(JSON.parse(native[VIEW_PATH]!))).toHaveLength(2)
+    const valid = inspectJython([baked, native])
+    expect(valid.stderr).toBe('')
+    expect(valid.status).toBe(0)
+
+    const invalid = inspectJython([
+      { ...native, [SAFETY_PATH]: native[SAFETY_PATH] + '\ndef ):\n' },
+    ])
+    expect(invalid.status).toBe(1)
+    expect(invalid.stderr).toContain(SAFETY_PATH)
+    expect(invalid.stderr).toContain('SyntaxError')
+
+    const invalidView = native[VIEW_PATH]!.replace(
+      'invoke_safe_mutation(a,',
+      'invoke_safe_mutation(,',
+    )
+    expect(invalidView).not.toBe(native[VIEW_PATH])
+    const invalidEvent = inspectJython([{ ...native, [VIEW_PATH]: invalidView }])
+    expect(invalidEvent.status).toBe(1)
+    expect(invalidEvent.stderr).toContain('onActionPerformed.config.script')
+    expect(invalidEvent.stderr).toContain('SyntaxError')
+  })
+
+  it('matches the committed Ignition project, hooks, safety and view golden files', async () => {
+    const baked = buildIgnitionProjectFiles(fixtureOptions())
+    const native = buildIgnitionProjectFiles({ ...fixtureOptions(), nativePerspectiveOnly: true })
+    await expect(native['project.json']).toMatchFileSnapshot(join(GOLDEN_DIR, 'project.json'))
+    await expect(baked[HOOKS_PATH]).toMatchFileSnapshot(join(GOLDEN_DIR, 'hooks/code.py'))
+    await expect(native[SAFETY_PATH]).toMatchFileSnapshot(join(GOLDEN_DIR, 'safety/code.py'))
+    await expect(baked[VIEW_PATH]).toMatchFileSnapshot(join(GOLDEN_DIR, 'baked/view.json'))
+    await expect(native[VIEW_PATH]).toMatchFileSnapshot(join(GOLDEN_DIR, 'native/view.json'))
+  })
+
+  it('round-trips generated view text and Jython orchestration arguments under Unicode escaping', async () => {
+    const special = [
+      '"',
+      "'",
+      '"""',
+      "'''",
+      '\\',
+      '\\u00e9',
+      '\\U0001f600',
+      '\n',
+      '\r',
+      '\t',
+      '\x00',
+      '\x1f',
+      'é',
+      '😀',
+      '\u2028',
+    ]
+    const text = fc
+      .array(fc.oneof(fc.constantFrom(...special), fc.string({ unit: 'binary', maxLength: 5 })), {
+        minLength: 1,
+        maxLength: 10,
+      })
+      .map((parts) => parts.join(''))
+
+    const batch = fc.array(fc.tuple(text, text, text, text), { minLength: 8, maxLength: 8 })
+    const sample = special.join('')
+    await fc.assert(
+      fc.property(batch, (cases) => {
+        const expectedCalls: unknown[] = []
+        const projects = cases.map(([title, label, name, path]) => {
+          const orchestration = 'Run' + name
+          const tagPath = '[default]Line/' + path
+          const files = buildIgnitionProjectFiles({
+            ...fixtureOptions({ title, label, orchestration, tagPath }),
+            nativePerspectiveOnly: true,
+          })
+          const view = JSON.parse(files[VIEW_PATH]!) as {
+            root: {
+              children: { props: { text?: string }; children?: { props: { text: string } }[] }[]
+            }
+          }
+          expect(view.root.children[0]?.props.text).toBe(title)
+          expect(view.root.children[1]?.children?.[0]?.props.text).toBe(label)
+          const paths = [tagPath, '[default]E1Stacks/fixture/fallback']
+          expectedCalls.push(['mutation', orchestration, paths], ['check', paths])
+          return files
+        })
+
+        const evaluated = inspectJython(projects, true)
+        expect(evaluated.status, evaluated.stderr).toBe(0)
+        const calls: unknown = JSON.parse(evaluated.stdout)
+        expect(calls).toEqual(expectedCalls)
+      }),
+      {
+        seed: 1304,
+        numRuns: 12,
+        examples: [[[[sample, sample, sample, sample + ' ']]]],
+      },
+    )
+  })
+})
 
 afterEach(() => {
   while (tempDirs.length > 0) {

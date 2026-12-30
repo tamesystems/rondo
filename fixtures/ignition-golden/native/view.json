@@ -1,0 +1,101 @@
+{
+  "custom": {
+    "stackId": "fixture",
+    "exporter": "rondo-native-perspective-only"
+  },
+  "params": {},
+  "props": {
+    "defaultSize": {
+      "width": 1280,
+      "height": 800
+    }
+  },
+  "root": {
+    "type": "ia.container.flex",
+    "meta": {
+      "name": "root"
+    },
+    "props": {
+      "direction": "column",
+      "style": {
+        "height": "100%",
+        "width": "100%",
+        "padding": "16px",
+        "gap": "12px"
+      }
+    },
+    "children": [
+      {
+        "type": "ia.display.label",
+        "meta": {
+          "name": "StackTitle"
+        },
+        "props": {
+          "text": "Line 1 — Completion",
+          "style": {
+            "fontSize": "20px",
+            "fontWeight": "700",
+            "marginBottom": "12px"
+          }
+        }
+      },
+      {
+        "type": "ia.container.flex",
+        "meta": {
+          "name": "Form_completion"
+        },
+        "props": {
+          "direction": "column",
+          "style": {
+            "padding": "12px",
+            "gap": "8px"
+          }
+        },
+        "children": [
+          {
+            "type": "ia.input.button",
+            "meta": {
+              "name": "Btn_complete"
+            },
+            "props": {
+              "text": "Complete \"work order\"",
+              "primary": false
+            },
+            "events": {
+              "component": {
+                "onActionPerformed": {
+                  "config": {
+                    "script": "\ta = self.view.custom.get(\"aisBaseUrl\", \"\")\n\te1_stacks.safety.invoke_safe_mutation(a, u\"Compl\\u00e9ter \\U0001f600\", {}, [u\"[default]Ligne/\\u00c9tat\", u\"[default]E1Stacks/fixture/fallback\"])\n"
+                  },
+                  "scope": "G",
+                  "type": "script"
+                }
+              }
+            }
+          },
+          {
+            "type": "ia.input.button",
+            "meta": {
+              "name": "Btn_check"
+            },
+            "props": {
+              "text": "Check readiness",
+              "primary": false
+            },
+            "events": {
+              "component": {
+                "onActionPerformed": {
+                  "config": {
+                    "script": "\te1_stacks.safety.check_required_tags_good([u\"[default]Ligne/\\u00c9tat\", u\"[default]E1Stacks/fixture/fallback\"])\n"
+                  },
+                  "scope": "G",
+                  "type": "script"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

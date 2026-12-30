@@ -1,0 +1,177 @@
+{
+  "custom": {},
+  "params": {},
+  "props": {
+    "defaultSize": {
+      "width": 1280,
+      "height": 800
+    }
+  },
+  "root": {
+    "type": "ia.container.flex",
+    "meta": {
+      "name": "root"
+    },
+    "props": {
+      "direction": "column",
+      "style": {
+        "height": "100%",
+        "width": "100%"
+      }
+    },
+    "children": [
+      {
+        "type": "e1.stacks.player",
+        "meta": {
+          "name": "E1StackPlayer"
+        },
+        "position": {
+          "grow": 1,
+          "shrink": 0,
+          "basis": "100%"
+        },
+        "props": {
+          "mode": "baked",
+          "stackId": "fixture",
+          "viewport": "hmi",
+          "theme": "light",
+          "connectionProfile": "default",
+          "bakedSpec": {
+            "version": 1,
+            "meta": {
+              "id": "fixture",
+              "title": "Line 1 — Completion"
+            },
+            "orchestrations": {
+              "complete": {
+                "name": "Compléter 😀",
+                "mode": "mutation"
+              }
+            },
+            "tags": {
+              "ready": {
+                "label": "Ready",
+                "mode": "read",
+                "defaultPath": "[default]Ligne/État"
+              },
+              "fallback": {
+                "label": "Interlock",
+                "mode": "read"
+              },
+              "optional": {
+                "label": "Optional",
+                "mode": "read",
+                "requireGoodQuality": false
+              },
+              "output": {
+                "label": "Output",
+                "mode": "write"
+              }
+            },
+            "cards": [
+              {
+                "blocks": [
+                  {
+                    "kind": "form",
+                    "id": "completion",
+                    "fields": [],
+                    "actions": [
+                      {
+                        "id": "complete",
+                        "label": "Complete \"work order\"",
+                        "actions": [
+                          {
+                            "type": "callOrchestration",
+                            "binding": "complete"
+                          }
+                        ]
+                      },
+                      {
+                        "id": "check",
+                        "label": "Check readiness",
+                        "actions": []
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "tagInputs": {
+            "ready": {
+              "value": null,
+              "quality": "Unknown",
+              "sourcePath": "[default]Ligne/État"
+            },
+            "fallback": {
+              "value": null,
+              "quality": "Unknown"
+            },
+            "optional": {
+              "value": null,
+              "quality": "Unknown"
+            }
+          },
+          "tagOutputs": {
+            "output": "[default]E1Stacks/output"
+          }
+        },
+        "propConfig": {
+          "props.theme": {
+            "binding": {
+              "type": "property",
+              "config": {
+                "path": "session.props.theme"
+              }
+            }
+          },
+          "props.tagInputs.ready.value": {
+            "binding": {
+              "type": "tag",
+              "config": {
+                "mode": "direct",
+                "tagPath": "[default]Ligne/État",
+                "fallbackDelay": 2.5
+              }
+            }
+          },
+          "props.tagInputs.ready.quality": {
+            "binding": {
+              "type": "tag",
+              "config": {
+                "mode": "direct",
+                "tagPath": "[default]Ligne/État.Quality",
+                "fallbackDelay": 2.5
+              }
+            }
+          }
+        },
+        "events": {
+          "component": {
+            "onMutationSuccess": {
+              "config": {
+                "script": "\te1_stacks.hooks.handle_mutation_success(self, event)\n"
+              },
+              "scope": "G",
+              "type": "script"
+            },
+            "onMutationUnconfirmed": {
+              "config": {
+                "script": "\te1_stacks.hooks.handle_mutation_unconfirmed(self, event)\n"
+              },
+              "scope": "G",
+              "type": "script"
+            },
+            "onMutationFailure": {
+              "config": {
+                "script": "\te1_stacks.hooks.handle_mutation_failure(self, event)\n"
+              },
+              "scope": "G",
+              "type": "script"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

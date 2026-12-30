@@ -196,13 +196,13 @@ export async function openStandaloneRuntimeEnv(options?: {
 `
 }
 
-function buildPackagedAppTsx(title: string, defaultAisUrl: string): string {
+function buildPackagedAppTsx(title: string, defaultAisUrl: string, deviceName: string): string {
   return `/** @jsxImportSource react */
 ${generatedImport('{ useState }', 'react')}
 
 ${generatedImport('{ connectAisRest, createAisTokenAuthClient, parseAisEndpoint, type EnterpriseOne }', '@tamesystems/rondo-host')}
 ${generatedImport('type { StackRuntimeEnv }', '@tamesystems/rondo-stacks/core')}
-${generatedImport('{ FullWidthActions, NativeButton, NativeStackRenderer, NativeTextField, NativeThemeProvider, WorkflowFrame }', '@tamesystems/rondo-ui-native')}
+${generatedImport('{ FullWidthActions, NativeButton, NativeStackRenderer, NativeTextField, NativeThemeProvider, Notice, WorkflowFrame }', '@tamesystems/rondo-ui-native')}
 ${generatedImport('{ STACK_SPEC }', './spec.ts')}
 ${generatedImport('{ openStandaloneRuntimeEnv }', './storage.ts')}
 
@@ -221,11 +221,11 @@ export function StandaloneAndroidApp() {
     setError(undefined)
     try {
       const baseUrl = parseAisEndpoint(aisUrl)
-      const auth = createAisTokenAuthClient({ baseUrl })
-      const session = await auth.signIn({ username: username.trim(), password, environment: environment.trim() })
+      const auth = createAisTokenAuthClient({ baseUrl, deviceName: ${JSON.stringify(deviceName)} })
+      const session = await auth.login({ username: username.trim(), password, environment: environment.trim() })
       const env = await openStandaloneRuntimeEnv()
       setRuntimeEnv(env)
-      setE1(connectAisRest({ baseUrl, auth, initialSession: session }))
+      setE1(connectAisRest({ auth: { mode: 'token', session } }))
     } catch (caught: unknown) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -238,7 +238,8 @@ export function StandaloneAndroidApp() {
       {e1 && runtimeEnv ? (
         <NativeStackRenderer spec={STACK_SPEC} enterpriseOne={e1} runtimeEnv={runtimeEnv} />
       ) : (
-        <WorkflowFrame title={${JSON.stringify(title)}} subtitle="Sign in to JD Edwards AIS" status={error}>
+        <WorkflowFrame title={${JSON.stringify(title)}} subtitle="Sign in to JD Edwards AIS">
+          {error ? <Notice message={error} title="Sign in failed" tone="danger" /> : null}
           <NativeTextField label="AIS URL" value={aisUrl} onChangeText={setAisUrl} />
           <NativeTextField label="Environment" value={environment} onChangeText={setEnvironment} />
           <NativeTextField label="User ID" value={username} onChangeText={setUsername} />
@@ -319,6 +320,10 @@ export function buildAndroidProjectFiles(
           'react-native': '0.89.1',
           'react-native-safe-area-context': '~5.11.1',
         },
+        devDependencies: {
+          '@types/react': '^19.3.4',
+          typescript: '^7.1.2',
+        },
       },
       null,
       2,
@@ -371,9 +376,11 @@ export function buildAndroidProjectFiles(
       {
         compilerOptions: {
           strict: true,
+          exactOptionalPropertyTypes: true,
           jsx: 'react-jsx',
           module: 'ESNext',
           moduleResolution: 'bundler',
+          allowImportingTsExtensions: true,
           noEmit: true,
           skipLibCheck: true,
         },
@@ -386,7 +393,11 @@ export function buildAndroidProjectFiles(
     'stack.json': `${JSON.stringify(androidSpec, null, 2)}\n`,
     'src/spec.ts': `${generatedImport('type { StackSpec }', '@tamesystems/rondo-stacks/core')}\n\n${generatedImport('rawSpec', '../stack.json')} with { type: 'json' }\n\nexport const STACK_SPEC = rawSpec as unknown as StackSpec\n`,
     'src/storage.ts': buildPackagedStorageTs(slug),
-    'src/App.tsx': buildPackagedAppTsx(androidSpec.meta.title, options.normalizedAisUrl),
+    'src/App.tsx': buildPackagedAppTsx(
+      androidSpec.meta.title,
+      options.normalizedAisUrl,
+      `${slug}-android`,
+    ),
     'index.ts': `${generatedImport('{ registerRootComponent }', 'expo')}\n\n${generatedImport('{ StandaloneAndroidApp }', './src/App.tsx')}\n\nregisterRootComponent(StandaloneAndroidApp)\n`,
     'README.md': `# ${androidSpec.meta.title} (Android Handheld)\n\n- Android Package: \`${pkg}\`\n- Scanner Preset: \`${options.scannerPreset}\`\n- Default AIS URL: ${options.normalizedAisUrl || 'Configured at sign-in'}\n\n## Build\n\n\`\`\`sh\npnpm install\npnpm --filter @tamesystems/rondo-${slug} prebuild\npnpm --filter @tamesystems/rondo-${slug} android\n\`\`\`\n`,
   }

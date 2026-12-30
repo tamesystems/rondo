@@ -570,7 +570,7 @@ export async function openStandaloneRuntimeEnv(): Promise<StackRuntimeEnv> {
 
 function buildStandaloneAppTsx(opts: AndroidProjectOptions, specImportPath: string): string {
   return `/** @jsxImportSource react */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import {
   connectAisRest,
@@ -591,6 +591,7 @@ import {
 } from '@tamesystems/rondo-ui-native'
 
 import { STACK_SPEC } from ${JSON.stringify(specImportPath)}
+import { openStandaloneRuntimeEnv } from './storage.ts'
 
 export interface StandaloneAndroidAppProps {
   readonly defaultAisBaseUrl?: string | undefined
@@ -601,15 +602,40 @@ export interface StandaloneAndroidAppProps {
 export function StandaloneAndroidApp({
   defaultAisBaseUrl = ${JSON.stringify(opts.defaultAisUrl)},
   enterpriseOne: providedEnterpriseOne,
-  runtimeEnv,
+  runtimeEnv: providedRuntimeEnv,
 }: StandaloneAndroidAppProps) {
   const [e1, setE1] = useState<EnterpriseOne | undefined>(providedEnterpriseOne)
+  const [deviceRuntimeEnv, setDeviceRuntimeEnv] = useState<StackRuntimeEnv | undefined>(undefined)
+  const runtimeEnv = providedRuntimeEnv ?? deviceRuntimeEnv
   const [baseUrl, setBaseUrl] = useState(defaultAisBaseUrl)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [environment, setEnvironment] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+
+  useEffect(() => {
+    if (e1 === undefined || runtimeEnv !== undefined) {
+      return
+    }
+    let active = true
+    void openStandaloneRuntimeEnv().then(
+      (env) => {
+        if (active) {
+          setDeviceRuntimeEnv(env)
+        }
+      },
+      (caught: unknown) => {
+        if (active) {
+          setError(caught instanceof Error ? caught.message : 'Unable to open device storage.')
+          setE1(undefined)
+        }
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [e1, runtimeEnv])
 
   const handleSignIn = async () => {
     setBusy(true)
@@ -635,7 +661,7 @@ export function StandaloneAndroidApp({
 
   return (
     <NativeThemeProvider>
-      {e1 === undefined ? (
+      {e1 === undefined || runtimeEnv === undefined ? (
         <WorkflowFrame subtitle="JD Edwards EnterpriseOne Handheld" title={STACK_SPEC.meta.title}>
           {error ? <Notice message={error} title="Sign in failed" tone="danger" /> : null}
           <Surface>
@@ -673,8 +699,8 @@ export function StandaloneAndroidApp({
             />
             <FullWidthActions>
               <NativeButton
-                busy={busy}
-                busyLabel="Signing in…"
+                busy={busy || e1 !== undefined}
+                busyLabel={e1 === undefined ? 'Signing in…' : 'Opening device storage…'}
                 fullWidth
                 label="Sign In"
                 onPress={() => void handleSignIn()}

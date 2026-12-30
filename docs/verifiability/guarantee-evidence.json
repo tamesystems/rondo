@@ -3447,6 +3447,22 @@
           {
             "file": "scripts/release.test.ts",
             "name": "a commit made while the checks run is not what gets released"
+          },
+          {
+            "file": "scripts/r13-a4-generated-code.test.ts",
+            "name": "typechecks the %s Android project with strict tsc and rejects a missing runtimeEnv"
+          },
+          {
+            "file": "scripts/ignition-generators.test.ts",
+            "name": "parses every generated Jython module and inline event and rejects invalid syntax"
+          },
+          {
+            "file": "scripts/ignition-generators.test.ts",
+            "name": "matches the committed Ignition project, hooks, safety and view golden files"
+          },
+          {
+            "file": "scripts/ignition-generators.test.ts",
+            "name": "round-trips generated view text and Jython orchestration arguments under Unicode escaping"
           }
         ],
         "steps": [
