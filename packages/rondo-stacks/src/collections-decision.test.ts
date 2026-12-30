@@ -9,6 +9,19 @@ import {
 } from './collections.ts'
 import { buildRowIdentityKey } from './identity-key.ts'
 
+type Outcome = { readonly returned: unknown } | { readonly threw: string; readonly message: string }
+
+// Records a throw as data so a wrong exception fails an assertion instead of crashing the test.
+function outcomeOf(run: () => unknown): Outcome {
+  try {
+    return { returned: run() }
+  } catch (caught: unknown) {
+    return caught instanceof Error
+      ? { threw: caught.name, message: caught.message }
+      : { threw: typeof caught, message: String(caught) }
+  }
+}
+
 describe('decideCollectionAction (pure Tier-0 decision kernel)', () => {
   it('handles clear with accurate changed flag', () => {
     expect(decideCollectionAction([], { op: 'clear' })).toEqual({
@@ -294,6 +307,187 @@ describe('decideCollectionAction (pure Tier-0 decision kernel)', () => {
     })
     expect(sparsePatch.changed).toBe(true)
     expect(sparsePatch.rows[0]).toEqual(rows[0])
+  })
+
+  it('returns failed and no-op edits as results instead of throwing', () => {
+    const rows = [{ item: 'A', qty: 'abc' }]
+    const notNumeric = 'Cannot sum non-numeric value for "qty".'
+    expect(
+      outcomeOf(() =>
+        decideCollectionAction(rows, {
+          op: 'upsert',
+          identity: ['item'],
+          mergeSumKeys: ['qty'],
+          incoming: { item: 'A', qty: 1 },
+        }),
+      ),
+    ).toEqual({
+      returned: { ok: false, rows, changed: false, matchedIndex: 0, error: notNumeric },
+    })
+    expect(
+      outcomeOf(() =>
+        decideCollectionAction(rows, {
+          op: 'patch',
+          predicateMatches: [true],
+          mergeSumKeys: ['qty'],
+          rowPatches: [{ qty: 1 }],
+        }),
+      ),
+    ).toEqual({ returned: { ok: false, rows, changed: false, error: notNumeric } })
+    expect(
+      outcomeOf(() =>
+        decideCollectionAction(rows, { op: 'append', identity: ['item'], incoming: { item: 'A' } }),
+      ),
+    ).toEqual({
+      returned: {
+        ok: false,
+        rows,
+        changed: false,
+        matchedIndex: 0,
+        error: 'That item is already in the list.',
+      },
+    })
+    expect(
+      outcomeOf(() => decideCollectionAction(rows, { op: 'remove', identity: ['item'] })),
+    ).toEqual({ returned: { ok: true, rows, changed: false } })
+    expect(
+      outcomeOf(() =>
+        decideCollectionAction(rows, {
+          op: 'remove',
+          identity: ['item'],
+          candidate: { item: 'A' },
+        }),
+      ),
+    ).toEqual({ returned: { ok: true, rows: [], changed: true } })
+  })
+
+  it('keeps prototype-polluting keys off the prototype chain of inserted, merged, and patched rows', () => {
+    const poisoned = () =>
+      Object.fromEntries([
+        ['__proto__', { polluted: true }],
+        ['item', 'A'],
+      ])
+    const inserted = decideCollectionAction([], {
+      op: 'append',
+      identity: ['item'],
+      incoming: poisoned(),
+    })
+    const merged = decideCollectionAction([{ item: 'A' }], {
+      op: 'upsert',
+      identity: ['item'],
+      incoming: poisoned(),
+    })
+    const patched = decideCollectionAction([{ item: 'A' }], {
+      op: 'patch',
+      predicateMatches: [true],
+      rowPatches: [poisoned()],
+    })
+    for (const result of [inserted, merged, patched]) {
+      expect(result.ok).toBe(true)
+      const row = result.rows[0] ?? {}
+      expect(Object.getPrototypeOf(row)).toBe(Object.prototype)
+      expect('polluted' in row).toBe(false)
+    }
+  })
+
+  it('names the failing sum key and reason in merge errors', () => {
+    const merge = (existing: unknown, incoming: unknown) =>
+      decideCollectionAction([{ item: 'A', qty: existing }], {
+        op: 'upsert',
+        identity: ['item'],
+        mergeSumKeys: ['qty'],
+        incoming: { item: 'A', qty: incoming },
+      })
+    expect(merge('abc', 1)).toEqual({
+      ok: false,
+      rows: [{ item: 'A', qty: 'abc' }],
+      changed: false,
+      matchedIndex: 0,
+      error: 'Cannot sum non-numeric value for "qty".',
+    })
+    expect(merge(Number.MAX_VALUE, Number.MAX_VALUE).error).toBe(
+      'Cannot sum non-finite value for "qty".',
+    )
+  })
+
+  it('validates identity and finiteness of patched rows after the edit, ignoring unmodified rows', () => {
+    const rows = [{ item: 'A' }, { item: 'B' }]
+    expect(
+      decideCollectionAction(rows, {
+        op: 'patch',
+        identity: ['item'],
+        predicateMatches: [false, true],
+        rowPatches: [{}, { item: 'A' }],
+      }),
+    ).toEqual({ ok: false, rows, changed: false, error: 'That item is already in the list.' })
+    expect(
+      decideCollectionAction(rows, {
+        op: 'patch',
+        identity: ['item'],
+        predicateMatches: [true],
+        rowPatches: [{ item: '  ' }],
+      }),
+    ).toEqual({
+      ok: false,
+      rows,
+      changed: false,
+      error: 'Item is missing required identity field(s): item.',
+    })
+
+    const existingRows = [
+      { item: '' },
+      { item: '' },
+      { item: 'A', qty: Number.POSITIVE_INFINITY },
+      { item: 'B' },
+    ]
+    expect(
+      decideCollectionAction(existingRows, {
+        op: 'patch',
+        identity: ['item'],
+        predicateMatches: [false, false, false, true],
+        rowPatches: [{}, {}, {}, { note: 'x' }],
+      }),
+    ).toEqual({
+      ok: true,
+      rows: [existingRows[0], existingRows[1], existingRows[2], { item: 'B', note: 'x' }],
+      changed: true,
+    })
+    expect(
+      decideCollectionAction(rows, {
+        op: 'patch',
+        identity: ['item'],
+        predicateMatches: [false, true],
+        rowPatches: [{}, { qty: Number.NaN }],
+      }).error,
+    ).toBe('Cannot store a non-finite value for "qty".')
+  })
+
+  it('rejects non-finite values merged into an existing row and reports the matched index', () => {
+    const rows = [{ item: 'A' }]
+    expect(
+      decideCollectionAction(rows, {
+        op: 'upsert',
+        identity: ['item'],
+        incoming: { item: 'A', qty: Number.NEGATIVE_INFINITY },
+      }),
+    ).toEqual({
+      ok: false,
+      rows,
+      changed: false,
+      matchedIndex: 0,
+      error: 'Cannot store a non-finite value for "qty".',
+    })
+  })
+
+  it('reports missing identity before the row cap', () => {
+    expect(
+      decideCollectionAction([], { op: 'append', identity: ['item'], max: 0, incoming: {} }),
+    ).toEqual({
+      ok: false,
+      rows: [],
+      changed: false,
+      error: 'Item is missing required identity field(s): item.',
+    })
   })
 
   it('resolveCollectionInput evaluates per-row $item patch expressions and delegates identically to decideCollectionAction', () => {

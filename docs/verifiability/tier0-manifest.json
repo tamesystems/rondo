@@ -92,6 +92,22 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "id": "jde-wire:servlet-evidence",
+      "file": "packages/jde-wire/src/servlet-evidence.ts",
+      "owner": "jde-wire",
+      "tests": ["packages/jde-wire/src/servlet-evidence.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
+      "id": "durable-effects:canonical-json",
+      "file": "packages/durable-effects/src/canonical-json.ts",
+      "owner": "durable-effects",
+      "tests": ["packages/durable-effects/src/canonical-json.test.ts"],
+      "tier": 0,
+      "guarantee": "safe-effects"
+    },
+    {
       "id": "durable-effects:internal-utils",
       "file": "packages/durable-effects/src/internal-utils.ts",
       "owner": "durable-effects",
@@ -162,6 +178,14 @@
       ],
       "tier": 0,
       "guarantee": "safe-effects"
+    },
+    {
+      "id": "rondo-stacks:collections-decision",
+      "file": "packages/rondo-stacks/src/collections-decision.ts",
+      "owner": "rondo-stacks",
+      "tests": ["packages/rondo-stacks/src/collections-decision.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
     },
     {
       "id": "rondo-stacks:compare",

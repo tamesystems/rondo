@@ -111,11 +111,7 @@ function validatePostWriteKeys(
     return undefined
   }
   const seen = new Set<string>()
-  for (let idx = 0; idx < nextRows.length; idx += 1) {
-    const row = nextRows[idx]
-    if (row === undefined) {
-      continue
-    }
+  for (const [idx, row] of nextRows.entries()) {
     const key = buildRowIdentityKey(row, identity)
     if (key === undefined) {
       if (modifiedIndices.has(idx)) {
@@ -135,9 +131,8 @@ function validateFiniteEdit(
   nextRows: readonly Record<string, unknown>[],
   modifiedIndices: ReadonlySet<number>,
 ): string | undefined {
-  for (const idx of modifiedIndices) {
-    const row = nextRows[idx]
-    if (row === undefined) {
+  for (const [idx, row] of nextRows.entries()) {
+    if (!modifiedIndices.has(idx)) {
       continue
     }
     for (const [key, value] of Object.entries(row)) {
@@ -294,11 +289,7 @@ function planPatchOrRemove(
   }
   const modifiedIndices = new Set<number>()
   const nextRows: Record<string, unknown>[] = []
-  for (let idx = 0; idx < currentRows.length; idx += 1) {
-    const row = currentRows[idx]
-    if (row === undefined) {
-      continue
-    }
+  for (const [idx, row] of currentRows.entries()) {
     if (!selected[idx]) {
       nextRows.push(row)
       continue
@@ -351,11 +342,18 @@ function finalizeEdit(
   currentRows: readonly Record<string, unknown>[],
   plan: EditPlan,
 ): CollectionMutationResult {
-  const validationError =
-    validatePostWriteKeys(plan.rows, plan.modifiedIndices, plan.identity, plan.duplicateMessage) ??
-    validateFiniteEdit(plan.rows, plan.modifiedIndices)
-  if (validationError !== undefined) {
-    return failureResult(currentRows, validationError, plan.failureMatchedIndex)
+  const keyError = validatePostWriteKeys(
+    plan.rows,
+    plan.modifiedIndices,
+    plan.identity,
+    plan.duplicateMessage,
+  )
+  if (keyError !== undefined) {
+    return failureResult(currentRows, keyError, plan.failureMatchedIndex)
+  }
+  const finiteError = validateFiniteEdit(plan.rows, plan.modifiedIndices)
+  if (finiteError !== undefined) {
+    return failureResult(currentRows, finiteError, plan.failureMatchedIndex)
   }
   return {
     ok: true,

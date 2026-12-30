@@ -148,16 +148,6 @@ function readOptionalTrimmedString(value: unknown): string {
   return ''
 }
 
-function readPrimitiveStatusString(value: unknown): string {
-  if (typeof value === 'string') {
-    return value.trim()
-  }
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return String(value)
-  }
-  return ''
-}
-
 // An otherwise neutral reply can carry a servlet-only acknowledgement if the envelope is complete.
 function hasIncompleteEnvelope(raw: unknown, wire: JdeMutationOutcome): boolean {
   return wire.replyStatus === 'ok' && !isCompleteEnvelope(raw)
@@ -278,10 +268,12 @@ type MediaSequenceEvidence =
   | { readonly kind: 'absent' }
   | { readonly kind: 'invalid' }
 
+const ABSENT_MEDIA_SEQUENCE: MediaSequenceEvidence = Object.freeze({ kind: 'absent' })
+
 function parseStringMediaSequence(raw: string): MediaSequenceEvidence {
   const trimmed = raw.trim()
   if (trimmed === '') {
-    return { kind: 'absent' }
+    return ABSENT_MEDIA_SEQUENCE
   }
   if (!POSITIVE_INT_STRING_RE.test(trimmed)) {
     return { kind: 'invalid' }
@@ -295,7 +287,7 @@ function parseStringMediaSequence(raw: string): MediaSequenceEvidence {
 function inspectMediaSequence(rec: unknown): MediaSequenceEvidence {
   const raw = ownField(rec, 'sequence')
   if (raw === undefined || raw === null) {
-    return { kind: 'absent' }
+    return ABSENT_MEDIA_SEQUENCE
   }
   if (typeof raw === 'number') {
     return Number.isSafeInteger(raw) && raw >= 1
@@ -310,10 +302,7 @@ function inspectMediaSequence(rec: unknown): MediaSequenceEvidence {
 
 type ExplicitFlagSignal = 'positive' | 'negative' | 'absent' | 'ambiguous'
 
-function classifyMediaStatusFlag(raw: unknown): ExplicitFlagSignal {
-  if (raw === undefined) {
-    return 'absent'
-  }
+function classifyMediaStatusFlag(raw: unknown): Exclude<ExplicitFlagSignal, 'absent'> {
   if (raw === true) {
     return 'positive'
   }
@@ -345,7 +334,8 @@ function classifyMediaObjectReply(
   },
 ): MediaObjectWriteOutcome {
   const wire = classifyMutationOutcome(reply)
-  const flag = classifyMediaStatusFlag(ownField(reply, flagKey))
+  const rawFlag = ownField(reply, flagKey)
+  const flag = rawFlag === undefined ? 'absent' : classifyMediaStatusFlag(rawFlag)
   const seq = inspectMediaSequence(reply)
   const bodyMessage = readOptionalTrimmedString(ownField(reply, 'message'))
   let ambiguousMessage: string | undefined
@@ -481,7 +471,7 @@ function classifySingleUbeStatusValue(raw: unknown): 'ok' | 'failed' | 'ambiguou
   if (raw === true) {
     return 'ok'
   }
-  const normalized = readPrimitiveStatusString(raw).toUpperCase()
+  const normalized = readOptionalTrimmedString(raw).toUpperCase()
   if (UBE_FAIL_STATUS_CODES.has(normalized)) {
     return 'failed'
   }
@@ -573,11 +563,10 @@ export function classifyUbeSubmitReply(reply: unknown): UbeSubmitWriteOutcome {
 }
 
 function* validFormNodes(raw: unknown, scan: { malformed: boolean }) {
-  if (!isPlainRecord(raw)) {
-    return
-  }
+  // A non-record reply is already invalid on the wire, so it has no form nodes to read.
+  const record = isPlainRecord(raw) ? raw : {}
   let remaining = REPLY_NODES_MAX - 1
-  for (const key of ownEnumerableKeys(raw)) {
+  for (const key of ownEnumerableKeys(record)) {
     if (--remaining < 0) {
       scan.malformed = true
       break
@@ -585,7 +574,7 @@ function* validFormNodes(raw: unknown, scan: { malformed: boolean }) {
     if (!key.startsWith('fs_')) {
       continue
     }
-    const val = ownField(raw, key)
+    const val = ownField(record, key)
     if (/^fs_\w+$/.test(key) && isPlainRecord(val) && hasValidFormDiagnostics(val)) {
       yield val
     } else {
@@ -663,23 +652,16 @@ function formAmbiguousMessage(
   if (mixedFormNodes) {
     return 'JD Edwards Form Service returned contradictory confirmed and errored form nodes.'
   }
-  if (malformedFormNodes) {
-    return 'JD Edwards Form Service returned a malformed form node.'
-  }
-  return undefined
+  return malformedFormNodes ? 'JD Edwards Form Service returned a malformed form node.' : undefined
 }
 
+// Errors and warnings need no check here: they already settle the outcome as rejected or uncertain.
 function isFormPositive(
   formCount: number,
   cleanNodeCount: number,
   effect: JdeOperationEffect,
-  negative: boolean,
-  hasWarning: boolean,
 ): boolean {
-  if (formCount === 0 || negative || hasWarning) {
-    return false
-  }
-  return effect === 'read' || cleanNodeCount === formCount
+  return formCount > 0 && (effect === 'read' || cleanNodeCount === formCount)
 }
 
 function formHasError(raw: unknown, hintErrors: readonly string[], nodeError: boolean): boolean {
@@ -705,9 +687,8 @@ function inspectFormNodes(
   readonly ambiguousMessage?: string | undefined
 } {
   const scan = { malformed: false }
-  const valid = validFormNodes(raw, scan)
   // Discover the original form nodes before reading caller-supplied hints.
-  const nodes = hints === undefined ? valid : Array.from(valid)
+  const nodes = Array.from(validFormNodes(raw, scan))
   const hintErrors = hints?.errors ?? []
   const hintWarnings = hints?.warnings ?? []
   const stats = countFormNodes(nodes)
@@ -716,7 +697,7 @@ function inspectFormNodes(
     hintWarnings.length > 0 || isNonEmptyArray(ownField(raw, 'warnings')) || stats.hasWarning
   const mixedFormNodes = effect === 'mutation' && stats.clean > 0 && negative
   return {
-    positive: isFormPositive(stats.count, stats.clean, effect, negative, hasWarning),
+    positive: isFormPositive(stats.count, stats.clean, effect),
     negative,
     ambiguous: hasWarning || mixedFormNodes || scan.malformed,
     possibleWrite: stats.clean > 0,

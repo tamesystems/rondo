@@ -49,13 +49,6 @@ export interface ParseWireJsonOptions {
   readonly maxNodes?: number | undefined
 }
 
-function compareCodeUnits(a: string, b: string): number {
-  if (a < b) {
-    return -1
-  }
-  return a > b ? 1 : 0
-}
-
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false
@@ -81,30 +74,51 @@ function defineOwnDataProperty(target: Record<string, unknown>, key: string, val
  * @public
  */
 export function canonicalizeJsonValue(value: unknown): unknown {
-  return canonicalClone(value, false)
-}
-
-function canonicalClone(value: unknown, forSerialization: boolean): unknown {
-  if (value === null || typeof value !== 'object') {
-    return value
-  }
   if (Array.isArray(value)) {
-    return value.map((item) => canonicalClone(item, forSerialization))
+    return value.map(canonicalizeJsonValue)
   }
   if (!isPlainRecord(value)) {
     return value
   }
-  const keys = Object.keys(value).sort(compareCodeUnits)
   const sorted: Record<string, unknown> = {}
-  for (const key of keys) {
+  // The default sort compares UTF-16 code units, independent of locale.
+  for (const key of Object.keys(value).sort()) {
     const entry = value[key]
     if (entry !== undefined) {
-      defineOwnDataProperty(sorted, key, canonicalClone(entry, forSerialization))
+      defineOwnDataProperty(sorted, key, canonicalizeJsonValue(entry))
     }
   }
-  // JSON.stringify uses [[OwnPropertyKeys]]. An ordinary object would move integer keys
-  // ahead of the other keys even after insertion in UTF-16 order.
-  return forSerialization ? new Proxy(sorted, { ownKeys: () => keys }) : sorted
+  return sorted
+}
+
+// Serializes one member exactly as `JSON.stringify` would inside its parent, including the key
+// passed to `toJSON`. Returns `undefined` when `JSON.stringify` would omit the member.
+function serializeNativeMember(key: string, value: unknown): string | undefined {
+  const holder = JSON.stringify({ [key]: value })
+  return holder === '{}' ? undefined : holder.slice(JSON.stringify(key).length + 2, -1)
+}
+
+// Writes plain-object members in UTF-16 key order. `JSON.stringify` alone would list
+// integer-like keys first, because ordinary objects enumerate them numerically.
+function serializeCanonical(key: string, value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    const items: string[] = []
+    for (let index = 0; index < value.length; index += 1) {
+      items.push(serializeCanonical(String(index), value[index]) ?? 'null')
+    }
+    return `[${items.join(',')}]`
+  }
+  if (!isPlainRecord(value) || typeof value['toJSON'] === 'function') {
+    return serializeNativeMember(key, value)
+  }
+  const members: string[] = []
+  for (const name of Object.keys(value).sort()) {
+    const encoded = serializeCanonical(name, value[name])
+    if (encoded !== undefined) {
+      members.push(`${JSON.stringify(name)}:${encoded}`)
+    }
+  }
+  return `{${members.join(',')}}`
 }
 
 interface WireParseState {
@@ -169,7 +183,7 @@ function parseWireNode(value: unknown, depth: number, state: WireParseState): Wi
   try {
     const keys = Object.keys(value)
     reserveWireNodes(state, keys.length)
-    keys.sort(compareCodeUnits)
+    keys.sort()
     const out: Record<string, WireJsonValue> = {}
     for (const key of keys) {
       const entry = value[key]
@@ -216,8 +230,7 @@ export function parseWireJsonValue(value: unknown, options?: ParseWireJsonOption
  * @public
  */
 export function canonicalJson(value: unknown): string {
-  const encoded = JSON.stringify(canonicalClone(value, true))
-  return encoded ?? 'null'
+  return serializeCanonical('', value) ?? 'null'
 }
 
 /**

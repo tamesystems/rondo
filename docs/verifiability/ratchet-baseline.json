@@ -3,6 +3,21 @@
   "operatorVersion": "oxc-ast-v3",
   "kernels": [
     {
+      "id": "durable-effects:canonical-json",
+      "file": "packages/durable-effects/src/canonical-json.ts",
+      "total": 74,
+      "killed": 74,
+      "crashed": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "killedPct": 100,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 0
+    },
+    {
       "id": "durable-effects:internal-utils",
       "file": "packages/durable-effects/src/internal-utils.ts",
       "total": 117,
@@ -93,6 +108,21 @@
       "maxCrashedCeiling": 0
     },
     {
+      "id": "jde-wire:servlet-evidence",
+      "file": "packages/jde-wire/src/servlet-evidence.ts",
+      "total": 281,
+      "killed": 281,
+      "crashed": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "killedPct": 100,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 0
+    },
+    {
       "id": "rondo-orchestrator:canvas-command",
       "file": "packages/rondo-orchestrator/src/canvas-command.ts",
       "total": 127,
@@ -172,6 +202,21 @@
       "file": "packages/rondo-stacks/src/approval-decision.ts",
       "total": 73,
       "killed": 73,
+      "crashed": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "killedPct": 100,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 0
+    },
+    {
+      "id": "rondo-stacks:collections-decision",
+      "file": "packages/rondo-stacks/src/collections-decision.ts",
+      "total": 104,
+      "killed": 104,
       "crashed": 0,
       "compileError": 0,
       "survived": 0,

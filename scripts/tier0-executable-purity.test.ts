@@ -1367,7 +1367,85 @@ const RONDO_UI_SAMPLES: Readonly<Record<string, SamplePair>> = {
   ],
 }
 
+const SERVLET_EVIDENCE_MESSAGES = {
+  rejectFallback: 'Rejected',
+  uncertainFallback: 'Uncertain',
+  contradictionFallback: 'Contradiction',
+  missingPositiveFallback: 'Missing positive',
+}
+
+const SERVLET_EVIDENCE_SAMPLES: Readonly<Record<string, SamplePair>> = {
+  combineServletEvidence: [
+    [
+      {
+        effect: 'mutation',
+        wire: { outcome: 'confirmed', replyStatus: 'ok', rawSummary: '{}' },
+        endpoint: { positive: true, negative: false, ambiguous: false },
+        messages: SERVLET_EVIDENCE_MESSAGES,
+      },
+    ],
+    [
+      {
+        effect: 'read',
+        wire: { outcome: 'rejected', replyStatus: 'error', message: 'Bad', rawSummary: '{}' },
+        endpoint: { positive: false, negative: true, ambiguous: false, rejectMessage: 'No' },
+        messages: SERVLET_EVIDENCE_MESSAGES,
+      },
+    ],
+  ],
+  classifyMediaObjectUploadReply: [
+    [{ fileUploaded: true, sequence: 3 }],
+    [{ fileUploaded: 'maybe', sequence: '0' }],
+  ],
+  classifyMediaObjectTextReply: [
+    [{ addTextStatus: 'OK', sequence: 1 }],
+    [{ addTextStatus: false }],
+  ],
+  parseValidUbeJobNumber: [['0009001'], [0]],
+  classifyUbeSubmitReply: [
+    [{ jobNumber: 9001, jobStatus: 'D' }],
+    [{ jobNumber: '9001', jobNbr: '9002' }],
+  ],
+  classifyFormServiceReply: [
+    [{ fs_P4210_W4210A: { errors: [] } }, 'mutation'],
+    [{ fs_P4210_W4210A: { errors: [] } }, 'read', { errors: ['Bad'], warnings: ['Check'] }],
+  ],
+}
+
+const CANONICAL_JSON_SAMPLES: Readonly<Record<string, SamplePair>> = {
+  canonicalizeJsonValue: [[{ b: [1, { z: 1, a: 2 }], '10': 'x', '2': 'y' }], ['plain']],
+  parseWireJsonValue: [[{ b: 1, a: [true, null] }], [{ a: { b: 1 } }, { maxDepth: 1 }]],
+  canonicalJson: [[{ b: 1, '10': 2, '2': 3, nested: { z: [1], a: undefined } }], [undefined]],
+  deepFreezeValue: [[{ a: [1, { b: 2 }] }], [null]],
+  freezeCanonicalJson: [[{ b: 'x', a: [1] }], [{ bad: Number.NaN }]],
+  fnv1aHex: [['hello'], ['hello', 0x9e3779b1]],
+  stableHash64: [['hello'], ['hello', 'domain']],
+  // A typed array with elements cannot be frozen, so input B is a frozen array-like of bytes.
+  stableBytesDigest: [[new Uint8Array(0)], [{ byteLength: 3, 0: 10, 1: 20, 2: 30 }]],
+}
+
+const COLLECTIONS_DECISION_SAMPLES: Readonly<Record<string, SamplePair>> = {
+  decideCollectionAction: [
+    [
+      [{ item: 'A', qty: 1 }],
+      { op: 'upsert', identity: ['item'], mergeSumKeys: ['qty'], incoming: { item: 'A', qty: 2 } },
+    ],
+    [
+      [{ item: 'A' }, { item: 'B' }],
+      {
+        op: 'patch',
+        identity: ['item'],
+        predicateMatches: [false, true],
+        rowPatches: [{}, { item: 'A' }],
+      },
+    ],
+  ],
+}
+
 const TIER0_PURITY_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePair>>>> = {
+  'jde-wire:servlet-evidence': SERVLET_EVIDENCE_SAMPLES,
+  'durable-effects:canonical-json': CANONICAL_JSON_SAMPLES,
+  'rondo-stacks:collections-decision': COLLECTIONS_DECISION_SAMPLES,
   ...JDE_WIRE_SAMPLES,
   'durable-effects:internal-utils': DURABLE_EFFECTS_SAMPLES,
   ...RONDO_STACKS_SAMPLES,

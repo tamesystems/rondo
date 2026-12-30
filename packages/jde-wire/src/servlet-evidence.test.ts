@@ -9,6 +9,8 @@ import {
   classifyUbeSubmitReply,
   combineServletEvidence,
   parseValidUbeJobNumber,
+  REPLY_NODES_MAX,
+  type FormServiceEvidenceHints,
 } from './index.ts'
 
 describe('Tier-0 @tamesystems/jde-wire servlet positive-evidence rules (R6.4a)', () => {
@@ -534,5 +536,334 @@ describe('servlet write settlement', () => {
       classifyFormServiceReply({ fs_P4113_W4113A: { errors: [], data: 'opaque' } }, 'mutation')
         .outcome,
     ).toBe('confirmed')
+  })
+})
+
+type Outcome = { readonly returned: unknown } | { readonly threw: string; readonly message: string }
+
+// Records a throw as data so a wrong exception fails an assertion instead of crashing the test.
+function outcomeOf(run: () => unknown): Outcome {
+  try {
+    return { returned: run() }
+  } catch (caught: unknown) {
+    return caught instanceof Error
+      ? { threw: caught.name, message: caught.message }
+      : { threw: typeof caught, message: String(caught) }
+  }
+}
+
+describe('servlet evidence status tables, boundaries, and diagnostic copy', () => {
+  const UPLOAD_REJECTED = 'JD Edwards reported that the Media Object file was not uploaded.'
+  const UPLOAD_MISSING =
+    'JD Edwards returned a reply without Media Object upload confirmation evidence.'
+  const UPLOAD_UNCONFIRMED = 'JD Edwards did not confirm the Media Object upload.'
+  const UPLOAD_AMBIGUOUS = 'JD Edwards returned an ambiguous Media Object upload status.'
+  const UBE_REJECTED = 'JD Edwards rejected the batch report submission.'
+  const UBE_MISSING =
+    'JD Edwards returned a reply without a job number or batch submission confirmation.'
+  const UBE_UNRECOGNIZED = 'JD Edwards returned an unrecognized batch submission status.'
+  const FORM_MISSING =
+    'JD Edwards Form Service returned a reply without positive form confirmation evidence. Check EnterpriseOne before trying again.'
+  const FORM_UNCONFIRMED = 'JD Edwards Form Service did not confirm the request.'
+  const FORM_MIXED =
+    'JD Edwards Form Service returned contradictory confirmed and errored form nodes.'
+  const FORM_MALFORMED = 'JD Edwards Form Service returned a malformed form node.'
+  const CLEAN_NODE = { errors: [] }
+  const EXPIRED = { status: 'Invalid token' }
+
+  it('classifies numeric job numbers and nodes without diagnostics without throwing', () => {
+    expect(outcomeOf(() => classifyUbeSubmitReply({ jobNumber: 42 }))).toEqual({
+      returned: { outcome: 'confirmed', jobNumber: '42' },
+    })
+    expect(outcomeOf(() => classifyFormServiceReply({ fs_A: {} }, 'read'))).toEqual({
+      returned: { outcome: 'confirmed' },
+    })
+  })
+
+  it('reads every explicit Media Object status word for upload and note flags', () => {
+    for (const word of ['success', ' OK ', 'True']) {
+      expect(classifyMediaObjectUploadReply({ fileUploaded: word }), word).toEqual({
+        outcome: 'confirmed',
+      })
+      expect(classifyMediaObjectTextReply({ addTextStatus: word }), word).toEqual({
+        outcome: 'confirmed',
+      })
+    }
+    for (const word of ['fail', 'failed', 'Failure', ' error ', 'false', 'REJECTED']) {
+      expect(classifyMediaObjectUploadReply({ fileUploaded: word }), word).toEqual({
+        outcome: 'rejected',
+        message: UPLOAD_REJECTED,
+      })
+    }
+    expect(classifyMediaObjectUploadReply({ fileUploaded: 'maybe', sequence: 0 })).toEqual({
+      outcome: 'uncertain',
+      message: UPLOAD_AMBIGUOUS,
+    })
+  })
+
+  it('uses a trimmed string body message for flag rejections and the fallback otherwise', () => {
+    expect(classifyMediaObjectUploadReply({ fileUploaded: false, message: ' nope ' })).toEqual({
+      outcome: 'rejected',
+      message: 'nope',
+    })
+    expect(classifyMediaObjectUploadReply({ fileUploaded: false, message: 42 })).toEqual({
+      outcome: 'rejected',
+      message: UPLOAD_REJECTED,
+    })
+    expect(classifyMediaObjectUploadReply({ fileUploaded: false })).toEqual({
+      outcome: 'rejected',
+      message: UPLOAD_REJECTED,
+    })
+  })
+
+  it('accepts only safe 1-based Media Object sequences', () => {
+    for (const sequence of [1, '1', ' 7 ']) {
+      expect(classifyMediaObjectUploadReply({ sequence }), String(sequence)).toEqual({
+        outcome: 'confirmed',
+        sequence: Number(sequence),
+      })
+    }
+    for (const sequence of [0, '1e3', '9007199254740993', Number.MAX_SAFE_INTEGER + 2, 1.5, true]) {
+      expect(classifyMediaObjectUploadReply({ sequence }), String(sequence)).toEqual({
+        outcome: 'uncertain',
+        message: UPLOAD_UNCONFIRMED,
+      })
+    }
+    for (const sequence of [null, '  ']) {
+      expect(classifyMediaObjectUploadReply({ sequence }), String(sequence)).toEqual({
+        outcome: 'uncertain',
+        message: UPLOAD_MISSING,
+      })
+    }
+    // An invalid sequence keeps its own copy even when the reply carries a business message.
+    expect(classifyMediaObjectUploadReply({ sequence: 0, message: 'Saved' })).toEqual({
+      outcome: 'uncertain',
+      message: UPLOAD_UNCONFIRMED,
+    })
+    // A sequence is reported only on a confirmed upload.
+    expect(
+      classifyMediaObjectUploadReply({ jde__status: 'ERROR', sequence: 3 }),
+    ).not.toHaveProperty('sequence')
+  })
+
+  it('reads every UBE status key and status code', () => {
+    for (const key of ['jobStatus', 'reportStatus', 'submitStatus', 'ubeStatus']) {
+      expect(classifyUbeSubmitReply({ [key]: 'E' }), key).toEqual({
+        outcome: 'rejected',
+        message: UBE_REJECTED,
+      })
+    }
+    const failCodes = ['E', 'ERROR', 'FAIL', 'FAILED', 'FAILURE', 'REJECTED', 'CANCELLED']
+    for (const code of [...failCodes, 'CANCELED', ' false ', false]) {
+      expect(classifyUbeSubmitReply({ jobStatus: code }), String(code)).toEqual({
+        outcome: 'rejected',
+        message: UBE_REJECTED,
+      })
+    }
+    const okCodes = ['W', 'H', 'I', 'P', 'D', 'S', 'OK', 'SUCCESS', 'SUBMITTED', 'QUEUED']
+    for (const code of [...okCodes, 'WAITING', 'PROCESSING', 'done', 'TRUE', true]) {
+      expect(classifyUbeSubmitReply({ jobStatus: code }), String(code)).toEqual({
+        outcome: 'uncertain',
+        message: UBE_MISSING,
+      })
+    }
+    for (const code of ['Z', 1, null]) {
+      expect(classifyUbeSubmitReply({ jobStatus: code }), String(code)).toEqual({
+        outcome: 'uncertain',
+        message: UBE_UNRECOGNIZED,
+      })
+    }
+  })
+
+  it('reads both UBE boolean acknowledgement keys', () => {
+    for (const key of ['submitted', 'success']) {
+      expect(classifyUbeSubmitReply({ [key]: true }), key).toEqual({
+        outcome: 'uncertain',
+        message: UBE_MISSING,
+      })
+      expect(classifyUbeSubmitReply({ [key]: false }), key).toEqual({
+        outcome: 'rejected',
+        message: UBE_REJECTED,
+      })
+      expect(classifyUbeSubmitReply({ [key]: 'yes' }), key).toEqual({
+        outcome: 'uncertain',
+        message: UBE_UNRECOGNIZED,
+      })
+    }
+    expect(classifyUbeSubmitReply({ jobStatus: 'E', message: ' Queue full ' })).toEqual({
+      outcome: 'rejected',
+      message: 'Queue full',
+    })
+  })
+
+  it('names invalid, conflicting, and absent UBE job numbers', () => {
+    expect(parseValidUbeJobNumber(1)).toBe('1')
+    expect(classifyUbeSubmitReply({ jobNumber: 1 })).toEqual({
+      outcome: 'confirmed',
+      jobNumber: '1',
+    })
+    for (const [raw, token] of [
+      ['unknown', 'unknown'],
+      [-5, '-5'],
+      [{}, 'object'],
+      [true, 'boolean'],
+    ] as const) {
+      expect(classifyUbeSubmitReply({ jobNumber: raw }), token).toEqual({
+        outcome: 'uncertain',
+        message: `JD Edwards returned an invalid batch job number ("${token}").`,
+      })
+    }
+    expect(classifyUbeSubmitReply({ jobNumber: '9001', jobNbr: '9002' })).toEqual({
+      outcome: 'uncertain',
+      message: 'JD Edwards returned conflicting batch job numbers in the submission reply.',
+    })
+    for (const absent of [null, '   ']) {
+      expect(classifyUbeSubmitReply({ jobNumber: absent, JCJOBNBR: 42 }), String(absent)).toEqual({
+        outcome: 'confirmed',
+        jobNumber: '42',
+      })
+    }
+  })
+
+  it('picks combined-evidence copy from the deciding signal', () => {
+    const messages = {
+      rejectFallback: 'Rejected',
+      uncertainFallback: 'Uncertain',
+      contradictionFallback: 'Contradiction',
+      missingPositiveFallback: 'Missing positive',
+    }
+    const neutral = classifyMutationOutcome({ foo: 1 })
+    const warning = { ...classifyMutationOutcome({ jde__status: 'WARNING' }), message: 'Wire warn' }
+    const failed = classifyMutationOutcome({ jde__status: 'ERROR' })
+    expect(
+      combineServletEvidence({
+        effect: 'mutation',
+        wire: warning,
+        endpoint: { positive: true, negative: false, ambiguous: true, ambiguousMessage: 'Amb' },
+        messages,
+      }),
+    ).toEqual({ outcome: 'uncertain', message: 'Wire warn' })
+    expect(
+      combineServletEvidence({
+        effect: 'mutation',
+        wire: { ...neutral, message: 'Wire' },
+        endpoint: { positive: true, negative: false, ambiguous: false, message: 'Endpoint' },
+        messages,
+      }),
+    ).toEqual({ outcome: 'confirmed', message: 'Endpoint' })
+    expect(
+      combineServletEvidence({
+        effect: 'mutation',
+        wire: { ...failed, message: 'Wire' },
+        endpoint: { positive: false, negative: true, ambiguous: false, rejectMessage: 'Endpoint' },
+        messages,
+      }),
+    ).toEqual({ outcome: 'rejected', message: 'Endpoint' })
+    expect(
+      combineServletEvidence({
+        effect: 'mutation',
+        wire: { ...neutral, message: 'Wire' },
+        endpoint: { positive: false, negative: true, ambiguous: false, possibleWrite: true },
+        messages,
+      }),
+    ).toEqual({ outcome: 'uncertain', message: 'Contradiction' })
+  })
+
+  it('names each Form Service error source when a clean node contradicts it', () => {
+    const cases: readonly [string, unknown, FormServiceEvidenceHints | undefined][] = [
+      ['top-level errors', { fs_A: CLEAN_NODE, errors: ['x'] }, undefined],
+      ['top-level sysErrors', { fs_A: CLEAN_NODE, sysErrors: ['x'] }, undefined],
+      ['hint errors', { fs_A: CLEAN_NODE }, { errors: ['H'] }],
+      ['node errors', { fs_A: CLEAN_NODE, fs_B: { errors: ['x'] } }, undefined],
+      ['node sysErrors', { fs_A: CLEAN_NODE, fs_B: { sysErrors: ['x'] } }, undefined],
+    ]
+    for (const [label, raw, hints] of cases) {
+      expect(classifyFormServiceReply(raw, 'mutation', hints), label).toEqual({
+        outcome: 'uncertain',
+        message: FORM_MIXED,
+      })
+    }
+    // A read has no write to contradict, so the error rejects it.
+    expect(classifyFormServiceReply({ fs_A: CLEAN_NODE }, 'read', { errors: ['H'] })).toEqual({
+      outcome: 'rejected',
+      message: 'H',
+    })
+    // A node whose only diagnostics are system errors is not clean.
+    expect(
+      classifyFormServiceReply({ fs_A: { errors: [], sysErrors: ['boom'] } }, 'mutation'),
+    ).toEqual({ outcome: 'rejected', message: 'boom' })
+  })
+
+  it('reports Form Service warnings and malformed nodes with their own copy', () => {
+    expect(
+      classifyFormServiceReply({ fs_A: CLEAN_NODE, errors: ['x'] }, 'mutation', {
+        warnings: ['W1', 'W2'],
+      }),
+    ).toEqual({ outcome: 'uncertain', message: 'W1; W2' })
+    for (const raw of [{ fs_A: 'x' }, { fs_A: CLEAN_NODE, 'fs_A-B': CLEAN_NODE }]) {
+      expect(classifyFormServiceReply(raw, 'mutation')).toEqual({
+        outcome: 'uncertain',
+        message: FORM_MALFORMED,
+      })
+    }
+    // Expired reads are not wire-uncertain, so form warnings decide them.
+    for (const raw of [
+      { ...EXPIRED, warnings: ['w'] },
+      { ...EXPIRED, fs_A: { warnings: ['w'] } },
+    ]) {
+      expect(classifyFormServiceReply(raw, 'read')).toEqual({
+        outcome: 'uncertain',
+        message: FORM_UNCONFIRMED,
+      })
+    }
+  })
+
+  it('stops reading form keys at the reply node budget', () => {
+    const reply = (keys: number) => {
+      const raw: Record<string, unknown> = { ...EXPIRED }
+      for (let index = 1; index < keys; index += 1) {
+        raw[`k${index}`] = 1
+      }
+      return raw
+    }
+    expect(classifyFormServiceReply(reply(REPLY_NODES_MAX - 1), 'read')).toEqual({
+      outcome: 'rejected',
+      message: 'JD Edwards Form Service rejected the request.',
+    })
+    expect(classifyFormServiceReply(reply(REPLY_NODES_MAX), 'read')).toEqual({
+      outcome: 'uncertain',
+      message: FORM_MALFORMED,
+    })
+  })
+
+  it('requires form nodes, confirmation evidence, and full cleanliness before confirming', () => {
+    expect(classifyFormServiceReply({}, 'read')).toEqual({
+      outcome: 'uncertain',
+      message: FORM_MISSING,
+    })
+    expect(classifyFormServiceReply({ fs_A: {} }, 'read')).toEqual({ outcome: 'confirmed' })
+    expect(
+      classifyFormServiceReply(
+        { fs_A: CLEAN_NODE, fs_B: { errors: [], rowsUpdated: 0 } },
+        'mutation',
+      ),
+    ).toEqual({ outcome: 'uncertain', message: FORM_MISSING })
+    // A wire acknowledgement confirms a mutation whose nodes carry no diagnostics.
+    expect(classifyFormServiceReply({ jde__status: 'SUCCESS', fs_A: {} }, 'mutation')).toEqual({
+      outcome: 'confirmed',
+    })
+    const unmet: FormServiceEvidenceHints = {
+      confirmationEvidence: { requiredKeys: ['fs_A.data.x'] },
+    }
+    expect(classifyFormServiceReply({ fs_A: CLEAN_NODE }, 'read', unmet)).toEqual({
+      outcome: 'confirmed',
+    })
+    expect(
+      classifyFormServiceReply({ fs_A: CLEAN_NODE, message: 'Hi' }, 'mutation', unmet),
+    ).toEqual({ outcome: 'uncertain', message: FORM_MISSING })
+    expect(classifyFormServiceReply({ fs_A: CLEAN_NODE, message: 'Hi' }, 'mutation')).toEqual({
+      outcome: 'confirmed',
+      message: 'Hi',
+    })
   })
 })
