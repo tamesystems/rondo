@@ -68,7 +68,7 @@ describe('code-derived feature inventory', () => {
     const summary = inventorySummary(inventory)
     expect(summary['studio-screen']).toBeGreaterThan(0)
     expect(summary['studio-modal']).toBeGreaterThan(0)
-    expect(summary['block']).toBe(14)
+    expect(summary['block']).toBe(15)
     expect(summary['action']).toBeGreaterThan(20)
     expect(summary['template']).toBe(23)
     expect(summary['command']).toBe(11)

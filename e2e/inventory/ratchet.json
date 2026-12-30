@@ -33,6 +33,7 @@
     "block:fileUpload",
     "block:form",
     "block:metrics",
+    "block:progress",
     "block:rawResponse",
     "block:section",
     "block:split",

@@ -401,8 +401,8 @@ describe('confidence report (R8-P5)', () => {
     expect(shouldFailConfidenceCheck(reportA, { strictAssumptions: true })).toBe(true)
 
     expect(reportA.features.status).toBe('passed')
-    expect(reportA.features.total).toBe(129)
-    expect(reportA.features.witnessed).toBe(129)
+    expect(reportA.features.total).toBe(130)
+    expect(reportA.features.witnessed).toBe(130)
     expect(reportA.features.pending).toBe(0)
     expect(reportA.features.orphanedIds).toEqual([])
 

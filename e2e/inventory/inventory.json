@@ -200,6 +200,12 @@
       "source": "packages/rondo-stacks/src/spec.ts"
     },
     {
+      "id": "block:progress",
+      "category": "block",
+      "name": "progress",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
       "id": "block:rawResponse",
       "category": "block",
       "name": "rawResponse",
