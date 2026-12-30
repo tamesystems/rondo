@@ -101,7 +101,8 @@ function paintedColor(host: HTMLElement, token: string): string {
 }
 
 const topBar = (host: HTMLElement) =>
-  buttonByLabel(host, 'Toggle structure outline').parentElement!.parentElement!
+  host.querySelector<HTMLElement>('[role="group"][aria-label="Cards in this app"]')!.parentElement!
+    .parentElement!
 const inspectorToggle = (bar: HTMLElement) =>
   bar.querySelector<HTMLButtonElement>('button[data-studio-inspector-toggle="true"]')!
 const centerY = (el: Element) => {

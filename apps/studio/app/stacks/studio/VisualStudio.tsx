@@ -23,7 +23,7 @@ import {
   type StackSelection,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
-import { Icon, requestRender, type IconName } from '@tamesystems/rondo-ui'
+import { Icon, requestRender, Tooltip, type IconName } from '@tamesystems/rondo-ui'
 import { openAddOrchOverlay, type StudioActiveOverlay } from './studio-overlay.ts'
 import {
   applyStudioPatch,
@@ -149,15 +149,6 @@ function sandboxQueryErrorMessage(
   return undefined
 }
 
-function extractSandboxQueryValue(
-  result: Extract<InvokeQueryResult, { kind: 'replied' }>,
-): unknown {
-  if (Array.isArray(result.extracted)) {
-    return result.extracted
-  }
-  return detectReplyShape(result.reply).sampleRows
-}
-
 async function executeSandboxQueryStep(
   spec: StackSpec,
   step: SandboxCallStep,
@@ -187,7 +178,9 @@ async function executeSandboxQueryStep(
     return errorMessage
   }
   if (result.kind === 'replied') {
-    entries[step.targetStateKey ?? step.binding] = extractSandboxQueryValue(result)
+    entries[step.targetStateKey ?? step.binding] = Array.isArray(result.extracted)
+      ? result.extracted
+      : detectReplyShape(result.reply).sampleRows
   }
   return undefined
 }
@@ -214,10 +207,7 @@ async function runCardReadOnlySandboxPreview(
       errors.push(stepError)
     }
   }
-  return {
-    entries,
-    error: errors.length > 0 ? errors.join(' ') : undefined,
-  }
+  return { entries, error: errors.length > 0 ? errors.join(' ') : undefined }
 }
 
 function renderTogglePillButton(options: {
@@ -228,10 +218,9 @@ function renderTogglePillButton(options: {
   readonly iconOnly?: boolean
   readonly onPress: () => void
 }): RemixNode {
-  return (
+  const btn = (
     <button
       type="button"
-      title={options.iconOnly ? options.label : undefined}
       aria-pressed={options.active}
       aria-label={options.ariaLabel}
       mix={[options.active ? togglePillActive : togglePill, on('click', options.onPress)]}
@@ -239,6 +228,13 @@ function renderTogglePillButton(options: {
       <Icon name={options.icon} size={12} />
       {options.iconOnly ? null : <span>{options.label}</span>}
     </button>
+  )
+  return options.iconOnly ? (
+    <Tooltip label={options.label} align="end">
+      {btn}
+    </Tooltip>
+  ) : (
+    btn
   )
 }
 

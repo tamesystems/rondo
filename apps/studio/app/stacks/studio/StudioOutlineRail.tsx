@@ -297,22 +297,18 @@ function renderRailToolsFooter(props: StudioOutlineRailProps): RemixNode {
           })
         : null}
       <div mix={aiToolRow}>
-        <button
-          type="button"
-          title="Copy AI catalog prompt"
-          mix={[railChipBtn, on('click', onOpenAiPrompt)]}
-        >
-          <Icon name="copy" size={12} />
-          <span>Copy prompt</span>
-        </button>
-        <button
-          type="button"
-          title="Paste & preview AI changes"
-          mix={[railChipBtn, on('click', onOpenPatchPreview)]}
-        >
-          <Icon name="code" size={12} />
-          <span>Paste AI changes</span>
-        </button>
+        <Tooltip label="Copy AI catalog prompt" placement="top" align="start">
+          <button type="button" mix={[railChipBtn, on('click', onOpenAiPrompt)]}>
+            <Icon name="copy" size={12} />
+            <span>Copy prompt</span>
+          </button>
+        </Tooltip>
+        <Tooltip label="Paste & preview AI changes" placement="top" align="end">
+          <button type="button" mix={[railChipBtn, on('click', onOpenPatchPreview)]}>
+            <Icon name="code" size={12} />
+            <span>Paste AI changes</span>
+          </button>
+        </Tooltip>
       </div>
     </div>
   )
@@ -480,11 +476,13 @@ const aiToolRow = css({
   gridTemplateColumns: '1fr 1fr',
   gap: '6px',
   paddingTop: '4px',
+  '& > span': { display: 'grid', width: '100%' },
 })
 
 const railChipBtn = css({
   appearance: 'none',
   margin: 0,
+  width: '100%',
   border: `1px solid ${color.border}`,
   background: color.surface,
   fontFamily: 'inherit',

@@ -726,8 +726,8 @@ describe('R3-3 AT4: Design panels and accessible names say app, not Stack', () =
     container.querySelector<HTMLElement>('aside[aria-label="Inspector"]')!
       .firstElementChild as HTMLElement
   const topBar = (container: HTMLElement) =>
-    container.querySelector<HTMLElement>('[aria-label="Toggle structure outline"]')!.parentElement!
-      .parentElement!
+    container.querySelector<HTMLElement>('[role="group"][aria-label="Cards in this app"]')!
+      .parentElement!.parentElement!
 
   it('badges the app settings as App and names the app in the delete action', () => {
     const { container } = studio({ kind: 'stack' })

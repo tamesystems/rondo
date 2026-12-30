@@ -177,14 +177,35 @@ describe('Studio Slice 3B-2: inline description clear, Escape propagation, rail 
       expect(label, text).toBeDefined()
       expect(label?.getAttribute('title'), text).toBe(text)
     }
-    const settingsBtn = Array.from(rail.querySelectorAll('button')).find(
-      (btn) => btn.textContent === 'App settings & targets',
-    )
-    expect(settingsBtn).toBeDefined()
-    settingsBtn!.dispatchEvent(new Event('focusin', { bubbles: true }))
-    await Promise.resolve()
-    expect(rail.querySelector('[role="tooltip"]')?.textContent).toBe('App settings & targets')
-    settingsBtn!.dispatchEvent(new Event('focusout', { bubbles: true }))
+    for (const [buttonText, expectedTip] of [
+      ['App settings & targets', 'App settings & targets'],
+      ['Copy prompt', 'Copy AI catalog prompt'],
+      ['Paste AI changes', 'Paste & preview AI changes'],
+    ] as const) {
+      const btn = Array.from(rail.querySelectorAll('button')).find(
+        (el) => el.textContent === buttonText,
+      )
+      expect(btn, buttonText).toBeDefined()
+      expect(btn!.getAttribute('title'), buttonText).toBeNull()
+      btn!.dispatchEvent(new Event('focusin', { bubbles: true }))
+      await Promise.resolve()
+      expect(rail.querySelector('[role="tooltip"]')?.textContent).toBe(expectedTip)
+      btn!.dispatchEvent(new Event('focusout', { bubbles: true }))
+    }
+    for (const [ariaLabel, expectedTip] of [
+      ['Toggle structure outline', 'Hide structure outline'],
+      ['Toggle workflow flow map', 'Show workflow flow map'],
+    ] as const) {
+      const btn = studio.container.querySelector<HTMLButtonElement>(
+        `button[aria-label="${ariaLabel}"]`,
+      )
+      expect(btn, ariaLabel).not.toBeNull()
+      expect(btn!.getAttribute('title'), ariaLabel).toBeNull()
+      btn!.dispatchEvent(new Event('focusin', { bubbles: true }))
+      await Promise.resolve()
+      expect(studio.container.querySelector('[role="tooltip"]')?.textContent).toBe(expectedTip)
+      btn!.dispatchEvent(new Event('focusout', { bubbles: true }))
+    }
   })
 
   it('AT1: clears card description when inline edit is submitted blank or blurred', () => {

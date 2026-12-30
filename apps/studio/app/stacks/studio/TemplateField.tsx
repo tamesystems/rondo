@@ -12,6 +12,7 @@ import {
   renderAccessibleListbox,
   requestRender,
   TextInput,
+  Tooltip,
   typeScale,
   zIndex,
   type ComboboxAriaProps,
@@ -499,29 +500,30 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
           <label for={props.id} mix={props.compact ? labelCompact : labelStandard}>
             {props.label}
           </label>
-          <button
-            type="button"
-            aria-haspopup="listbox"
-            aria-expanded={isMenuOpen}
-            title="Browse typed variables (or type {{)"
-            mix={[
-              varTriggerBtn,
-              isMenuOpen ? varTriggerBtnOpen : undefined,
-              on('mousedown', (event) => event.preventDefault()),
-              on('click', () =>
-                setVariableMenuMode(
-                  st,
-                  st.menuMode === 'picker' ? 'closed' : 'picker',
-                  rerender,
-                  props,
-                  st.menuMode === 'picker',
+          <Tooltip label="Browse typed variables (or type {{)" align="end">
+            <button
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={isMenuOpen}
+              mix={[
+                varTriggerBtn,
+                isMenuOpen ? varTriggerBtnOpen : undefined,
+                on('mousedown', (event) => event.preventDefault()),
+                on('click', () =>
+                  setVariableMenuMode(
+                    st,
+                    st.menuMode === 'picker' ? 'closed' : 'picker',
+                    rerender,
+                    props,
+                    st.menuMode === 'picker',
+                  ),
                 ),
-              ),
-            ]}
-          >
-            <Icon name="code" size={12} />
-            <span>Variables</span>
-          </button>
+              ]}
+            >
+              <Icon name="code" size={12} />
+              <span>Variables</span>
+            </button>
+          </Tooltip>
         </div>
 
         <div mix={controlAnchor}>

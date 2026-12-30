@@ -7,6 +7,7 @@ import {
   StatusBadge,
   TextInput,
   ToggleButton,
+  Tooltip,
   tone as tones,
 } from '@tamesystems/rondo-ui'
 
@@ -269,22 +270,21 @@ export function renderAnalysisStrip(options: {
           ]}
           onChange={(next) => onChangeZoom(next === 'out' ? zoomOut : zoomIn)}
         />
-        <button
-          type="button"
-          title="Fit the flow to the canvas width"
-          mix={[cardMiniBtn, on('click', options.onFitZoom)]}
-        >
-          Fit
-        </button>
-        <button
-          type="button"
-          aria-label="Fit selection"
-          title="Fit selection"
-          disabled={options.onFitSelection === undefined}
-          mix={[cardMiniBtn, on('click', () => options.onFitSelection?.())]}
-        >
-          <Icon name="maximize" size={12} />
-        </button>
+        <Tooltip label="Fit the flow to the canvas width" align="end">
+          <button type="button" mix={[cardMiniBtn, on('click', options.onFitZoom)]}>
+            Fit
+          </button>
+        </Tooltip>
+        <Tooltip label="Fit selection" align="end">
+          <button
+            type="button"
+            aria-label="Fit selection"
+            disabled={options.onFitSelection === undefined}
+            mix={[cardMiniBtn, on('click', () => options.onFitSelection?.())]}
+          >
+            <Icon name="maximize" size={12} />
+          </button>
+        </Tooltip>
       </div>
     </div>
   )

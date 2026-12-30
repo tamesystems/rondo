@@ -17,7 +17,9 @@ export const canvasHeaderBox = css({
   borderRadius: '8px',
   border: `1px solid ${color.border}`,
   background: color.surface,
-  overflow: 'hidden',
+  overflow: 'visible',
+  '& > :first-child': { borderTopLeftRadius: '7px', borderTopRightRadius: '7px' },
+  '& > :last-child': { borderBottomLeftRadius: '7px', borderBottomRightRadius: '7px' },
 })
 export const analysisStrip = css({
   display: 'flex',
@@ -44,7 +46,11 @@ export const analysisRow = css({
 // with its border it is 26px and the toolbar row stays as tall as it was.
 export const zoomTargets = css({
   '& button': { minHeight: '24px' },
-  '& [role="group"] ~ button': { marginLeft: '-4px', minWidth: '24px', padding: '2px 4px' },
+  '& [role="group"] ~ button, & [role="group"] ~ span': { marginLeft: '-4px' },
+  '& [role="group"] ~ button, & [role="group"] ~ span > button': {
+    minWidth: '24px',
+    padding: '2px 4px',
+  },
   '& [role="group"]': { padding: '0 !important', gap: '0' },
   // The outer levels are the zoom buttons: − and + say which way, the level says where it lands.
   '& [role="group"] > button': { padding: '1px 2px', gap: '1px' },

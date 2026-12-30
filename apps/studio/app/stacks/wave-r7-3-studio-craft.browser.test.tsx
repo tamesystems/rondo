@@ -218,12 +218,17 @@ describe('R7-3 AT3: the app name and the card tabs stay whole', () => {
       expect(box.left).toBeGreaterThanOrEqual(bounds.left)
       expect(box.right).toBeLessThanOrEqual(bounds.right)
     }
-    // A button that shows only its icon keeps its name for assistive technology and on hover.
+    // A button that shows only its icon keeps its name for assistive technology and a styled Tooltip.
     for (const name of ['Import', 'Health']) {
       const button = buttonByText(toolbar, name)
       expect(button.getAttribute('aria-label')).toBe(name)
-      expect(button.title).toBe(name)
+      expect(button.title).toBe('')
       expect(button.querySelector('svg')!.checkVisibility()).toBe(true)
+      button.dispatchEvent(new Event('focusin', { bubbles: true }))
+      await nextFrames()
+      expect(toolbar.querySelector('[role="tooltip"]')?.textContent).toBe(name)
+      button.dispatchEvent(new Event('focusout', { bubbles: true }))
+      await nextFrames()
     }
     for (const group of [...toolbar.children] as HTMLElement[]) {
       expect(group.scrollWidth).toBeLessThanOrEqual(group.clientWidth)
@@ -301,12 +306,18 @@ describe('R7-3 AT3: the app name and the card tabs stay whole', () => {
       expect(box.left).toBeGreaterThanOrEqual(bar.getBoundingClientRect().left)
       expect(box.right).toBeLessThanOrEqual(bar.getBoundingClientRect().right)
     }
-    expect(bar.querySelector<HTMLElement>('[aria-label="Toggle structure outline"]')!.title).toBe(
-      'Outline',
-    )
-    expect(bar.querySelector<HTMLElement>('[aria-label="Toggle workflow flow map"]')!.title).toBe(
-      'Flow',
-    )
+    for (const [ariaLabel, tipText] of [
+      ['Toggle structure outline', 'Show structure outline'],
+      ['Toggle workflow flow map', 'Show workflow flow map'],
+    ] as const) {
+      const toggle = bar.querySelector<HTMLElement>(`[aria-label="${ariaLabel}"]`)!
+      expect(toggle.title).toBe('')
+      toggle.dispatchEvent(new Event('focusin', { bubbles: true }))
+      await nextFrames()
+      expect(bar.querySelector('[role="tooltip"]')?.textContent).toBe(tipText)
+      toggle.dispatchEvent(new Event('focusout', { bubbles: true }))
+      await nextFrames()
+    }
   })
 
   it('keeps the Outline, Flow and Inspector captions outside Focus mode', async () => {

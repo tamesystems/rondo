@@ -558,6 +558,16 @@ describe('FlowCanvas in real Chromium', () => {
     await nextFrames(3)
     expect(lookup.getBoundingClientRect().width).toBeCloseTo(widthAt100, 0)
     expect(buttonNamed(strip, '100%').getAttribute('aria-pressed')).toBe('true')
+    expect(fit.title).toBe('')
+    fit.dispatchEvent(new Event('focusin', { bubbles: true }))
+    flow.flush()
+    await nextFrames()
+    const fitTip = strip.querySelector<HTMLElement>('[role="tooltip"]')
+    expect(fitTip?.textContent).toBe('Fit the flow to the canvas width')
+    expect(fitTip!.getBoundingClientRect().height).toBeGreaterThan(16)
+    fit.dispatchEvent(new Event('focusout', { bubbles: true }))
+    flow.flush()
+    await nextFrames()
   })
 
   it('clamps step descriptions to two whole lines so "writes F4111" stays readable on narrow lanes', async () => {

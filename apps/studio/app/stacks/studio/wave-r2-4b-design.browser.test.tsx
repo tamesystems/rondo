@@ -227,8 +227,8 @@ const stripSpan = (container: HTMLElement, matches: RegExp) =>
 
 describe('R2-4b AT3: Focus mode shows the true 1000px E1 frame under one strip of chrome', () => {
   const topBar = (container: HTMLElement) =>
-    container.querySelector<HTMLElement>('[aria-label="Toggle structure outline"]')!.parentElement!
-      .parentElement!
+    container.querySelector<HTMLElement>('[role="group"][aria-label="Cards in this app"]')!
+      .parentElement!.parentElement!
   const focusStage = (container: HTMLElement) =>
     container.querySelector<HTMLElement>('[data-studio-focus-mode="true"]')
   const frameOf = (stage: HTMLElement) => stage.children[1]!.firstElementChild as HTMLElement

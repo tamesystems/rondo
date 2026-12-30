@@ -595,11 +595,6 @@ function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
   )
 }
 
-/** A panel toggle may show only its icon on the Focus bar, so it names itself on hover there. */
-function focusTitle(props: StudioTopBarProps, name: string): string | undefined {
-  return props.focusMode ? name : undefined
-}
-
 /** Compact studio utility bar: outline toggle, segmented card pills, undo/redo, and preflight. */
 export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
   let cardHostEl: HTMLElement | undefined
@@ -609,33 +604,41 @@ export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
     return (
       <div mix={[bar, props.focusMode ? barFocus : undefined]}>
         <div mix={leftGroup}>
-          <button
-            type="button"
-            aria-label="Toggle structure outline"
-            title={focusTitle(props, 'Outline')}
-            aria-pressed={props.outlineOpen}
-            mix={[
-              props.outlineOpen ? outlineToggleActive : outlineToggle,
-              on('click', () => props.onToggleOutline()),
-            ]}
+          <Tooltip
+            label={props.outlineOpen ? 'Hide structure outline' : 'Show structure outline'}
+            align="start"
           >
-            <Icon name="panelLeft" size={14} />
-            <span data-toggle-caption="true">Outline</span>
-          </button>
-          {props.onToggleFlowMap ? (
             <button
               type="button"
-              aria-label="Toggle workflow flow map"
-              title={focusTitle(props, 'Flow')}
-              aria-pressed={props.flowMapOpen === true}
+              aria-label="Toggle structure outline"
+              aria-pressed={props.outlineOpen}
               mix={[
-                props.flowMapOpen === true ? outlineToggleActive : outlineToggle,
-                on('click', () => props.onToggleFlowMap?.()),
+                props.outlineOpen ? outlineToggleActive : outlineToggle,
+                on('click', () => props.onToggleOutline()),
               ]}
             >
-              <Icon name="flow" size={14} />
-              <span data-toggle-caption="true">Flow</span>
+              <Icon name="panelLeft" size={14} />
+              <span data-toggle-caption="true">Outline</span>
             </button>
+          </Tooltip>
+          {props.onToggleFlowMap ? (
+            <Tooltip
+              label={props.flowMapOpen ? 'Hide workflow flow map' : 'Show workflow flow map'}
+              align="start"
+            >
+              <button
+                type="button"
+                aria-label="Toggle workflow flow map"
+                aria-pressed={props.flowMapOpen === true}
+                mix={[
+                  props.flowMapOpen === true ? outlineToggleActive : outlineToggle,
+                  on('click', () => props.onToggleFlowMap?.()),
+                ]}
+              >
+                <Icon name="flow" size={14} />
+                <span data-toggle-caption="true">Flow</span>
+              </button>
+            </Tooltip>
           ) : null}
           <span aria-hidden="true" mix={barDivider} />
           {renderCardPills(props.cards, props.activeCardId, props.onSelectCard, {
@@ -724,7 +727,7 @@ const barFocus = css({
 
 const leftGroup = css({
   flex: '1 1 auto',
-  '& > button': { flexShrink: 0 },
+  '& > button, & > span': { flexShrink: 0 },
   display: 'flex',
   '@media (max-width: 480px)': { flexWrap: 'wrap' },
   '@media (max-width: 1180px)': { '& > div ~ button': { display: 'none !important' } },

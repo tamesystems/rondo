@@ -73,6 +73,7 @@ import {
   StatusBadge,
   TextField,
   TextInput,
+  Tooltip,
   type IconName,
   type ThemeMode,
   type Tone,
@@ -1192,29 +1193,30 @@ function renderEnvironmentSwitch(options: {
         >
           Sandbox
         </button>
-        <button
-          type="button"
-          aria-pressed={!isOfflineMock}
-          title={
+        <Tooltip
+          align="end"
+          label={
             isOfflineMock
               ? `Switch to live JD Edwards AIS (${liveEnvLabel})`
               : `Connected to live JD Edwards AIS (${liveEnvLabel}) — click to configure`
           }
-          mix={[
-            envSegBtn,
-            !isOfflineMock ? envSegLiveActive : undefined,
-            on('click', () => {
-              if (isOfflineMock) {
-                onToggleSandbox()
-              } else {
-                onOpenDirectAis()
-              }
-            }),
-          ]}
         >
-          <span aria-hidden="true" mix={[envSegDot, !isOfflineMock ? envSegDotLive : undefined]} />
-          {`Live · ${liveEnvLabel}`}
-        </button>
+          <button
+            type="button"
+            aria-pressed={!isOfflineMock}
+            mix={[
+              envSegBtn,
+              !isOfflineMock ? envSegLiveActive : undefined,
+              on('click', () => (isOfflineMock ? onToggleSandbox() : onOpenDirectAis())),
+            ]}
+          >
+            <span
+              aria-hidden="true"
+              mix={[envSegDot, !isOfflineMock ? envSegDotLive : undefined]}
+            />
+            {`Live · ${liveEnvLabel}`}
+          </button>
+        </Tooltip>
       </div>
     )
   }
@@ -1327,16 +1329,12 @@ function renderWorkbenchToolbar(options: {
               + New
             </Button>
             <span mix={wideOnlyBtn}>
-              <Button
-                size="sm"
-                variant="ghost"
-                ariaLabel="Import"
-                title="Import"
-                onPress={options.onOpenImport}
-              >
-                <Icon name="upload" size={14} />
-                <span mix={roomyLabel}>Import</span>
-              </Button>
+              <Tooltip label="Import" align="start">
+                <Button size="sm" variant="ghost" ariaLabel="Import" onPress={options.onOpenImport}>
+                  <Icon name="upload" size={14} />
+                  <span mix={roomyLabel}>Import</span>
+                </Button>
+              </Tooltip>
             </span>
           </div>
         )}
@@ -1367,16 +1365,17 @@ function renderWorkbenchToolbar(options: {
 
       <div mix={toolbarRight}>
         <span mix={wideOnlyBtn}>
-          <Button
-            size="sm"
-            variant="ghost"
-            ariaLabel="Health"
-            title="Health"
-            onPress={options.onOpenHealthCheck}
-          >
-            <Icon name="activity" size={14} />
-            <span mix={roomyLabel}>Health</span>
-          </Button>
+          <Tooltip label="Health" align="end">
+            <Button
+              size="sm"
+              variant="ghost"
+              ariaLabel="Health"
+              onPress={options.onOpenHealthCheck}
+            >
+              <Icon name="activity" size={14} />
+              <span mix={roomyLabel}>Health</span>
+            </Button>
+          </Tooltip>
         </span>
         {!isOrchestrator ? (
           <span mix={wideOnlyBtn}>
@@ -3654,7 +3653,7 @@ const tabButtonActive = css({
   gap: '6px',
   padding: '4px 10px',
   borderRadius: '5px',
-  border: `1px solid ${color.borderStrong}`,
+  border: '1px solid transparent',
   background: color.brandTint,
   fontFamily: 'inherit',
   fontSize: typeScale.sm,
