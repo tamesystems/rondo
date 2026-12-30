@@ -5,11 +5,15 @@ import { parse as parseYaml } from 'yaml'
 
 import {
   ADDRESS_BOOK_STACK,
+  compileBindingWriteIntent,
   compileExecutablePlanAsync,
+  compileStackIR,
+  generateEd25519SigningKeyPair,
   hasLintErrors,
   HELD_ORDERS_STACK,
-  lintStackSpec,
+  lintStackSpecForPublish,
   parseStackSpec,
+  signStackSpecEd25519,
   validateHermeticEjectPackageJson,
   type StackSpec,
 } from '../packages/rondo-stacks/src/core.ts'
@@ -146,6 +150,148 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"
 </svg>
 `
 
+const VERIFY_COMMAND = 'node app/verify-spec.ts && vp test run --reporter=verbose app'
+
+function verificationFiles(
+  slug: string,
+  spec: StackSpec,
+  standalone: boolean,
+): Record<string, string> {
+  const { privateKeyHex, publicKeyHex } = generateEd25519SigningKeyPair()
+  const { spec: _signedSpec, ...signature } = signStackSpecEd25519(spec, {
+    privateKeyHex,
+    keyId: 'ejected-spec',
+    version: '1',
+  })
+  return {
+    [`app/${slug}/spec-integrity.ts`]: `export const SPEC_SIGNATURE = ${JSON.stringify(signature, null, 2)}
+export const SPEC_PUBLIC_KEYS = ${JSON.stringify({ [signature.keyId]: publicKeyHex }, null, 2)}
+`,
+    'app/verify-spec.ts': `import { hasLintErrors, lintStackSpecForPublish, verifySignedStackEnvelope } from '@tamesystems/rondo-stacks/core'
+
+import { SPEC_PUBLIC_KEYS, SPEC_SIGNATURE } from './${slug}/spec-integrity.ts'
+import { STACK_SPEC } from './${slug}/spec.ts'
+
+const findings = lintStackSpecForPublish(STACK_SPEC)
+if (hasLintErrors(findings)) {
+  throw new Error('Stack publish preflight failed: ' + findings.map(({ location, message }) => location + ': ' + message).join('\\n'))
+}
+const verified = await verifySignedStackEnvelope({ ...SPEC_SIGNATURE, spec: STACK_SPEC }, {
+  requireSignature: true,
+  publicKeys: SPEC_PUBLIC_KEYS,
+})
+if (!verified.ok) {
+  throw new Error('Stack signature verification failed: ' + verified.error)
+}
+`,
+    '.github/workflows/rondo-ejected-verify.yml': `name: Verify ejected Rondo stack
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
+        with:
+          node-version: 24.22.1
+${
+  standalone
+    ? '      - run: npm install\n      - run: npm run verify'
+    : `      - run: pnpm install --no-frozen-lockfile
+      - run: npm run verify
+        working-directory: apps/${slug}`
+}
+`,
+  }
+}
+
+function stackBehaviorTest(spec: StackSpec): string {
+  const calls = compileStackIR(spec).orchestrationCalls
+  const mutations = Object.entries(spec.orchestrations).flatMap(([key, binding]) => {
+    if (binding.mode !== 'mutation') {
+      return []
+    }
+    const names = new Set([
+      ...(binding.declaredInputs ?? []).map(({ name }) => name),
+      ...calls
+        .filter(({ bindingKey }) => bindingKey === key)
+        .flatMap(({ mappedInputs }) => mappedInputs),
+    ])
+    const inputs = Object.fromEntries([...names].map((name) => [name, '00001']))
+    return [{ key, inputs, intent: compileBindingWriteIntent(binding, inputs) }]
+  })
+  return `// @vitest-environment happy-dom
+import { createRoot } from 'remix/component'
+import { expect, it, vi } from 'vite-plus/test'
+
+import { StackRenderer } from '@tamesystems/rondo-stacks'
+import { compileBindingWriteIntent } from '@tamesystems/rondo-stacks/core'
+
+import '../test-dom.ts'
+import { STACK_SPEC } from './spec.ts'
+
+const cards = ${JSON.stringify(spec.cards.map(({ id }) => id))}
+const mutations: readonly { key: string; inputs: Record<string, string>; intent: object }[] = ${JSON.stringify(mutations, null, 2)}
+
+for (const cardId of cards) {
+  it('opens card ' + cardId, async () => {
+    const onStateChange = vi.fn()
+    const enterpriseOne = {
+      user: { userId: 'EJECT_TEST' },
+      client: { invoke: vi.fn(async () => ({ rowset: [] })) },
+    }
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const errors: unknown[] = []
+    root.addEventListener('error', (event) => errors.push(event.error))
+    try {
+      expect(STACK_SPEC.cards.some(({ id }) => id === cardId)).toBe(true)
+      root.render(<StackRenderer spec={{ ...STACK_SPEC, initialCard: cardId }} enterpriseOne={enterpriseOne} effectMode="read-only" onStateChange={onStateChange} />)
+      root.flush()
+      await vi.waitFor(() => expect(onStateChange).toHaveBeenCalledWith(expect.objectContaining({ cardId })))
+      expect(container.childElementCount).toBeGreaterThan(0)
+      expect(errors).toEqual([])
+    } finally {
+      root.dispose()
+      container.remove()
+    }
+  })
+}
+
+for (const { key, inputs, intent } of mutations) {
+  it('compiles mutation intent ' + key, () => {
+    const binding = STACK_SPEC.orchestrations[key]
+    if (binding?.mode !== 'mutation') throw new Error('Missing mutation binding ' + key)
+    expect(compileBindingWriteIntent(binding, inputs)).toEqual(intent)
+  })
+}
+`
+}
+
+// Happy DOM lacks the CSS layer rule Remix uses. Generated tests only assert DOM behavior.
+const TEST_DOM = `const nativeInsertRule = CSSStyleSheet.prototype.insertRule
+
+CSSStyleSheet.prototype.insertRule = function (rule, index = 0) {
+  const rules: unknown = this.cssRules
+  if (!Array.isArray(rules) || rule.trim() !== '@layer rmx {}') return nativeInsertRule.call(this, rule, index)
+  const cssRules: { cssText: string }[] = []
+  rules.splice(index, 0, {
+    cssText: rule,
+    cssRules,
+    insertRule(text: string, at = 0) {
+      cssRules.splice(at, 0, { cssText: text })
+      return at
+    },
+    deleteRule(at: number) { cssRules.splice(at, 1) },
+  })
+  return index
+}
+`
+
 function readmeFile(slug: string, title: string): string {
   return `# ${title}
 
@@ -168,9 +314,14 @@ Run these commands from the monorepo root (where \`pnpm-workspace.yaml\` lives):
 pnpm install
 pnpm --filter @tamesystems/rondo-${slug} dev
 pnpm --filter @tamesystems/rondo-${slug} build
+pnpm --filter @tamesystems/rondo-${slug} verify
 node scripts/package-classic-page.ts ${slug}
 pnpm check
 \`\`\`
+
+Move the generated workflow to the monorepo's root \`.github/workflows/\` directory to enable it in GitHub Actions.
+
+The verify command checks the embedded spec against its export-time Ed25519 signature and runs the stack suite. The project keeps the public verification key. The temporary signing key is discarded.
 
 ## Runtime mode
 
@@ -191,6 +342,7 @@ function configFiles(slug: string, title: string, versionDefine: string): Record
           build: 'vp build',
           dev: 'vp dev',
           preview: 'vp preview',
+          verify: VERIFY_COMMAND,
         },
         dependencies: {
           '@tamesystems/rondo-host': 'workspace:*',
@@ -200,6 +352,7 @@ function configFiles(slug: string, title: string, versionDefine: string): Record
         },
         devDependencies: {
           '@tamesystems/rondo-packager': 'workspace:*',
+          'happy-dom': 'catalog:',
           'vite-plus': 'catalog:',
         },
       },
@@ -289,6 +442,8 @@ interface ImportMeta {
 function appFiles(slug: string, spec: StackSpec, versionDefine: string): Record<string, string> {
   const title = spec.meta.title
   return {
+    'app/test-dom.ts': TEST_DOM,
+    [`app/${slug}/StackBehavior.test.tsx`]: stackBehaviorTest(spec),
     'app/main.tsx': `import { createRoot } from 'remix/component'
 
 import { assert, describeError } from '@tamesystems/rondo-host'
@@ -429,6 +584,7 @@ export function PageApp(_handle: Handle) {
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
+import '../test-dom.ts'
 import { PageApp } from './App.tsx'
 
 afterEach(() => {
@@ -453,6 +609,7 @@ describe(${JSON.stringify(title)}, () => {
 function resolveStandaloneVersions(repoRoot: string): {
   readonly remix: string
   readonly vitePlus: string
+  readonly happyDom: string
   readonly host: string
   readonly stacks: string
   readonly ui: string
@@ -471,6 +628,7 @@ function resolveStandaloneVersions(repoRoot: string): {
   return {
     remix: typeof catalog['remix'] === 'string' ? catalog['remix'] : '3.5.0',
     vitePlus: typeof catalog['vite-plus'] === 'string' ? catalog['vite-plus'] : '1.12.0',
+    happyDom: typeof catalog['happy-dom'] === 'string' ? catalog['happy-dom'] : '21.0.4',
     host: readPkgVer('rondo-host'),
     stacks: readPkgVer('rondo-stacks'),
     ui: readPkgVer('rondo-ui'),
@@ -497,6 +655,7 @@ function standaloneConfigFiles(
           build: 'vp build',
           dev: 'vp dev',
           preview: 'vp preview',
+          verify: VERIFY_COMMAND,
         },
         dependencies: {
           '@tamesystems/rondo-host': vers.host,
@@ -506,6 +665,7 @@ function standaloneConfigFiles(
         },
         devDependencies: {
           '@tamesystems/rondo-packager': vers.packager,
+          'happy-dom': vers.happyDom,
           'vite-plus': vers.vitePlus,
         },
       },
@@ -563,6 +723,7 @@ export default defineConfig(({ mode, command }) => {
           strict: true,
           jsx: 'react-jsx',
           jsxImportSource: 'remix/component',
+          allowImportingTsExtensions: true,
           noEmit: true,
         },
         include: ['app', 'vite.config.ts'],
@@ -579,7 +740,13 @@ function writeEjectedClassicPage(
   spec: StackSpec,
   standalone: boolean,
 ): string[] {
-  const findings = lintStackSpec(spec)
+  const embeddedSpec = {
+    ...spec,
+    initialState: Object.fromEntries(
+      Object.entries(spec.initialState).map(([key, value]) => [key, value ?? null]),
+    ),
+  }
+  const findings = lintStackSpecForPublish(embeddedSpec)
   if (hasLintErrors(findings)) {
     const errors = findings
       .filter((finding) => finding.severity === 'error')
@@ -604,7 +771,11 @@ function writeEjectedClassicPage(
       )
     }
   }
-  const files = { ...baseConfig, ...appFiles(slug, spec, versionDefine) }
+  const files = {
+    ...baseConfig,
+    ...appFiles(slug, embeddedSpec, versionDefine),
+    ...verificationFiles(slug, embeddedSpec, standalone),
+  }
   const written: string[] = []
   for (const [relativePath, content] of Object.entries(files)) {
     const targetFile = join(appDir, relativePath)

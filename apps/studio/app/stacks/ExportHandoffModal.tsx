@@ -1230,6 +1230,11 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
               onRender()
             }}
           />
+          <Banner
+            tone="warning"
+            headline="Ejecting a stack leaves Rondo’s guarantee boundary"
+            guidance="Your team takes responsibility for verifying and maintaining the ejected app."
+          />
           {renderActiveExportTab({
             st,
             spec,

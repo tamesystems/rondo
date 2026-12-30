@@ -648,7 +648,9 @@ describe('AT5: DriftCheckModal and SnapshotsModal say exactly what they did and 
     return mount(
       <DriftCheckModal
         spec={spec}
-        enterpriseOne={liveE1(async () => ({}))}
+        enterpriseOne={liveE1(async () => ({
+          fs_DATABROWSE_F4108: { data: { gridData: { rowset: [] } } },
+        }))}
         onApplyPatch={() => undefined}
         onClose={() => undefined}
       />,

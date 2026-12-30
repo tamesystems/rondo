@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { parse as parseYaml } from 'yaml'
 
 import { HELD_ORDERS_STACK, type StackSpec } from '../packages/rondo-stacks/src/core.ts'
 import { bakeAndroidStackProject, HANDHELD_TRANSFER_SAMPLE } from './android-generators.ts'
@@ -29,10 +30,14 @@ const EJECTED_CLASSIC_PAGE_TS_FILES = (slug: string): readonly string[] => [
   'app/main.tsx',
   `app/${slug}/App.tsx`,
   `app/${slug}/App.test.tsx`,
+  `app/${slug}/StackBehavior.test.tsx`,
   `app/${slug}/spec.ts`,
+  `app/${slug}/spec-integrity.ts`,
   `app/${slug}/config.ts`,
   `app/${slug}/app-config.ts`,
   'app/env.d.ts',
+  'app/test-dom.ts',
+  'app/verify-spec.ts',
   'vite.config.ts',
 ]
 
@@ -227,6 +232,87 @@ describe('Level 5 stack:eject & Mode B stack:bake generators (E1 + Android)', ()
     expect(negative.output).toContain('effectMode')
   })
 
+  it('runs the generated CI verification and rejects a changed spec and a changed signature', () => {
+    const root = mkdtempSync(join(tmpdir(), 'e1-eject-verify-'))
+    dirs.push(root)
+    const slug = 'order-holds'
+    ejectStack({ root, slug, spec: HELD_ORDERS_STACK })
+    const appDir = join(root, 'apps', slug)
+    linkDeclaredDependencies(appDir, REPO_ROOT)
+    symlinkSync(join(REPO_ROOT, 'packages'), join(root, 'packages'), 'dir')
+    symlinkSync(
+      join(REPO_ROOT, 'node_modules', '.bin'),
+      join(appDir, 'node_modules', '.bin'),
+      'dir',
+    )
+
+    const npm = (...args: string[]) => {
+      const run = spawnSync('npm', args, {
+        cwd: appDir,
+        encoding: 'utf8',
+        shell: process.platform === 'win32',
+        timeout: 90_000,
+      })
+      return { status: run.status, output: `${run.stdout}\n${run.stderr}` }
+    }
+    const verify = () => npm('run', 'verify')
+    const clean = verify()
+    expect(clean.status, clean.output).toBe(0)
+    for (const card of HELD_ORDERS_STACK.cards) {
+      expect(clean.output).toContain(`opens card ${card.id}`)
+    }
+    for (const [key, binding] of Object.entries(HELD_ORDERS_STACK.orchestrations)) {
+      if (binding.mode === 'mutation') {
+        expect(clean.output).toContain(`compiles mutation intent ${key}`)
+      }
+    }
+    const workflow = parseYaml(
+      readFileSync(join(appDir, '.github/workflows/rondo-ejected-verify.yml'), 'utf8'),
+    ) as { jobs: { verify: { steps: readonly { run?: string }[] } } }
+    expect(workflow.jobs.verify.steps.some((step) => step.run?.includes('npm run verify'))).toBe(
+      true,
+    )
+
+    const specPath = join(appDir, 'app', slug, 'spec.ts')
+    const original = readFileSync(specPath, 'utf8')
+    writeFileSync(specPath, original.replace(HELD_ORDERS_STACK.meta.title, 'Altered title'))
+    const tampered = verify()
+    expect(tampered.status).not.toBe(0)
+    expect(tampered.output).toMatch(/signature/i)
+
+    writeFileSync(specPath, original.replace('DEMO_ORCH_RELEASE_HOLD', 'CHANGED_WRITE_TARGET'))
+    const changedIntent = npm(
+      'exec',
+      '--offline',
+      '--',
+      'vp',
+      'test',
+      'run',
+      'StackBehavior.test.tsx',
+    )
+    expect(changedIntent.status, changedIntent.output).toBe(1)
+    expect(changedIntent.output).toContain('compiles mutation intent releaseHold')
+    expect(changedIntent.output).toContain('CHANGED_WRITE_TARGET')
+
+    writeFileSync(specPath, original.replace('"initialCard": "search"', '"initialCard": "missing"'))
+    const invalid = verify()
+    expect(invalid.status).not.toBe(0)
+    expect(invalid.output).toContain('Stack publish preflight failed')
+
+    writeFileSync(specPath, original)
+    const integrityPath = join(appDir, 'app', slug, 'spec-integrity.ts')
+    const integrity = readFileSync(integrityPath, 'utf8')
+    const changed = integrity.replace(
+      /("signature": ")[0-9a-f]/,
+      (_, prefix: string) => `${prefix}g`,
+    )
+    expect(changed).not.toBe(integrity)
+    writeFileSync(integrityPath, changed)
+    const unverified = verify()
+    expect(unverified.status).not.toBe(0)
+    expect(unverified.output).toMatch(/signature/i)
+  }, 110_000)
+
   it('emits explicit effectMode="live" on StackRenderer without fallback defaults and documents monorepo workspace dependencies honestly', () => {
     const root = mkdtempSync(join(tmpdir(), 'e1-eject-docs-'))
     dirs.push(root)
@@ -280,7 +366,7 @@ describe('Level 5 stack:eject & Mode B stack:bake generators (E1 + Android)', ()
     )
     const result = validateClassicPageWorkspaceDependencies(root, 'order-holds')
     expect(result.ok).toBe(false)
-    expect(result.missingCatalogEntries).toEqual(['vite-plus'])
+    expect(result.missingCatalogEntries).toEqual(['happy-dom', 'vite-plus'])
     expect(result.missingWorkspacePackages).toContain('@tamesystems/rondo-stacks')
     expect(result.errors.join('\n')).toContain('apps/*')
     expect(result.errors.join('\n')).toContain('vite-plus')
