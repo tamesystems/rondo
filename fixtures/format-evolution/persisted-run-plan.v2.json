@@ -1,0 +1,55 @@
+{
+  "blobRefs": [],
+  "branchPlant": "00030",
+  "createdAt": 1780000000000,
+  "executionEnvelope": {
+    "branchPlant": "00030",
+    "environment": "JDV920",
+    "kind": "transaction",
+    "planHash": "sha256:ef538b2dfdd17f1141621b2215479c8dc780abc25081e465e7a94e98f71d3fa1",
+    "role": "BUYER",
+    "schemaVersion": 2,
+    "specId": "format-evolution",
+    "specVersion": "1",
+    "targetIdentity": "default",
+    "transactionId": "receiveOrder",
+    "userId": "OP1"
+  },
+  "frozenDerivedDefs": {},
+  "frozenInputs": {
+    "state": {
+      "orderNo": "1001"
+    },
+    "user": {
+      "environment": "JDV920",
+      "role": "BUYER",
+      "userId": "OP1"
+    }
+  },
+  "frozenTagSpecs": {},
+  "initialStatus": "running",
+  "label": "Receive order",
+  "planHash": "sha256:ef538b2dfdd17f1141621b2215479c8dc780abc25081e465e7a94e98f71d3fa1",
+  "runId": "run-format-evolution",
+  "schemaVersion": 2,
+  "specId": "format-evolution",
+  "steps": [
+    {
+      "dependsOnStepIds": [],
+      "kind": "orchestration",
+      "label": "Load order",
+      "requiresServerId": false,
+      "requiresStepOutput": false,
+      "stepId": "loadOrder"
+    },
+    {
+      "dependsOnStepIds": [],
+      "kind": "orchestration",
+      "label": "Post order",
+      "requiresServerId": false,
+      "requiresStepOutput": false,
+      "stepId": "postOrder"
+    }
+  ],
+  "transactionId": "receiveOrder"
+}

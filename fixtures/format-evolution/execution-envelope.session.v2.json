@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "environment": "JDV920",
+  "userId": "OP1",
+  "role": "BUYER",
+  "branchPlant": "00030",
+  "targetIdentity": "default",
+  "specId": "format-evolution",
+  "specVersion": "1"
+}

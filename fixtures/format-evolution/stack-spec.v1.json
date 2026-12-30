@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "meta": {
+    "id": "format-evolution",
+    "title": "Format Evolution",
+    "subtitle": "Frozen release-format fixture"
+  },
+  "orchestrations": {
+    "loadOrders": {
+      "name": "ORCH_FE_LOAD",
+      "label": "Load orders",
+      "mode": "query",
+      "inputFormat": "inputs"
+    },
+    "postOrder": {
+      "name": "ORCH_FE_POST",
+      "label": "Post order",
+      "mode": "mutation",
+      "inputFormat": "inputs",
+      "offlineQueueable": true
+    }
+  },
+  "initialState": {
+    "orderNo": "1001",
+    "rows": []
+  },
+  "initialCard": "main",
+  "cards": [
+    {
+      "id": "main",
+      "title": "Main",
+      "blocks": [
+        {
+          "kind": "form",
+          "id": "order-form",
+          "columns": 2,
+          "fields": [
+            {
+              "id": "order-no",
+              "label": "Order number",
+              "stateKey": "orderNo",
+              "kind": "text",
+              "required": true,
+              "maxLength": 20
+            }
+          ],
+          "actions": []
+        }
+      ]
+    }
+  ],
+  "transactions": {
+    "receiveOrder": {
+      "label": "Receive order",
+      "offlineQueueable": true,
+      "steps": [
+        {
+          "id": "loadOrder",
+          "label": "Load order",
+          "kind": "orchestration",
+          "binding": "loadOrders",
+          "inputs": {
+            "orderNo": {
+              "$state": "orderNo"
+            }
+          }
+        },
+        {
+          "id": "postOrder",
+          "label": "Post order",
+          "kind": "orchestration",
+          "binding": "postOrder",
+          "inputs": {
+            "orderNo": {
+              "$state": "orderNo"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

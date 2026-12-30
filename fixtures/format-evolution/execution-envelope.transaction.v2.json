@@ -1,0 +1,13 @@
+{
+  "kind": "transaction",
+  "schemaVersion": 2,
+  "environment": "JDV920",
+  "userId": "OP1",
+  "role": "BUYER",
+  "branchPlant": "00030",
+  "targetIdentity": "default",
+  "specId": "format-evolution",
+  "specVersion": "1",
+  "transactionId": "receiveOrder",
+  "planHash": "sha256:ef538b2dfdd17f1141621b2215479c8dc780abc25081e465e7a94e98f71d3fa1"
+}
