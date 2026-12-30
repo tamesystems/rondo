@@ -1,11 +1,14 @@
 import { extractBindingExprRefs, extractTemplateRefs } from './binding-refs.ts'
+import { getJdeOrchestrationContract } from './jde-contract-registry.ts'
+import { JDE_DATA_DICTIONARY } from './jde-metadata.ts'
+import { detectReplyShape, inferColumnFormat } from './reply-inspect.ts'
 import type { LintFinding } from './lint.ts'
 import type { BindingExpr, PredicateExpr, StackSpec, TransactionStepSpec } from './spec.ts'
 import { walkStackSpec } from './stack-ir.ts'
 
 // R13.B4 static field-path, transaction step-output, and expression operand type checking (GC-3.5).
 // Builds a static environment from `initialState`, form fields, block/action/resource/signal
-// writers, and transaction steps, then checks `$state` root paths, `$step` / `{{step.*}}` refs,
+// writers, and transaction steps, then checks nested `$state` paths, `$step` / `{{step.*}}` refs,
 // and expression / predicate operand types before publish.
 
 export type StaticValueType =
@@ -24,6 +27,14 @@ const FIXED_MEDIA_STEP_OUTPUTS: ReadonlySet<string> = new Set(['sequences', 'cou
 const FIXED_FRESHNESS_STEP_OUTPUTS: ReadonlySet<string> = new Set(['checked', 'ok'])
 
 const FIELD_KIND_TYPES: Readonly<Record<string, StaticValueType>> = {
+  numeric: 'number',
+  decimal: 'number',
+  percent: 'number',
+  string: 'string',
+  boolean: 'boolean',
+  array: 'array',
+  object: 'object',
+  jdejulian: 'date',
   quantity: 'number',
   number: 'number',
   currency: 'number',
@@ -38,7 +49,16 @@ const FIELD_KIND_TYPES: Readonly<Record<string, StaticValueType>> = {
   email: 'string',
 }
 
+type Types = Map<string, StaticValueType>
+interface BindingTypes {
+  inputs: Types
+  outputs: Types
+  resultPath: string
+}
+
 interface StaticTypeEnv {
+  readonly stepTypes: Types
+  readonly openRows: Set<string>
   readonly knownStateKeys: ReadonlySet<string>
   readonly stateTypes: ReadonlyMap<string, StaticValueType>
   readonly derivedTypes: ReadonlyMap<string, StaticValueType>
@@ -68,13 +88,14 @@ function inferLiteralType(value: unknown): StaticValueType {
     if (trimmed === '') {
       return 'unknown'
     }
-    return Number.isFinite(Number(trimmed)) ? 'unknown' : 'string'
+    return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? 'date' : 'string'
   }
   return typeof value === 'object' && value !== null ? 'object' : 'unknown'
 }
 
-function inferFieldKindType(kind: string): StaticValueType {
-  return FIELD_KIND_TYPES[kind] ?? 'unknown'
+function inferFieldKindType(kind = ''): StaticValueType {
+  const key = Object.hasOwn(FIELD_KIND_TYPES, kind) ? kind : kind.toLowerCase()
+  return Object.hasOwn(FIELD_KIND_TYPES, key) ? (FIELD_KIND_TYPES[key] ?? 'unknown') : 'unknown'
 }
 
 function mergeStaticType(
@@ -93,27 +114,111 @@ function mergeStaticType(
   }
 }
 
+// The path segment 0 stands for any row. Display formatting never parses a string amount.
+function sampleTypes(types: Types, path: string, value: unknown, depth = 0): void {
+  types.set(path, inferLiteralType(value))
+  if (depth >= 16 || value === null || typeof value !== 'object') {
+    return
+  }
+  const prefix = path ? path + '.' : ''
+  if (Array.isArray(value)) {
+    const { columns, sampleRows } = detectReplyShape(value)
+    for (const { key, format } of columns) {
+      const sample = sampleRows?.map((row) => row[key]).find((v) => v != null && v !== '')
+      const cell = prefix + '0.' + key
+      sampleTypes(types, cell, sample, depth + 1)
+      if (['date', 'jdeJulian'].includes(format)) {
+        types.set(cell, 'date')
+      }
+    }
+    return
+  }
+  for (const [key, child] of Object.entries(value)) {
+    sampleTypes(types, prefix + key, child, depth + 1)
+  }
+}
+
+// Starter forms preserve numeric JDE identifiers as text to retain leading zeros.
+function textIdentifier(name: string, expected: StaticValueType, actual: StaticValueType) {
+  return expected === 'number' && actual === 'string' && inferColumnFormat(name, [1]) === 'text'
+}
+
+function bindingTypes(spec: StackSpec, replies: Readonly<Record<string, unknown>>) {
+  const bindings = new Map<string, BindingTypes>()
+  for (const [key, binding] of Object.entries(spec.orchestrations)) {
+    const contract = getJdeOrchestrationContract(binding.name)
+    const inputs: Types = new Map()
+    const outputs: Types = new Map()
+    if (Object.hasOwn(replies, key)) {
+      sampleTypes(outputs, '', replies[key])
+    }
+    for (const field of binding.declaredInputs ?? contract?.inputs ?? []) {
+      inputs.set(field.name, inferFieldKindType(field.type))
+    }
+    for (const field of binding.declaredOutputs ?? contract?.outputs ?? []) {
+      outputs.set(field.name, inferFieldKindType(field.type))
+    }
+    bindings.set(key, { inputs, outputs, resultPath: binding.resultPath ?? '' })
+  }
+  return bindings
+}
+
+function copyTypes(source: Types, prefix: string, target: Types, key: string) {
+  for (const [path, type] of source) {
+    if (path === prefix) {
+      target.set(key, type)
+    } else if (!prefix || path.startsWith(prefix + '.')) {
+      target.set(key + '.' + (prefix ? path.slice(prefix.length + 1) : path), type)
+    }
+  }
+}
+
+function formType(field: import('./spec.ts').FormFieldSpec): StaticValueType {
+  const dd = JDE_DATA_DICTIONARY.find((entry) => entry.alias === field.ddAlias?.toUpperCase())
+  if (field.udc || dd?.preserveLeadingZeros || dd?.udc) {
+    return 'string'
+  }
+  if ((field.decimals ?? dd?.decimals) !== undefined) {
+    return 'number'
+  }
+  return inferFieldKindType(dd?.fieldKind ?? field.kind)
+}
+
 function collectWriterKeysAndTypes(
   spec: StackSpec,
   knownKeys: Set<string>,
+  bindings: Map<string, BindingTypes>,
   stateTypes: Map<string, StaticValueType>,
-): void {
+): Set<string> {
+  const selections = new Map<string, string>()
+  const external = new Set<string>()
   const addKey = (raw: string | undefined, inferred: StaticValueType = 'unknown') => {
     const root = rootOfPath(raw)
     if (root === '') {
       return
     }
     knownKeys.add(root)
-    mergeStaticType(stateTypes, root, inferred)
+    mergeStaticType(stateTypes, raw?.trim() ?? root, inferred)
+  }
+  function bind(key: string | undefined, target: string | undefined) {
+    addKey(target)
+    const binding = key && bindings.get(key)
+    if (target && binding) {
+      const prefix = binding.resultPath ? binding.resultPath + '.0.' : '0.'
+      const sampled = Array.from(binding.outputs.keys()).some((path) => path.startsWith(prefix))
+      const result = binding.outputs.get(binding.resultPath)
+      if (!sampled && (!binding.outputs.size || result === 'array')) {
+        external.add(target)
+      }
+      copyTypes(binding.outputs, binding.resultPath, stateTypes, target)
+    }
   }
   for (const [k, v] of Object.entries(spec.initialState)) {
-    addKey(k, inferLiteralType(v))
+    addKey(k)
+    sampleTypes(stateTypes, k, v)
   }
   for (const param of spec.urlParams ?? []) {
     addKey(param, 'unknown')
-  }
-  for (const res of Object.values(spec.resources ?? {})) {
-    addKey(res.targetStateKey, 'unknown')
   }
   for (const sig of Object.values(spec.signals ?? {})) {
     addKey(sig.targetStateKey, 'unknown')
@@ -121,13 +226,17 @@ function collectWriterKeysAndTypes(
   for (const tx of Object.values(spec.transactions ?? {})) {
     for (const step of tx.steps) {
       if (step.kind === 'orchestration') {
-        addKey(step.targetStateKey, 'unknown')
+        bind(step.binding, step.targetStateKey)
       }
     }
   }
   walkStackSpec(spec, {
+    onResource(key, res) {
+      bind(res.binding, res.targetStateKey?.trim() || key)
+    },
     onField(field) {
-      addKey(field.stateKey, inferFieldKindType(field.kind))
+      addKey(field.stateKey)
+      stateTypes.set(field.stateKey, formType(field))
       for (const rule of field.scanRules ?? []) {
         addKey(rule.targetStateKey, 'string')
       }
@@ -135,6 +244,19 @@ function collectWriterKeysAndTypes(
     onBlock(block) {
       if (block.kind === 'table' || block.kind === 'chart') {
         addKey(block.rowsPath, 'array')
+        if (block.kind === 'table') {
+          const key = block.rowsPath + '.0'
+          if (block.selectStateKey) {
+            selections.set(block.selectStateKey, block.rowsPath)
+            addKey(block.selectStateKey, 'object')
+          }
+          for (const col of block.columns) {
+            const path = key + '.' + col.key
+            if (!stateTypes.has(path)) {
+              stateTypes.set(path, inferFieldKindType(col.format ?? col.editType))
+            }
+          }
+        }
       } else if (block.kind === 'fileUpload') {
         addKey(block.targetStateKey, 'array')
       } else if (block.kind === 'tabs') {
@@ -145,7 +267,7 @@ function collectWriterKeysAndTypes(
       if (action.type === 'setState') {
         addKey(action.key, inferLiteralType(action.value))
       } else if (action.type === 'callOrchestration') {
-        addKey(action.targetStateKey, 'unknown')
+        bind(action.binding, action.targetStateKey)
       } else if (action.type === 'runUbe') {
         addKey(action.targetStateKey, 'object')
       } else if (action.type === 'collection') {
@@ -153,9 +275,22 @@ function collectWriterKeysAndTypes(
       } else if (action.type === 'scanMatch') {
         addKey(action.rowsPath, 'array')
         addKey(action.targetStateKey, 'object')
+        if (action.targetStateKey) {
+          selections.set(action.targetStateKey, action.rowsPath)
+        }
       }
     },
   })
+  const openRows = new Set<string>()
+  const snapshot = new Map(stateTypes)
+  selections.forEach((rows, key) => {
+    // Bound grids may omit hidden service fields from their display columns.
+    copyTypes(snapshot, rows + '.0', stateTypes, key)
+    if (external.has(rows)) {
+      openRows.add(rows + '.0').add(key)
+    }
+  })
+  return openRows
 }
 
 function inferObjectExprType(
@@ -163,13 +298,18 @@ function inferObjectExprType(
   env: StaticTypeEnv,
 ): StaticValueType {
   if ('$state' in expr) {
-    const root = rootOfPath(expr.$state)
-    return expr.$state.includes('.') ? 'unknown' : (env.stateTypes.get(root) ?? 'unknown')
+    return env.stateTypes.get(expr.$state.replace(/\.\d+(?=\.|$)/g, '.0')) ?? 'unknown'
+  }
+  if ('$today' in expr) {
+    return 'date'
+  }
+  if ('$step' in expr) {
+    return env.stepTypes.get(expr.$step) ?? 'unknown'
   }
   if ('$derived' in expr) {
     return env.derivedTypes.get(expr.$derived) ?? 'unknown'
   }
-  if ('$math' in expr || '$sum' in expr || '$count' in expr) {
+  if (['$math', '$sum', '$count'].some((key) => key in expr)) {
     return 'number'
   }
   if ('$template' in expr || '$user' in expr) {
@@ -189,7 +329,7 @@ function inferExprType(expr: BindingExpr | undefined, env: StaticTypeEnv): Stati
 }
 
 function isNonNumericStaticType(t: StaticValueType): boolean {
-  return t === 'boolean' || t === 'array' || t === 'object' || t === 'string'
+  return t !== 'unknown' && t !== 'number'
 }
 
 function checkMathExpr(
@@ -225,8 +365,12 @@ function checkSumExpr(
   env: StaticTypeEnv,
   findings: LintFinding[],
 ): void {
-  const root = rootOfPath(expr.$sum.from)
-  const targetType = env.stateTypes.get(root)
+  const targetType = env.stateTypes.get(expr.$sum.from)
+  const field = env.stateTypes.get(expr.$sum.from + '.0.' + expr.$sum.field)
+  if (field && isNonNumericStaticType(field)) {
+    const message = `"${expr.$sum.field}" has type "${field}". Choose a number to sum.`
+    findings.push({ severity: 'error', code: 'TYPE_MISMATCH', message, location })
+  }
   if (targetType !== undefined && targetType !== 'array' && targetType !== 'unknown') {
     findings.push({
       severity: 'error',
@@ -263,7 +407,7 @@ function isStringCompareOp(op: string): boolean {
 }
 
 function isNonComparableNumericType(t: StaticValueType): boolean {
-  return t === 'boolean' || t === 'array' || t === 'object'
+  return t !== 'date' && isNonNumericStaticType(t)
 }
 
 function checkNumericCompareOperands(
@@ -291,6 +435,10 @@ function checkNumericCompareOperands(
   }
 }
 
+function mismatch(a: StaticValueType, b: StaticValueType) {
+  return a !== b && a !== 'unknown' && b !== 'unknown'
+}
+
 function checkPredicateStaticTypes(
   pred: PredicateExpr,
   location: string,
@@ -302,11 +450,16 @@ function checkPredicateStaticTypes(
   }
   const leftType = inferExprType(pred.left, env)
   const rightType = inferExprType(pred.right, env)
+  if (!isStringCompareOp(pred.op) && mismatch(leftType, rightType)) {
+    const message = `Cannot compare "${leftType}" and "${rightType}" with "${pred.op}".`
+    findings.push({ severity: 'error', code: 'TYPE_MISMATCH', message, location })
+    return
+  }
   if (isNumericCompareOp(pred.op)) {
     checkNumericCompareOperands(pred.op, leftType, rightType, location, findings)
     return
   }
-  if (isStringCompareOp(pred.op) && (leftType === 'boolean' || leftType === 'number')) {
+  if (isStringCompareOp(pred.op) && ['boolean', 'number', 'date'].includes(leftType)) {
     findings.push({
       severity: 'error',
       code: 'TYPE_MISMATCH',
@@ -329,7 +482,16 @@ function stepFixedOutputs(step: TransactionStepSpec): ReadonlySet<string> | unde
   return undefined
 }
 
+function outputFields(binding: BindingTypes | undefined) {
+  if (!binding?.outputs.size) {
+    return undefined
+  }
+  const fields = new Set(Array.from(binding.outputs.keys(), rootOfPath))
+  return binding.resultPath ? fields.add('value') : fields
+}
+
 function validateStepRef(options: {
+  readonly bindings: Map<string, BindingTypes>
   readonly refPath: string
   readonly location: string
   readonly txId: string | undefined
@@ -369,7 +531,10 @@ function validateStepRef(options: {
     return
   }
   const field = parts[1]
-  const allowedFields = stepFixedOutputs(prior)
+  const allowedFields =
+    prior.kind === 'orchestration'
+      ? outputFields(options.bindings.get(prior.binding))
+      : stepFixedOutputs(prior)
   if (field !== undefined && allowedFields !== undefined && !allowedFields.has(field)) {
     findings.push({
       severity: 'error',
@@ -391,6 +556,9 @@ function parseTransactionLocation(
 }
 
 function collectExprStepRefs(expr: BindingExpr): readonly string[] {
+  if (typeof expr === 'string') {
+    return collectExprStepRefs({ $template: expr })
+  }
   if (expr === null || typeof expr !== 'object' || Array.isArray(expr)) {
     return []
   }
@@ -405,6 +573,23 @@ function collectExprStepRefs(expr: BindingExpr): readonly string[] {
   return []
 }
 
+function missingField(path: string, env: StaticTypeEnv) {
+  const parts = path.replace(/\.\d+(?=\.|$)/g, '.0').split('.')
+  while (parts.length > 1) {
+    const key = parts.join('.')
+    parts.pop()
+    const parent = parts.join('.')
+    if (env.openRows.has(parent) || env.stateTypes.has(key)) {
+      return false
+    }
+    const fields = Array.from(env.stateTypes.keys()).filter((p) => p.startsWith(parent + '.'))
+    if (fields.length) {
+      return !fields.some((p) => p.startsWith(key + '.'))
+    }
+  }
+  return false
+}
+
 function checkUnknownStatePaths(
   expr: BindingExpr,
   location: string,
@@ -416,11 +601,11 @@ function checkUnknownStatePaths(
       continue
     }
     const root = rootOfPath(ref.path)
-    if (root !== '' && !env.knownStateKeys.has(root)) {
+    if (root !== '' && (!env.knownStateKeys.has(root) || missingField(ref.path, env))) {
       findings.push({
         severity: 'error',
         code: 'UNKNOWN_FIELD_PATH',
-        message: `Expression references undeclared state path "${ref.path}". Declare "${root}" in initialState or bind a form/action writer.`,
+        message: `Expression references undeclared state path "${ref.path}". Check the state key and field names.`,
         location,
       })
     }
@@ -430,6 +615,7 @@ function checkUnknownStatePaths(
 function checkExprStepOutputs(
   expr: BindingExpr,
   location: string,
+  bindings: Map<string, BindingTypes>,
   txStepMaps: ReadonlyMap<string, readonly TransactionStepSpec[]>,
   findings: LintFinding[],
 ): void {
@@ -446,6 +632,7 @@ function checkExprStepOutputs(
       : undefined
   for (const refPath of stepRefs) {
     validateStepRef({
+      bindings,
       refPath,
       location,
       txId: txLoc?.txId,
@@ -456,16 +643,24 @@ function checkExprStepOutputs(
   }
 }
 
-function buildStaticTypeEnv(spec: StackSpec): StaticTypeEnv {
+function buildStaticTypeEnv(spec: StackSpec, bindings: Map<string, BindingTypes>): StaticTypeEnv {
   const knownStateKeys = new Set<string>(BUILTIN_STATE_KEYS)
   const stateTypes = new Map<string, StaticValueType>()
-  collectWriterKeysAndTypes(spec, knownStateKeys, stateTypes)
-  const baseEnv: StaticTypeEnv = { knownStateKeys, stateTypes, derivedTypes: new Map() }
+  const openRows = collectWriterKeysAndTypes(spec, knownStateKeys, bindings, stateTypes)
   const derivedTypes = new Map<string, StaticValueType>()
-  for (const [name, expr] of Object.entries(spec.derived ?? {})) {
-    derivedTypes.set(name, inferExprType(expr, baseEnv))
+  const stepTypes: Types = new Map()
+  const env = { knownStateKeys, stateTypes, derivedTypes, stepTypes, openRows }
+  let previous = -1
+  while (previous !== derivedTypes.size) {
+    previous = derivedTypes.size
+    for (const [name, expr] of Object.entries(spec.derived ?? {})) {
+      const type = inferExprType(expr, env)
+      if (type !== 'unknown') {
+        derivedTypes.set(name, type)
+      }
+    }
   }
-  return { knownStateKeys, stateTypes, derivedTypes }
+  return env
 }
 
 /**
@@ -474,10 +669,15 @@ function buildStaticTypeEnv(spec: StackSpec): StaticTypeEnv {
  */
 export function lintStackStaticTypes(
   spec: StackSpec,
-  options?: { readonly checkUnknownFieldPaths?: boolean | undefined },
+  options?: {
+    readonly checkUnknownFieldPaths?: boolean | undefined
+    /** Recorded AIS reply bodies by binding key. */
+    readonly recordedReplies?: Readonly<Record<string, unknown>>
+  },
 ): LintFinding[] {
   const findings: LintFinding[] = []
-  const env = buildStaticTypeEnv(spec)
+  const bindings = bindingTypes(spec, options?.recordedReplies ?? {})
+  const env = buildStaticTypeEnv(spec, bindings)
   const seen = new Set<string>()
   const pushUnique = (finding: LintFinding): void => {
     const key = `${finding.code}:${finding.location}:${finding.message}`
@@ -491,13 +691,52 @@ export function lintStackStaticTypes(
     txStepMaps.set(txId, tx.steps)
   }
 
+  function checkInputs(key: string, inputs: Record<string, BindingExpr>, location: string) {
+    const declared = bindings.get(key)?.inputs
+    for (const [name, expr] of Object.entries(inputs)) {
+      const expected = declared?.get(name)
+      const token =
+        typeof expr === 'string' && /^{{[^{}]+}}$/.test(expr)
+          ? extractTemplateRefs(expr)[0]
+          : undefined
+      const actual = inferExprType(token?.kind === 'state' ? { $state: token.path } : expr, env)
+      if (expected && mismatch(expected, actual) && !textIdentifier(name, expected, actual)) {
+        const message = `Input "${name}" expects "${expected}" but receives "${actual}".`
+        pushUnique({ severity: 'error', code: 'TYPE_MISMATCH', message, location })
+      }
+    }
+  }
   walkStackSpec(spec, {
+    onResource(_key, res, location) {
+      if (res.binding && res.params) {
+        checkInputs(res.binding, res.params, location)
+      }
+    },
+    onAction(action, _trigger, ctx) {
+      if (action.type === 'callOrchestration') {
+        checkInputs(action.binding, action.inputs, ctx.location)
+      }
+    },
+    onTransaction(_key, tx, location) {
+      env.stepTypes.clear()
+      for (const [index, step] of tx.steps.entries()) {
+        if ('binding' in step) {
+          checkInputs(step.binding, step.inputs, location + '.steps.' + index + '.inputs')
+        }
+        if (step.kind === 'orchestration') {
+          const output = bindings.get(step.binding)?.outputs
+          if (output) {
+            copyTypes(output, '', env.stepTypes, step.id)
+          }
+        }
+      }
+    },
     onExpr(expr, ctx) {
       const local: LintFinding[] = []
-      if (options?.checkUnknownFieldPaths === true) {
+      if (options?.checkUnknownFieldPaths !== false) {
         checkUnknownStatePaths(expr, ctx.location, env, local)
       }
-      checkExprStepOutputs(expr, ctx.location, txStepMaps, local)
+      checkExprStepOutputs(expr, ctx.location, bindings, txStepMaps, local)
       checkExprStaticTypes(expr, ctx.location, env, local)
       for (const f of local) {
         pushUnique(f)

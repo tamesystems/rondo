@@ -1379,6 +1379,79 @@ function lintSingleStep(
   lintStepBehavior(step, path, doc, knownInputs, issues)
 }
 
+type FlowTypes = Map<string, OrchestrationDataType>
+
+function stepOutputTypes(step: OrchestrationStepNode): FlowTypes {
+  const mappings: OrchestrationOutputSpec[] = []
+  collectStepOutputMappings(step, mappings, new Set())
+  const types: FlowTypes = new Map()
+  for (const output of [...parseOutputs(step.extra), ...mappings]) {
+    const type = output.type ?? 'Unknown'
+    const id = readOptionalString(output.extra, 'id')
+    for (const name of [output.name, output.alias, id]) {
+      if (name) {
+        types.set(name, type)
+        types.set(step.id + '.' + name, type)
+        types.set(step.name + '.' + name, type)
+      }
+    }
+    if (output.source) {
+      types.set(output.source, type)
+    }
+  }
+  if (step.udoName && !types.size && !step.extra.outputs && !step.extra.outputMappings) {
+    types.set(step.id + '.*', 'Unknown').set(step.name + '.*', 'Unknown')
+  }
+  return types
+}
+
+function wiredInput(raw: unknown) {
+  return isPlainRecord(raw) && transformationKeys(raw)[0] !== 'value'
+    ? parseSingleTransformation(raw)
+    : undefined
+}
+
+function mappingType(extra: Native) {
+  return normalizeDataType(extra.targetType ?? extra.inputType ?? extra.type ?? 'Unknown')
+}
+
+const STEP_SOURCE = /^(?!(?:inputs|variables|systemValues)\.)[^.]+\..+/
+
+function lintStepMappings(
+  row: Native,
+  path: string,
+  available: FlowTypes,
+  outputs: ReadonlySet<string>,
+  issues: OrchestrationLintIssue[],
+): void {
+  if (!Array.isArray(row.transformations)) {
+    return
+  }
+  const inputs = new Map(parseInputs(row).map((input) => [input.name, input.type]))
+  for (const [index, raw] of row.transformations.entries()) {
+    const mapping = wiredInput(raw)
+    if (!mapping?.source) {
+      continue
+    }
+    const { source, target, extra } = mapping
+    const key = source.replace(/^\$?steps?\./, '')
+    const actual = available.get(key) ?? available.get(key.replace(/\..*$/, '.*'))
+    const at = path + '.transformations[' + index + ']'
+    if (actual === undefined) {
+      if (outputs.has(key) || STEP_SOURCE.test(source)) {
+        const message = `No earlier step provides "${source}" for "${target}".`
+        issues.push({ code: 'UNKNOWN_STEP_OUTPUT', severity: 'error', path: at, message })
+      }
+      continue
+    }
+    const expected = inputs.get(target) ?? mappingType(extra)
+    if (actual !== expected && ![actual, expected].includes('Unknown')) {
+      const message = `Input "${target}" expects ${expected} but "${source}" provides ${actual}.`
+      issues.push({ code: 'TYPE_MISMATCH', severity: 'error', path: at, message })
+    }
+  }
+}
+
 /**
  * Runs static preflight linting on an `OrchestrationDocument` and its resolved dependencies.
  *
@@ -1397,6 +1470,7 @@ export function lintOrchestrationDocument(
       message: 'Orchestration contains no steps.',
     })
   }
+  const flow: FlowTypes = new Map()
   const seenInputs = new Set<string>()
   for (const inp of doc.inputs) {
     if (seenInputs.has(inp.name)) {
@@ -1408,7 +1482,15 @@ export function lintOrchestrationDocument(
       })
     }
     seenInputs.add(inp.name)
+    flow.set(inp.name, inp.type).set('inputs.' + inp.name, inp.type)
+    for (const field of parseInputs({ inputs: inp.extra.array })) {
+      flow.set(inp.name + '.' + field.name, field.type)
+    }
   }
+  const outputs = new Map<OrchestrationStepNode, FlowTypes>()
+  walkOrchestrationSteps(doc.steps, (step) => outputs.set(step, stepOutputTypes(step)))
+  const outputNames = new Set([...outputs.values()].flatMap((types) => [...types.keys()]))
+  const scopes = new Map<string, FlowTypes>([['steps', flow]])
   const wire = serializeOrchestrationMetadata(doc)
   const rows = nativeRows(arrayValue(wire, 'steps'), ['steps'])
   const seenStepIds = new Set<string>()
@@ -1420,6 +1502,16 @@ export function lintOrchestrationDocument(
       throw new TypeError('Missing outgoing step')
     }
     const { row, path, index } = next.value
+    const available = scopes.get(formatWirePath(path)) ?? flow
+    lintStepMappings(row, formatWirePath([...path, index]), available, outputNames, issues)
+    for (const [name, type] of outputs.get(step) ?? []) {
+      available.set(name, type)
+    }
+    for (const branch of branches) {
+      if (step[branch].length) {
+        scopes.set(formatWirePath([...path, index, branch]), new Map(available))
+      }
+    }
     const disc = {
       type: readExactOptionalString(row, 'type') ?? '',
       subType:
