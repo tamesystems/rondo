@@ -243,7 +243,7 @@ export async function runSessionUbeReport(
     invoke: async (attempt, ticket) => {
       const activeE1 = ticket.e1 ?? e1
       const executed = await executeIntent(attempt, {
-        client: activeE1.client,
+        e1: activeE1,
         expectedKind: 'ube',
         effectMode: host.env.effectMode,
       })

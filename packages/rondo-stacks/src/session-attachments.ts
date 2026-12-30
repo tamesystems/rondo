@@ -20,7 +20,6 @@ import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import {
   compileBindingWriteIntent,
   invokeMutation,
-  invokeQuery,
   type InvokeBindingReplied,
 } from './invoke-binding.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
@@ -403,8 +402,16 @@ export async function sendSessionEmailSummary(
   if (binding === undefined) {
     return false
   }
-  const intent =
-    binding.mode === 'mutation' ? compileBindingWriteIntent(binding, inputs) : undefined
+  if (binding.mode !== 'mutation') {
+    host.setNotice({
+      status: 'failure',
+      headline: 'Could not send summary email',
+      guidance: `Summary email binding "${binding.name}" must use mode "mutation"; nothing was sent.`,
+    })
+    host.notify()
+    return false
+  }
+  const intent = compileBindingWriteIntent(binding, inputs)
   const result = await dispatchGuardedJdeWrite<InvokeBindingReplied>(host, {
     bindingKey,
     orchestration: binding.name,
@@ -412,14 +419,13 @@ export async function sendSessionEmailSummary(
     mode: binding.mode,
     inputsSummary: summarizeInputs(inputs),
     resolvedInputs: inputs,
-    ...(intent !== undefined ? { intent } : {}),
+    intent,
     failureHeadline: 'Could not send summary email',
     invoke: async (attempt, ticket) => {
       const activeE1 = ticket.e1 ?? e1
-      const invoked =
-        binding.mode === 'mutation'
-          ? await invokeMutation(activeE1, binding, attempt, { effectMode: host.env.effectMode })
-          : await invokeQuery(activeE1, binding, inputs)
+      const invoked = await invokeMutation(activeE1, binding, attempt, {
+        effectMode: host.env.effectMode,
+      })
       if (invoked.kind === 'thrown') {
         throw invoked.error
       }

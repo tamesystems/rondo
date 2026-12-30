@@ -21,7 +21,7 @@ import {
 import { applyCollectionAction } from './collections.ts'
 import { compareRows, extractRowsForCompare, isTruncatedJdeReply } from './compare.ts'
 import { compileTagWriteIntent, executeIntent } from './durable-write-capability.ts'
-import { isOfflineMockEnterpriseOne, isShellActionBlockedByRealm } from './effect-realm.ts'
+import { isShellActionBlockedByRealm } from './effect-realm.ts'
 import {
   evaluateExpr,
   evaluatePredicate,
@@ -180,7 +180,7 @@ function blockShellHostIfRestricted(
 ): boolean {
   const e1 = port.host.getEnterpriseOne()
   const effectMode = requireStackEffectMode(port.host.env)
-  const restricted = isWriteBlockedEffectMode(effectMode, isOfflineMockEnterpriseOne(e1))
+  const restricted = isWriteBlockedEffectMode(effectMode, false)
   if (!isShellActionBlockedByRealm(restricted, hasHost, e1, label)) {
     return false
   }
@@ -194,6 +194,19 @@ function blockShellHostIfRestricted(
   port.host.setNotice(feedback.notice)
   port.host.notify()
   return true
+}
+
+async function preflightOpenE1Ube(port: SessionShellActionsPort, ubeId: string): Promise<boolean> {
+  const epochTicket = port.captureEpochTicket()
+  await port.awaitRecoveryBarrier()
+  if (port.host.isDisposed() || !epochTicket.isCurrent()) {
+    return false
+  }
+  return port.host.preflightMutationGate({
+    label: `openE1Ube (${ubeId})`,
+    orchestration: `shell:openE1Ube (${ubeId})`,
+    mode: 'app',
+  })
 }
 
 async function runOpenE1Ube(
@@ -211,17 +224,8 @@ async function runOpenE1Ube(
   if (blockShellHostIfRestricted(port, `openE1Ube (${ubeId})`, runUbe !== undefined)) {
     return false
   }
-  if (runUbe !== undefined) {
-    await port.awaitRecoveryBarrier()
-    if (
-      !port.host.preflightMutationGate({
-        label: `openE1Ube (${ubeId})`,
-        orchestration: `shell:openE1Ube (${ubeId})`,
-        mode: 'app',
-      })
-    ) {
-      return false
-    }
+  if (runUbe !== undefined && !(await preflightOpenE1Ube(port, ubeId))) {
+    return false
   }
   const launched = runUbe?.({ ubeId, version, launchAction, promptPO }) === true
   if (launched && syncRecent === true) {

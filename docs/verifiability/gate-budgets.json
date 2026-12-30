@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "windowSize": 30,
+  "consecutiveWindows": 2,
+  "profiles": {
+    "block": {
+      "label": "Focused block gate (pnpm block <kind>)",
+      "p95Ms": 10000
+    },
+    "ci-linux": {
+      "label": "Linux PR gate",
+      "p95Ms": 180000
+    },
+    "ci-windows": {
+      "label": "Windows PR gate",
+      "p95Ms": 180000
+    },
+    "verify": {
+      "label": "Local verify gate",
+      "p95Ms": 180000
+    }
+  },
+  "steps": {
+    "browser-ltl": {
+      "label": "Deterministic browser qualification scenarios",
+      "p95Ms": 60000
+    },
+    "browser-ltl-ci": {
+      "label": "Deterministic browser qualification scenarios (CI)",
+      "p95Ms": 60000
+    },
+    "browser-tests": {
+      "label": "Browser component tests",
+      "p95Ms": 60000
+    },
+    "contracts-check": {
+      "label": "Cross-component producer/consumer contract matrix",
+      "p95Ms": 30000
+    },
+    "e2e": {
+      "label": "Black-box E2E journeys",
+      "p95Ms": 60000
+    },
+    "effect-gateway": {
+      "label": "One effect gateway ratchet",
+      "p95Ms": 15000
+    },
+    "guarantee-evidence": {
+      "label": "Guarantee evidence map",
+      "p95Ms": 15000
+    },
+    "inventory-gate": {
+      "label": "Feature inventory coverage gate",
+      "p95Ms": 15000
+    },
+    "mutation-changed": {
+      "label": "Changed safety mutations",
+      "p95Ms": 60000
+    },
+    "sim": {
+      "label": "Deterministic simulation (DST)",
+      "p95Ms": 30000
+    },
+    "statecharts": {
+      "label": "Formal statechart protocols",
+      "p95Ms": 15000
+    },
+    "theme-check": {
+      "label": "Theme tokens, WCAG contrast, and audit",
+      "p95Ms": 30000
+    },
+    "tier0-ast-mutation-changed": {
+      "label": "Changed Tier-0 AST mutation ratchet",
+      "p95Ms": 60000
+    },
+    "types": {
+      "label": "Block check: format, lint, and types",
+      "p95Ms": 8000
+    },
+    "unit-tests": {
+      "label": "Unit tests",
+      "p95Ms": 60000
+    },
+    "vp-check": {
+      "label": "Format, lint, and types",
+      "p95Ms": 30000
+    }
+  }
+}

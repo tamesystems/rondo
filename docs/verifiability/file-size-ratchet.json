@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "note": "R11.14 named-file shrink ratchet. Listed files join at their current line count and may only shrink.",
+  "files": [
+    {
+      "path": "apps/studio/app/stacks/App.tsx",
+      "maxLines": 3862
+    },
+    {
+      "path": "apps/studio/app/stacks/studio/InspectorParts.tsx",
+      "maxLines": 4029
+    },
+    {
+      "path": "apps/studio/app/stacks/studio/VisualStudio.tsx",
+      "maxLines": 394
+    },
+    {
+      "path": "packages/rondo-orchestrator/src/FlowCanvas.tsx",
+      "maxLines": 476
+    },
+    {
+      "path": "packages/rondo-orchestrator/src/OrchestratorStudio.tsx",
+      "maxLines": 201
+    },
+    {
+      "path": "packages/rondo-stacks/src/StackRenderer.tsx",
+      "maxLines": 3936
+    },
+    {
+      "path": "packages/rondo-stacks/src/blocks/TableBlock.tsx",
+      "maxLines": 2560
+    },
+    {
+      "path": "packages/rondo-stacks/src/session-transactions.ts",
+      "maxLines": 3473
+    },
+    {
+      "path": "packages/rondo-stacks/src/stack-session.ts",
+      "maxLines": 3726
+    }
+  ]
+}
