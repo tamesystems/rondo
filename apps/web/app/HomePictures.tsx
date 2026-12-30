@@ -415,7 +415,7 @@ export function renderDesktopPicture(): RemixNode {
         {QUEUE.map((row) => (
           <div key={row.lot} mix={queueRow}>
             <strong mix={[nodeName, queueLot]}>{row.lot}</strong>
-            <span>
+            <span mix={queueReason}>
               <StatusBadge tone="warning" icon={row.icon} label={row.reason} />
             </span>
             <span mix={[chip, queueAction]}>Review lot</span>
@@ -898,7 +898,7 @@ const desktopWindow = css({
   '& > *': { gridColumn: '1 / -1' },
   [PHONE]: { left: '16px', right: '16px', top: '32px', width: 'auto' },
   // On a narrow phone the table keeps all four columns at full size by giving up spacing, not scale.
-  [NARROW]: { left: '12px', right: '12px', columnGap: '8px' },
+  [NARROW]: { left: '12px', right: '12px', columnGap: '6px' },
 })
 
 // The title starts on the same left edge as the rows under it.
@@ -919,7 +919,13 @@ const queueHead = css({ minHeight: '36px', fontSize: typeScale.xs, color: color.
 // A narrow phone steps the lot, its action and its quantity down one type size.
 const queueLot = css({ [NARROW]: { fontSize: typeScale.sm } })
 
-const queueAction = css({ [NARROW]: { padding: '5px 6px', fontSize: typeScale.xs } })
+// The reason badge keeps its icon and words whole there, and gives up some of its own padding instead.
+const queueReason = css({ [NARROW]: { '& > span': { gap: '4px', padding: '0 6px' } } })
+
+// The extra margin keeps the action 8px clear of the quantity beside it.
+const queueAction = css({
+  [NARROW]: { marginRight: '2px', padding: '5px 4px', fontSize: typeScale.xs },
+})
 
 const queueQuantity = css({
   fontSize: typeScale.md,

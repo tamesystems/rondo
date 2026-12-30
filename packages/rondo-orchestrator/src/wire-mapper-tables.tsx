@@ -412,6 +412,9 @@ const stickyCss = css({
   '@container (max-width: 440px)': {
     '& th, & td': { paddingInline: '4px' },
     '& td:nth-child(3) > span > svg': hidden,
+    // In a wide system font From needs more: a smaller name reserve (names never wrap) and a tighter badge.
+    '& td:first-child [title]': { minWidth: '96px' },
+    '& td:last-child [title]': { gap: '4px', paddingInline: '6px' },
   },
 })
 const laneCss = css({ minWidth: 0, containerType: 'inline-size' })

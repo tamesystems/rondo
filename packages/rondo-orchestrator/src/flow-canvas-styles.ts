@@ -29,6 +29,9 @@ export const analysisStrip = css({
   minHeight: '26px',
   padding: '0 10px',
   background: color.surfaceSubtle,
+  // With no notice between them, the first row takes all the room the zoom row leaves, so the step search
+  // reaches its full width in any system font.
+  '& > :first-child:nth-last-child(2)': { flex: '1 1 auto' },
 })
 export const analysisRow = css({
   display: 'flex',

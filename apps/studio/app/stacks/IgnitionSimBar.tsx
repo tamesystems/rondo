@@ -231,7 +231,13 @@ const simBarTop = css({
 })
 const titleRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
 const simTitle = css({ fontSize: typeScale.sm, color: color.text })
-const simActions = css({ display: 'flex', flexWrap: 'wrap', gap: '4px' })
+const simActions = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '4px',
+  // Tighter buttons keep all six actions on one row at 1000px, in a wide system font too.
+  '@media (max-width: 1180px)': { '& button': { paddingInline: '8px' } },
+})
 const tagGrid = css({
   display: 'grid',
   gap: '6px',

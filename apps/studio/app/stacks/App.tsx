@@ -3374,6 +3374,7 @@ const toolbar = css({
   gridTemplateColumns: 'minmax(0, 1fr) auto auto',
   gap: '6px 10px',
   alignItems: 'center',
+  '@media (max-width: 1439px)': { columnGap: '8px' },
   '@media (max-width: 1180px)': {
     display: 'flex',
     flexWrap: 'nowrap',
@@ -3573,8 +3574,8 @@ const pickerWrap = css({
     minWidth: '180px',
   },
 })
-// Under 1420px the app name needs the room: the picker drops its caption, and Import and Health keep their icons.
-const ROOMY_ONLY = '@media (max-width: 1419px)'
+// Under 1440px the app name needs the room: the picker drops its caption, and Import and Health keep their icons.
+const ROOMY_ONLY = '@media (max-width: 1439px)'
 const roomyLabel = css({ [ROOMY_ONLY]: { display: 'none' } })
 const pickerLabel = css({
   fontSize: typeScale.xs,
@@ -3635,8 +3636,9 @@ const tabButtonInactive = css({
   transition: 'background-color 120ms ease, color 120ms ease',
   '&:hover': { background: color.surface, color: color.text },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  [ROOMY_ONLY]: { padding: '4px 8px' },
   '@media (max-width: 1180px)': {
-    padding: '4px 7px',
+    padding: '4px 5px',
     gap: '4px',
     fontSize: typeScale.xs,
   },
@@ -3662,8 +3664,9 @@ const tabButtonActive = css({
   whiteSpace: 'nowrap',
   boxShadow: elevation.xs,
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  [ROOMY_ONLY]: { padding: '4px 8px' },
   '@media (max-width: 1180px)': {
-    padding: '4px 7px',
+    padding: '4px 5px',
     gap: '4px',
     fontSize: typeScale.xs,
   },
