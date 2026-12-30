@@ -294,6 +294,67 @@ function assertEdgesOrthogonal(edges: LayoutResult['edges']): void {
   }
 }
 
+interface Box2D {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+/** Matches `branchLabel` (`paddingLeft: 6px`) + `branchPill` (`True (N)` / `False (N)`). */
+function laneLabelPillBox(label: Box2D): Box2D {
+  const insetLeft = 6
+  return {
+    x: label.x + insetLeft,
+    y: label.y,
+    width: Math.min(96, Math.max(0, label.width - insetLeft * 2)),
+    height: label.height,
+  }
+}
+
+function orthogonalSegmentIntersectsBox(
+  start: { readonly x: number; readonly y: number },
+  end: { readonly x: number; readonly y: number },
+  box: Box2D,
+): boolean {
+  const minX = Math.min(start.x, end.x)
+  const maxX = Math.max(start.x, end.x)
+  const minY = Math.min(start.y, end.y)
+  const maxY = Math.max(start.y, end.y)
+  if (minY === maxY) {
+    return minY >= box.y && minY <= box.y + box.height && maxX > box.x && minX < box.x + box.width
+  }
+  return minX >= box.x && minX <= box.x + box.width && maxY > box.y && minY < box.y + box.height
+}
+
+function assertEdgesClearLaneLabelPills(result: LayoutResult, context: string): void {
+  const pills = result.labels.map((label) => ({
+    label,
+    pill: laneLabelPillBox(label),
+  }))
+  const violations: string[] = []
+  for (const edge of result.edges) {
+    for (let index = 1; index < edge.points.length; index += 1) {
+      const start = edge.points[index - 1]!
+      const end = edge.points[index]!
+      const isHorizontal = start.y === end.y
+      for (const { label, pill } of pills) {
+        if (isHorizontal && orthogonalSegmentIntersectsBox(start, end, label)) {
+          violations.push(
+            `horizontal (${start.x},${start.y})->(${end.x},${end.y}) crosses lane label band ${laneKey(label.lane)}`,
+          )
+        }
+        if (orthogonalSegmentIntersectsBox(start, end, pill)) {
+          violations.push(
+            `segment (${start.x},${start.y})->(${end.x},${end.y}) crosses lane label pill ${laneKey(label.lane)}`,
+          )
+        }
+      }
+    }
+  }
+  expect(violations, `${context}: connectors must clear lane label pills`).toEqual([])
+}
+
 function assertLayoutInvariants(tree: FlowTree, result: LayoutResult): void {
   expect(result.order).toEqual(flowTreeNodeOrder(tree))
   const stepKeys = flowTreeStepKeys(tree)
@@ -898,6 +959,61 @@ describe('flow-layout kernel: boxes, lanes and transforms', () => {
       for (const width of [480, 600, 968, 1400]) {
         assertLaneFits(nested, width)
       }
+    }),
+  )
+
+  it(
+    'elbow branch connectors do not cross lane label pill boxes in lanes or stacked arrangements',
+    safelyRun(async () => {
+      const trees: readonly (readonly [string, FlowTree])[] = [
+        [
+          'branching rule with siblings',
+          treeOf([leaf('a'), rule('r', [leaf('t1'), leaf('t2')], [leaf('f')]), leaf('b')]),
+        ],
+        [
+          'nested rules with empty and populated arms',
+          treeOf([
+            rule(
+              'outer',
+              [rule('inner', [leaf('nt')], [leaf('nf')]), leaf('afterInner')],
+              [leaf('f')],
+            ),
+            rule('emptyArms', [], []),
+            rule('trueOnly', [leaf('onlyT')], []),
+            rule('falseOnly', [], [leaf('onlyF')]),
+          ]),
+        ],
+      ]
+      for (const [label, tree] of trees) {
+        for (const width of [360, 480, 600, 640, 968, 1400]) {
+          const arrangement = arrangementForWidth(width)
+          const result = layoutFor(tree, width, arrangement)
+          expect(result.labels.length, `${label} at ${width}`).toBeGreaterThan(0)
+          assertEdgesClearLaneLabelPills(result, `${label} (${arrangement} ${width}px)`)
+        }
+      }
+      for (const fixtureName of CANVAS_FIXTURE_NAMES) {
+        const fixture = loadCanvasFixture(fixtureName)
+        const tree = treeForSnapshot({
+          orchestrationSteps: fixture.metaData.orchestrationSteps,
+        })
+        for (const width of [360, 480, 640, 1000]) {
+          const arrangement = arrangementForWidth(width)
+          const result = layoutFor(tree, width, arrangement)
+          assertEdgesClearLaneLabelPills(result, `${fixtureName} (${arrangement} ${width}px)`)
+        }
+      }
+      await fc.assert(
+        fc.property(rowSpecsArb(2), (specs) => {
+          const tree = treeFromRowSpecs(specs)
+          for (const width of [360, 480, 640]) {
+            const arrangement = arrangementForWidth(width)
+            const result = layoutFor(tree, width, arrangement)
+            assertEdgesClearLaneLabelPills(result, `generated (${arrangement} ${width}px)`)
+          }
+        }),
+        { numRuns: 40, seed: 20261229 },
+      )
     }),
   )
 

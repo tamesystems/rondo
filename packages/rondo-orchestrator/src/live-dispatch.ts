@@ -1,6 +1,7 @@
 import { createFSM } from 'xstate/fsm'
 import { errorMessage, type EnterpriseOne } from '@tamesystems/rondo-host'
 import {
+  listUnresolvedStudioClaims,
   reconcileStudioDurableClaim,
   resolveStudioDurableJournalStore,
   type JdeOutcomeStatus,
@@ -18,13 +19,16 @@ import type {
 } from './OrchestratorStudio.tsx'
 import * as runs from './run-record.ts'
 import { foldStepIdentity } from './step-index.ts'
+import type { StudioReadClient } from './studio-client.ts'
 import {
   admitLiveExecution,
   buildSanitizedGoldenFixture,
   createLiveDebugTicketGuard,
   executeLiveOrchestration,
+  executionOrigin,
   runOrchestrationTestSuite,
   studioLiveOrchestrationScopeKey,
+  studioLiveOrchestrationScopePrefix,
   type LiveExecutionAdmission,
   type LiveExecutionRequest,
   type OrchestrationTestCase,
@@ -219,6 +223,111 @@ function outcomeTone(status: JdeOutcomeStatus): Tone {
 
 const UNCONFIRMED_DETAIL = 'Check the result in EnterpriseOne and reconcile before running again.'
 
+type StudioClaimRecord = Awaited<ReturnType<typeof listUnresolvedStudioClaims>>[number]
+
+function claimPayloadName(payload: unknown): string | undefined {
+  if (payload === null || typeof payload !== 'object') {
+    return undefined
+  }
+  const rec = payload as Readonly<Record<string, unknown>>
+  for (const key of ['orchestration', 'label', 'bindingKey', 'specId'] as const) {
+    const value = rec[key]
+    if (typeof value === 'string' && value.trim() !== '') {
+      return value.trim()
+    }
+  }
+  return undefined
+}
+
+function claimOrchestrationName(record: StudioClaimRecord, scopePrefix: string): string {
+  const fromPayload = claimPayloadName(record.payload)
+  if (fromPayload !== undefined) {
+    return fromPayload
+  }
+  if (record.scopeKey.startsWith(scopePrefix) && record.scopeKey.endsWith(']')) {
+    const rawTarget = record.scopeKey.slice(scopePrefix.length, -1).trim()
+    if (rawTarget.startsWith('"') && rawTarget.endsWith('"') && rawTarget.length > 2) {
+      return rawTarget.slice(1, -1)
+    }
+  }
+  return 'this orchestration'
+}
+
+function resolveHydrationOrigin(e1: EnterpriseOne | undefined, endpoint: string): string {
+  const fromE1 = e1 === undefined ? '' : executionOrigin(e1.targetIdentity)
+  return fromE1 || executionOrigin(endpoint, globalThis.location?.origin)
+}
+
+function resolveHydrationScopePrefix(
+  e1: EnterpriseOne | undefined,
+  client: Pick<StudioReadClient, 'mode' | 'endpoint' | 'environment' | 'username'>,
+): string | undefined {
+  if (e1 === undefined && client.mode !== 'live') {
+    return undefined
+  }
+  const hostOrigin = resolveHydrationOrigin(e1, client.endpoint)
+  const environment = (e1?.user.environment ?? client.environment).trim()
+  const userId = (e1?.user.userId ?? client.username).trim()
+  if ([hostOrigin, environment, userId].some((part) => part === '')) {
+    return undefined
+  }
+  return studioLiveOrchestrationScopePrefix({ hostOrigin, environment, userId })
+}
+
+function applyHydratedClaims(
+  ledger: Map<string, UnconfirmedLiveOutcomeRecord>,
+  unresolved: readonly StudioClaimRecord[],
+  scopePrefix: string,
+): boolean {
+  let changed = false
+  for (const record of unresolved) {
+    if (!ledger.has(record.scopeKey)) {
+      const name = claimOrchestrationName(record, scopePrefix)
+      ledger.set(record.scopeKey, {
+        scopeKey: record.scopeKey,
+        headline: `EnterpriseOne did not confirm the live run of ${name}`,
+        detail: record.quarantineReason?.trim() || record.message?.trim() || UNCONFIRMED_DETAIL,
+      })
+      changed = true
+    }
+  }
+  return changed
+}
+
+export async function hydrateUnconfirmedLiveOutcomes(
+  st: Pick<
+    StudioDispatch['st'],
+    'unconfirmedLiveOutcomes' | 'notice' | 'isAlive' | 'sessionId' | 'liveConnection'
+  >,
+  client: Pick<StudioReadClient, 'mode' | 'endpoint' | 'environment' | 'username'>,
+  sessionId: number,
+  onRender: () => void,
+  journalStore?: JournalStore,
+): Promise<void> {
+  const e1 = st.liveConnection()
+  const scopePrefix = resolveHydrationScopePrefix(e1, client)
+  const store = scopePrefix ? resolveStudioDurableJournalStore(journalStore) : undefined
+  if (!scopePrefix || store === undefined) {
+    return
+  }
+  const isCurrent = () => st.isAlive() && st.sessionId === sessionId && st.liveConnection() === e1
+  try {
+    const unresolved = await listUnresolvedStudioClaims(store, scopePrefix)
+    if (isCurrent() && applyHydratedClaims(st.unconfirmedLiveOutcomes, unresolved, scopePrefix)) {
+      onRender()
+    }
+  } catch (err: unknown) {
+    if (isCurrent()) {
+      st.notice ??= {
+        tone: 'warning',
+        headline: 'Could not check unconfirmed live runs',
+        detail: errorMessage(err),
+      }
+      onRender()
+    }
+  }
+}
+
 function recordUnconfirmed(
   { st, ticket }: Pick<LiveDispatchPort, 'st' | 'ticket'>,
   scopeKey: string,
@@ -326,7 +435,9 @@ export async function runConfirmedLiveSuite(
     isTicketStillValid,
     journalStore: dispatch.journalStore,
   })
-  if (report.haltedOnUncertainOutcome) {
+  if (report.unconfirmedScopeKey !== undefined) {
+    recordUnconfirmed(dispatch, report.unconfirmedScopeKey, report.blockReason)
+  } else if (report.haltedOnUncertainOutcome) {
     recordUnconfirmed(dispatch, scopeKey)
   }
   if (!isDocumentCurrent() || st.liveConnection() !== enterpriseOne) {

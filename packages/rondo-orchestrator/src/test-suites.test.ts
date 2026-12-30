@@ -250,6 +250,55 @@ describe('Durable claims for mutation-capable Studio live orchestration calls', 
     expect(fake.calls).toHaveLength(1)
   })
 
+  it('preserves unconfirmedScopeKey when a durable claim blocks a live test suite run', async () => {
+    const journalStore = createStrictStudioJournalStore()
+    const fake = createFakeOrchestrationClient(async () => ({ ok: true }))
+    const enterpriseOne = { client: fake.client, user, targetIdentity: hostOrigin }
+    const cases: readonly OrchestrationTestCase[] = [
+      {
+        id: 'c1',
+        name: 'First mutation',
+        payload: { OrderNumber: '3101' },
+        ruleOverrides: {},
+        assertions: [],
+      },
+      {
+        id: 'c2',
+        name: 'Second mutation',
+        payload: { OrderNumber: '3102' },
+        ruleOverrides: {},
+        assertions: [],
+      },
+    ]
+
+    const firstReport = await runOrchestrationTestSuite({
+      mode: 'live',
+      doc: mutatingDoc,
+      cases,
+      enterpriseOne,
+      liveGuard: targetFor(mutatingDoc),
+      journalStore,
+    })
+    expect(firstReport.haltedOnUncertainOutcome).toBe(true)
+    const unresolved = await listUnresolvedStudioClaims(journalStore)
+    expect(unresolved).toHaveLength(1)
+    const expectedScopeKey = unresolved[0]!.scopeKey
+
+    const blockedReport = await runOrchestrationTestSuite({
+      mode: 'live',
+      doc: mutatingDoc,
+      cases,
+      enterpriseOne,
+      liveGuard: targetFor(mutatingDoc),
+      journalStore,
+    })
+    expect(blockedReport.blocked).toBe(true)
+    expect(blockedReport.executedCount).toBe(0)
+    expect(blockedReport.unconfirmedScopeKey).toBe(expectedScopeKey)
+    expect(blockedReport.results[0]?.unconfirmedScopeKey).toBe(expectedScopeKey)
+    expect(fake.calls).toHaveLength(1)
+  })
+
   it('does not create blocking mutation claims for verified read-only queries', async () => {
     const journalStore = createStrictStudioJournalStore()
     const fake = createFakeOrchestrationClient(async () => ({ ok: true }))

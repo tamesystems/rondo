@@ -74,6 +74,7 @@ export interface TestCaseRunResult {
   readonly passed: boolean
   readonly skipped?: boolean | undefined
   readonly blocked?: boolean | undefined
+  readonly unconfirmedScopeKey?: string | undefined
   readonly haltedAfterPreviousUncertain?: boolean | undefined
   readonly skipReason?: string | undefined
   readonly durationMs: number
@@ -179,6 +180,7 @@ export interface TestSuiteRunReport {
   readonly mode: 'dry-run' | 'live'
   readonly blocked: boolean
   readonly blockReason?: string | undefined
+  readonly unconfirmedScopeKey?: string | undefined
   readonly preflight?: ExecutionPreflightDecision | undefined
   readonly haltedOnUncertainOutcome: boolean
   readonly executedCount: number
@@ -981,6 +983,21 @@ function createStudioLiveRuntimeEnv(userId: string, store: JournalStore): StackR
   }
 }
 
+export function studioLiveOrchestrationScopePrefix(target: {
+  readonly hostOrigin: string
+  readonly environment: string
+  readonly userId: string
+}): string {
+  const prefix = JSON.stringify([
+    'studio-v1',
+    'studioLiveOrchestration',
+    target.hostOrigin.trim().toLowerCase().replace(/\/+$/, ''),
+    target.environment.trim().toUpperCase(),
+    target.userId.trim().toUpperCase(),
+  ])
+  return `${prefix.slice(0, -1)},`
+}
+
 export function studioLiveOrchestrationScopeKey(
   e1: EnterpriseOne,
   target: {
@@ -1165,7 +1182,13 @@ async function executeSingleLiveCase(
       options,
     )
     if (dispatch.status === 'blocked') {
-      return { ...buildSkippedLiveCase(testCase, dispatch.reason), blocked: true }
+      return {
+        ...buildSkippedLiveCase(testCase, dispatch.reason),
+        blocked: true,
+        ...(dispatch.unconfirmedScopeKey !== undefined
+          ? { unconfirmedScopeKey: dispatch.unconfirmedScopeKey }
+          : {}),
+      }
     }
     const { response, outcome } = dispatch
     const assertions = testCase.assertions.map((a) =>
@@ -1289,6 +1312,26 @@ async function dispatchSuiteCase(
   return executeSingleLiveCase(testCase, enterpriseOne, ticket, options)
 }
 
+function preSkipSuiteCase(
+  testCase: OrchestrationTestCase,
+  seenPayloads: Set<string>,
+  haltReason: string | undefined,
+  uncertain: boolean,
+): { readonly skip: TestCaseRunResult } | { readonly payloadKey: string } {
+  if (haltReason !== undefined) {
+    return { skip: buildSkippedLiveCase(testCase, haltReason, uncertain) }
+  }
+  if (Object.keys(testCase.ruleOverrides).length > 0) {
+    return { skip: buildSkippedLiveCase(testCase, RULE_OVERRIDE_LIVE_SKIP_MSG) }
+  }
+  const payloadKey = canonicalPayloadKey(testCase.payload)
+  if (seenPayloads.has(payloadKey)) {
+    return { skip: buildSkippedLiveCase(testCase, DUPLICATE_PAYLOAD_LIVE_SKIP_MSG) }
+  }
+  seenPayloads.add(payloadKey)
+  return { payloadKey }
+}
+
 async function runLiveSuiteGuarded(
   doc: OrchestrationDocument,
   cases: readonly OrchestrationTestCase[],
@@ -1308,32 +1351,25 @@ async function runLiveSuiteGuarded(
   let haltReason: string | undefined
   let executedCount = 0
   let blockReason: string | undefined
+  let unconfirmedScopeKey: string | undefined
   let uncertain = false
 
   for (const testCase of cases) {
-    if (haltReason !== undefined) {
-      results.push(buildSkippedLiveCase(testCase, haltReason, uncertain))
+    const step = preSkipSuiteCase(testCase, seenPayloads, haltReason, uncertain)
+    if ('skip' in step) {
+      results.push(step.skip)
       continue
     }
-    if (Object.keys(testCase.ruleOverrides).length > 0) {
-      results.push(buildSkippedLiveCase(testCase, RULE_OVERRIDE_LIVE_SKIP_MSG))
-      continue
-    }
-    const payloadKey = canonicalPayloadKey(testCase.payload)
-    if (seenPayloads.has(payloadKey)) {
-      results.push(buildSkippedLiveCase(testCase, DUPLICATE_PAYLOAD_LIVE_SKIP_MSG))
-      continue
-    }
-    seenPayloads.add(payloadKey)
     const result = await dispatchSuiteCase(authority, enterpriseOne, testCase, {
       isTicketStillValid,
       journalStore: options.journalStore,
       refreshRoute: executedCount > 0,
-      payloadKey,
+      payloadKey: step.payloadKey,
     })
     results.push(result)
     if (result.blocked) {
       blockReason = result.skipReason ?? STALE_RUN
+      unconfirmedScopeKey ??= result.unconfirmedScopeKey
       haltReason = blockReason
       continue
     }
@@ -1350,6 +1386,7 @@ async function runLiveSuiteGuarded(
     mode: 'live',
     blocked: blockReason !== undefined,
     blockReason,
+    ...(unconfirmedScopeKey !== undefined ? { unconfirmedScopeKey } : {}),
     preflight: authority.decision,
     haltedOnUncertainOutcome: uncertain,
     executedCount,

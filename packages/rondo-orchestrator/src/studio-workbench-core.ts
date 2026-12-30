@@ -31,7 +31,7 @@ import {
   type DebugDocumentView,
 } from './debugger-scheduler.ts'
 import { StepInputsCache } from './step-inputs-cache.ts'
-import { blockLiveRun, downloadJson } from './live-dispatch.ts'
+import { blockLiveRun, downloadJson, hydrateUnconfirmedLiveOutcomes } from './live-dispatch.ts'
 import * as runs from './run-record.ts'
 import {
   parseScriptRuntimeAvailability,
@@ -892,6 +892,7 @@ export function hydrateStudioMetadataInBackground(
 ): void {
   const isCurrent = () =>
     st.isAlive() && st.catalogLoad.isCurrent(seq) && st.sessionId === sessionId
+  void hydrateUnconfirmedLiveOutcomes(st, client, sessionId, onRender)
   void st.draftStore.list().then(
     ({ drafts, corrupt }) => {
       if (isCurrent()) {

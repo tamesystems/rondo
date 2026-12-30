@@ -1265,6 +1265,195 @@ describe('<OrchestratorStudio />', () => {
     expect(invoke).toHaveBeenCalledTimes(2)
   })
 
+  it('hydrates unresolved durable live-dispatch claims on Studio mount and offers Mark reconciled immediately', async () => {
+    let callCount = 0
+    const invoke = vi.fn<EnterpriseOne['client']['invoke']>(async (_name, _payload, options) => {
+      options?.beforeSend?.()
+      callCount += 1
+      return callCount === 1
+        ? { ok: true }
+        : { jde__status: 'SUCCESS', DocumentNumber: 'DOC-AFTER-RELOAD-RECONCILE' }
+    })
+    const enterpriseOne: EnterpriseOne = {
+      user: { userId: 'DEV_TEST', environment: 'SANDBOX' },
+      client: { invoke, supportsDispatchBarrier: true },
+      targetIdentity: 'ais:https://ais.example.invalid/jderest',
+    }
+    const studioClient: StudioReadClient = {
+      ...createOfflineStudioClient(),
+      mode: 'live',
+      endpoint: 'https://ais.example.invalid',
+    }
+
+    // First session leaves an unresolved durable live-dispatch claim in browser storage.
+    const firstContainer = document.createElement('div')
+    document.body.append(firstContainer)
+    const firstRoot = createRoot(firstContainer)
+    roots.push(firstRoot)
+    firstRoot.render(
+      <OrchestratorStudio studioClient={studioClient} enterpriseOne={enterpriseOne} />,
+    )
+    firstRoot.flush()
+    await flushMicrotasks()
+    firstRoot.flush()
+
+    clickButton(firstContainer, 'Test', 'tab')
+    await flushMicrotasks()
+    firstRoot.flush()
+    clickButton(firstContainer, 'Run live on SANDBOX')
+    await flushMicrotasks()
+    firstRoot.flush()
+    clickButton(firstContainer, 'Run live now')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    firstRoot.flush()
+    expect(invoke).toHaveBeenCalledTimes(1)
+
+    const journalStore = resolveStudioDurableJournalStore()!
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(1)
+
+    // Simulate reload by disposing the first Studio mount and mounting a fresh instance.
+    firstRoot.dispose()
+    firstContainer.remove()
+
+    const reloadedContainer = document.createElement('div')
+    document.body.append(reloadedContainer)
+    const reloadedRoot = createRoot(reloadedContainer)
+    roots.push(reloadedRoot)
+    reloadedRoot.render(
+      <OrchestratorStudio studioClient={studioClient} enterpriseOne={enterpriseOne} />,
+    )
+    reloadedRoot.flush()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    reloadedRoot.flush()
+
+    // Without running anything again, the unconfirmed-outcome recovery banner and Mark reconciled appear immediately.
+    expect(reloadedContainer.textContent).toContain(
+      'EnterpriseOne did not confirm the live run of ORCH_InventoryTransfer',
+    )
+    expect(findExact(reloadedContainer, 'Mark reconciled')).toBeDefined()
+
+    // Reconciling from the hydrated banner clears the durable claim and unblocks a fresh live run.
+    clickExact(reloadedContainer, 'Mark reconciled')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    reloadedRoot.flush()
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
+    expect(findExact(reloadedContainer, 'Mark reconciled')).toBeUndefined()
+
+    clickButton(reloadedContainer, 'Test', 'tab')
+    await flushMicrotasks()
+    reloadedRoot.flush()
+    clickButton(reloadedContainer, 'Run live on SANDBOX')
+    await flushMicrotasks()
+    reloadedRoot.flush()
+    clickButton(reloadedContainer, 'Run live now')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    reloadedRoot.flush()
+    expect(invoke).toHaveBeenCalledTimes(2)
+  })
+
+  it('populates the unconfirmed-outcome banner with Mark reconciled when a durable claim blocks a live test suite run', async () => {
+    let callCount = 0
+    const invoke = vi.fn<EnterpriseOne['client']['invoke']>(async (_name, _payload, options) => {
+      options?.beforeSend?.()
+      callCount += 1
+      return callCount === 1
+        ? { ok: true }
+        : { jde__status: 'SUCCESS', DocumentNumber: 'DOC-SUITE-RECONCILED' }
+    })
+    const enterpriseOne: EnterpriseOne = {
+      user: { userId: 'DEV_TEST', environment: 'SANDBOX' },
+      client: { invoke, supportsDispatchBarrier: true },
+      targetIdentity: 'ais:https://ais.example.invalid/jderest',
+    }
+    const studioClient: StudioReadClient = {
+      ...createOfflineStudioClient(),
+      mode: 'live',
+      endpoint: 'https://ais.example.invalid',
+    }
+
+    // Mount two Studio instances (simulating two open tabs before any claim exists).
+    const tabAContainer = document.createElement('div')
+    document.body.append(tabAContainer)
+    const tabARoot = createRoot(tabAContainer)
+    roots.push(tabARoot)
+    tabARoot.render(
+      <OrchestratorStudio studioClient={studioClient} enterpriseOne={enterpriseOne} />,
+    )
+    tabARoot.flush()
+
+    const tabBContainer = document.createElement('div')
+    document.body.append(tabBContainer)
+    const tabBRoot = createRoot(tabBContainer)
+    roots.push(tabBRoot)
+    tabBRoot.render(
+      <OrchestratorStudio studioClient={studioClient} enterpriseOne={enterpriseOne} />,
+    )
+    tabBRoot.flush()
+    await flushMicrotasks()
+    tabARoot.flush()
+    tabBRoot.flush()
+
+    // Select ORCH_WorkOrderCompletion (no Rule steps, so live suite cases execute without local rule overrides).
+    clickButton(tabAContainer, 'ORCH_WorkOrderCompletion')
+    clickButton(tabBContainer, 'ORCH_WorkOrderCompletion')
+    await flushMicrotasks()
+    tabARoot.flush()
+    tabBRoot.flush()
+
+    // Tab A leaves a durable uncertain claim in storage.
+    clickButton(tabAContainer, 'Test', 'tab')
+    await flushMicrotasks()
+    tabARoot.flush()
+    clickButton(tabAContainer, 'Run live on SANDBOX')
+    await flushMicrotasks()
+    tabARoot.flush()
+    clickButton(tabAContainer, 'Run live now')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    tabARoot.flush()
+    expect(invoke).toHaveBeenCalledTimes(1)
+
+    // Tab B's in-memory ledger does not yet know about Tab A's claim; running the live suite hits the durable claim.
+    clickButton(tabBContainer, 'Test', 'tab')
+    await flushMicrotasks()
+    tabBRoot.flush()
+    clickButton(tabBContainer, 'Run live tests')
+    await flushMicrotasks()
+    tabBRoot.flush()
+    clickButton(tabBContainer, 'Run live tests now')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    tabBRoot.flush()
+
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(tabBContainer.textContent).toContain(
+      'EnterpriseOne did not confirm the live run of ORCH_WorkOrderCompletion',
+    )
+    expect(findExact(tabBContainer, 'Mark reconciled')).toBeDefined()
+
+    // Reconciling from Tab B's banner clears the durable claim and lets the live suite proceed.
+    clickExact(tabBContainer, 'Mark reconciled')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    tabBRoot.flush()
+    const journalStore = resolveStudioDurableJournalStore()!
+    expect(await listUnresolvedStudioClaims(journalStore)).toHaveLength(0)
+
+    clickButton(tabBContainer, 'Run live tests')
+    await flushMicrotasks()
+    tabBRoot.flush()
+    clickButton(tabBContainer, 'Run live tests now')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    tabBRoot.flush()
+    // Tab A invoked once (uncertain), then Tab B's 2-case suite ran both cases after reconciliation.
+    expect(invoke).toHaveBeenCalledTimes(3)
+  })
+
   it('preserves unsaved draft edits across Reserve UDO and sends native component metaData (without orchestrationSteps) on non-ORCH Save', async () => {
     const baseRead = createOfflineStudioClient()
     const cleanReadClient = {

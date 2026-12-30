@@ -638,8 +638,20 @@
             "name": "persists uncertain claims for mutation-capable live test suites and blocks a second suite run until reconciled"
           },
           {
+            "file": "packages/rondo-orchestrator/src/test-suites.test.ts",
+            "name": "preserves unconfirmedScopeKey when a durable claim blocks a live test suite run"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
             "name": "retains unconfirmed live mutation outcomes across document switches and blocks duplicate dispatch until reconciled"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "hydrates unresolved durable live-dispatch claims on Studio mount and offers Mark reconciled immediately"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "populates the unconfirmed-outcome banner with Mark reconciled when a durable claim blocks a live test suite run"
           },
           {
             "file": "packages/rondo-stacks/src/op1-d0-durable-studio-gateway.test.ts",
@@ -3684,6 +3696,14 @@
             "name": "fits lanes inside the stage width whenever 220 px cards fit side by side"
           },
           {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "elbow branch connectors do not cross lane label pill boxes in lanes or stacked arrangements"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r3-5a-orch-shell.browser.test.tsx",
+            "name": "keeps Undo and Redo visible and hit-testable and every visible header action named with content at 640px"
+          },
+          {
             "file": "packages/rondo-orchestrator/src/flow-canvas-stage.browser.test.tsx",
             "name": "fits both Rule branches and their visible lane labels inside 968 px and 560 px stages"
           },
@@ -3991,6 +4011,14 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
             "name": "fits lanes inside the stage width whenever 220 px cards fit side by side"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "elbow branch connectors do not cross lane label pill boxes in lanes or stacked arrangements"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r3-5a-orch-shell.browser.test.tsx",
+            "name": "keeps Undo and Redo visible and hit-testable and every visible header action named with content at 640px"
           },
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-stage.browser.test.tsx",
@@ -4849,6 +4877,14 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
             "name": "fits lanes inside the stage width whenever 220 px cards fit side by side"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-layout.test.ts",
+            "name": "elbow branch connectors do not cross lane label pill boxes in lanes or stacked arrangements"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r3-5a-orch-shell.browser.test.tsx",
+            "name": "keeps Undo and Redo visible and hit-testable and every visible header action named with content at 640px"
           },
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-stage.browser.test.tsx",

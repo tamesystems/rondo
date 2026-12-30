@@ -287,6 +287,65 @@ describe('AT1 Undo and Redo stay on screen in a crowded sub-bar in Chromium', ()
     expect(getComputedStyle(code).maxWidth).toBe('none')
     expect(ui.subBar().scrollWidth).toBeLessThanOrEqual(ui.subBar().clientWidth)
   })
+
+  it('keeps Undo and Redo visible and hit-testable and every visible header action named with content at 640px', async () => {
+    for (const options of [
+      { appChrome: true },
+      { client: busyClient('reserved', 15), live: true, appChrome: true },
+    ]) {
+      const ui = await mountStudio(640, 760, options)
+      expectUndoRedoVisible(ui)
+      const headerButtons = ui.all<HTMLButtonElement>('section > header button').filter((btn) => {
+        const rect = btn.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0 && getComputedStyle(btn).visibility !== 'hidden'
+      })
+      const headerRect = ui.container
+        .querySelector<HTMLElement>('section > header')!
+        .getBoundingClientRect()
+      expect(headerButtons.length).toBeGreaterThan(0)
+      for (const btn of headerButtons) {
+        const rect = btn.getBoundingClientRect()
+        expect(rect.left, `header button left bound: ${btn.outerHTML}`).toBeGreaterThanOrEqual(
+          headerRect.left - 0.5,
+        )
+        expect(rect.right, `header button right bound: ${btn.outerHTML}`).toBeLessThanOrEqual(
+          headerRect.right + 0.5,
+        )
+        const ariaLabel = btn.getAttribute('aria-label')?.trim() ?? ''
+        const visibleText = Array.from(btn.childNodes)
+          .filter((node) => {
+            if (node.nodeType === Node.TEXT_NODE) {
+              return (node.textContent?.trim() ?? '') !== ''
+            }
+            if (node instanceof HTMLElement) {
+              return !node.hidden && getComputedStyle(node).display !== 'none'
+            }
+            return false
+          })
+          .map((node) => node.textContent?.trim() ?? '')
+          .join(' ')
+          .trim()
+        const accessibleName = ariaLabel || visibleText
+        expect(accessibleName, `header button accessible name: ${btn.outerHTML}`).not.toBe('')
+        const icon = btn.querySelector('svg')
+        const iconRect = icon?.getBoundingClientRect()
+        const hasVisibleIcon = iconRect !== undefined && iconRect.width > 0 && iconRect.height > 0
+        expect(
+          visibleText.length > 0 || hasVisibleIcon,
+          `header button "${accessibleName}" must not collapse to an empty square`,
+        ).toBe(true)
+        if (visibleText.length === 0) {
+          expect(ariaLabel, `icon-only button requires aria-label`).not.toBe('')
+          expect(hasVisibleIcon, `icon-only button "${ariaLabel}" requires visible icon`).toBe(true)
+        }
+      }
+      // Clean up between sub-cases inside the same test.
+      for (const fn of cleanups.splice(0)) {
+        fn()
+      }
+      document.body.innerHTML = ''
+    }
+  })
 })
 
 describe('AT2 Reserve cues in read-only Shared state in Chromium', () => {
