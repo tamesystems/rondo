@@ -75,6 +75,23 @@ export interface OrchestrationHealthMetric {
   readonly p95Ms: number
 }
 
+/** PII-free runtime invariant monitor counts (IDs and counts only; never reasons or state). */
+export interface FleetInvariantSummary {
+  readonly id: string
+  readonly checks: number
+  readonly violations: number
+  readonly vacuous: number
+  readonly lastViolationStep?: number | undefined
+}
+
+/** Verdict shape recorded from `createStackInvariantMonitor` (reason and state are dropped). */
+export interface FleetInvariantVerdict {
+  readonly name: string
+  readonly ok: boolean
+  readonly triggers?: number | undefined
+  readonly atStep?: number | undefined
+}
+
 export interface FleetHealthSummary {
   readonly generatedAt: string
   readonly totalCalls: number
@@ -83,6 +100,7 @@ export interface FleetHealthSummary {
   readonly overallP50Ms: number
   readonly overallP95Ms: number
   readonly byOrchestration: readonly OrchestrationHealthMetric[]
+  readonly invariants: readonly FleetInvariantSummary[]
 }
 
 const DEFAULT_MAX_SAMPLES = 500
@@ -128,10 +146,28 @@ function summarizeGroup(
   }
 }
 
+const EMPTY_INVARIANT_COUNTS = { checks: 0, violations: 0, vacuous: 0 }
+
+function foldInvariantVerdict(
+  prev: FleetInvariantSummary | undefined,
+  verdict: FleetInvariantVerdict,
+): FleetInvariantSummary {
+  const base = prev ?? { id: verdict.name, ...EMPTY_INVARIANT_COUNTS }
+  const violated = !verdict.ok && (verdict.triggers ?? 0) > 0
+  return {
+    ...base,
+    checks: base.checks + 1,
+    violations: base.violations + Number(violated),
+    vacuous: base.vacuous + Number(!verdict.ok && !violated),
+    ...(violated ? { lastViolationStep: verdict.atStep } : {}),
+  }
+}
+
 export interface FleetTelemetryCollector {
   readonly record: (
     sample: Omit<FleetTelemetrySample, 'timestamp'> & { readonly timestamp?: number },
   ) => void
+  readonly recordInvariants: (verdicts: readonly FleetInvariantVerdict[]) => void
   readonly snapshot: () => readonly FleetTelemetrySample[]
   readonly summarize: () => FleetHealthSummary
   readonly clear: () => void
@@ -143,6 +179,7 @@ export function createFleetTelemetryCollector(
 ): FleetTelemetryCollector {
   const limit = Math.max(10, Math.min(5_000, Math.round(maxSamples)))
   const buffer: FleetTelemetrySample[] = []
+  const invariants = new Map<string, FleetInvariantSummary>()
 
   return {
     record(sample) {
@@ -156,6 +193,11 @@ export function createFleetTelemetryCollector(
       })
       if (buffer.length > limit) {
         buffer.splice(0, buffer.length - limit)
+      }
+    },
+    recordInvariants(verdicts) {
+      for (const verdict of verdicts) {
+        invariants.set(verdict.name, foldInvariantVerdict(invariants.get(verdict.name), verdict))
       }
     },
     snapshot: () => [...buffer],
@@ -186,10 +228,12 @@ export function createFleetTelemetryCollector(
         overallP50Ms: percentile(allDurations, 50),
         overallP95Ms: percentile(allDurations, 95),
         byOrchestration,
+        invariants: [...invariants.values()].sort((a, b) => a.id.localeCompare(b.id)),
       }
     },
     clear() {
       buffer.length = 0
+      invariants.clear()
     },
   }
 }

@@ -66,6 +66,18 @@ export {
   type StackTraceStep,
 } from './stack-invariants.ts'
 export {
+  generateBaselineStackSuite,
+  parseStackTestSuite,
+  STACK_TEST_OUTCOMES,
+  type ParseStackTestSuiteResult,
+  type StackTestCase,
+  type StackTestExpectation,
+  type StackTestFixture,
+  type StackTestOutcome,
+  type StackTestStep,
+  type StackTestSuite,
+} from './stack-suite-spec.ts'
+export {
   computeApprovalPayloadHash,
   consumeApprovalGrant,
   createEntitlementSnapshot,
@@ -501,6 +513,7 @@ export {
   isDeviceEligibleForRollout,
   type CanaryRolloutPolicy,
   type FleetHealthSummary,
+  type FleetInvariantSummary,
   type FleetTelemetryCollector,
   type FleetTelemetrySample,
   type OrchestrationHealthMetric,

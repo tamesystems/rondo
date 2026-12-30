@@ -7,6 +7,7 @@ import {
   type SecretBox,
   type SerializeSafeOptions,
 } from './secret-box.ts'
+import type { StackInvariantVerdict } from './stack-invariants.ts'
 import type { StackSpec } from './spec.ts'
 import type { ActivityLogEntry, ExecutionNotice } from './stack-session.ts'
 
@@ -24,6 +25,8 @@ export interface SupportBundleOptions {
   readonly knownSecrets?: readonly string[] | undefined
   /** Optional boxed session secrets (IFC SecretBox) swept verbatim during bundle generation. */
   readonly boxedSecrets?: readonly SecretBox[] | undefined
+  /** Optional runtime invariant monitor verdicts; reasons and offending state are redacted. */
+  readonly invariants?: readonly StackInvariantVerdict[] | undefined
 }
 
 /** Collects sensitive-keyed string values from runtime state into opaque `SecretBox`es for sweeping. */
@@ -88,6 +91,36 @@ function summarizeActiveFilters(
     .join(', ')
 }
 
+function invariantLabel(verdict: StackInvariantVerdict): string {
+  if (verdict.ok) {
+    return 'HOLDS'
+  }
+  return (verdict.triggers ?? 0) > 0 ? 'VIOLATED' : 'VACUOUS'
+}
+
+function renderInvariantLines(
+  verdicts: readonly StackInvariantVerdict[] | undefined,
+  safeOpts: SerializeSafeOptions,
+): string[] {
+  if (verdicts === undefined) {
+    return []
+  }
+  const scrub = (text: string) => String(serializeSafe(text, safeOpts))
+  return [
+    '',
+    `## Invariant Monitor (${verdicts.length})`,
+    ...verdicts.map((verdict) => {
+      const at = verdict.atStep === undefined ? '' : ` at step ${verdict.atStep}`
+      const detail = verdict.ok ? '' : ` — ${scrub(verdict.reason ?? '')}`
+      const state =
+        verdict.state === undefined
+          ? ''
+          : ` · state ${scrub(JSON.stringify(serializeSafe(verdict.state, safeOpts)))}`
+      return `- **${invariantLabel(verdict)}** \`${scrub(verdict.name)}\`${at} (${verdict.triggers ?? 0} trigger(s))${detail}${state}`
+    }),
+  ]
+}
+
 /** Generates a paste-ready ServiceNow / Jira diagnostic report from the live Stack session. */
 export function buildSupportBundle(options: SupportBundleOptions): string {
   const { spec, user, activeCardId, activity, notice, activeFilters } = options
@@ -125,5 +158,6 @@ export function buildSupportBundle(options: SupportBundleOptions): string {
       )
     }
   }
+  lines.push(...renderInvariantLines(options.invariants, safeOpts))
   return `${lines.join('\n')}\n`
 }
