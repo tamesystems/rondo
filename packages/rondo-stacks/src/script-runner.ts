@@ -26,6 +26,7 @@ import { createUniqueToken } from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import { effectScopeKey } from './scope-key.ts'
+import { serializeSafe } from './secret-box.ts'
 import { refreshApprovalPolicyContext } from './session-types.ts'
 import type { MutationBinding, OrchestrationBinding, StackScript, StackSpec } from './spec.ts'
 
@@ -34,8 +35,14 @@ import type { MutationBinding, OrchestrationBinding, StackScript, StackSpec } fr
 // or Function). Every external capability is explicitly injected and capability-checked, and
 // every mutation call routes through `@tamesystems/durable-effects` via `dispatchPreparedMutation`.
 
+// Psychoscript checks the clock only between VM steps and has no memory limit, so slow built-in work
+// (a backtracking regular expression, repeated bulk array fills) can overrun this.
 const SCRIPT_ACTIVE_TIMEOUT_MS = 10_000
 const SCRIPT_MAX_OUTPUT_BYTES = 256_000
+/** Longest single message or log line reported; redaction cost grows faster than line length. */
+const SCRIPT_MAX_LINE_CHARS = 16_000
+/** Most Stack state, as JSON characters, one run may leave in host memory. */
+const SCRIPT_MAX_STATE_CHARS = 32_000_000
 
 export interface CompiledScriptCheck {
   readonly ok: boolean
@@ -114,6 +121,45 @@ function defaultScriptMessage(label: string, status: JdeOutcomeStatus): string {
     return 'An EnterpriseOne call in this script reported a failure.'
   }
   return `${label} completed.`
+}
+
+/**
+ * Makes guest-controlled text safe to show, log or store. An over-long line is replaced whole, since
+ * cutting it could split a secret so that redaction no longer recognizes it.
+ */
+function reportableGuestText(text: string): string {
+  if (text.length > SCRIPT_MAX_LINE_CHARS) {
+    return `[Text left out: longer than ${SCRIPT_MAX_LINE_CHARS} characters]`
+  }
+  return String(serializeSafe(text))
+}
+
+function outputLimitMessage(script: StackScript): string {
+  const advice = script.mutates === true ? ' Check JD Edwards before running it again.' : ''
+  return reportableGuestText(
+    `${script.label} produced more output than a script is allowed, so its result was left out.${advice}`,
+  )
+}
+
+/** Bounds the state one run holds, counting only the latest value of each key. */
+function createStateBudget(): (key: string, value: unknown) => void {
+  const sizes = new Map<string, number>()
+  let total = 0
+  return (key, value) => {
+    const json = JSON.stringify(value, (_key, item: unknown) =>
+      typeof item === 'bigint' ? String(item) : item,
+    ) as string | undefined
+    const size = key.length + (json?.length ?? 0)
+    const next = total - (sizes.get(key) ?? 0) + size
+    if (next > SCRIPT_MAX_STATE_CHARS) {
+      throw Host.fail(
+        'argument',
+        'setState(key, value) was refused: this script stores more Stack state than a script is allowed.',
+      )
+    }
+    sizes.set(key, size)
+    total = next
+  }
 }
 
 function projectScriptMutationOutcome(
@@ -370,6 +416,7 @@ function createOrchestrationInvoker(bridge: ScriptHostBridge) {
 }
 
 function createScriptRuntime(bridge: ScriptHostBridge, invokeHostCall: ReturnType<typeof Host.fn>) {
+  const chargeState = createStateBudget()
   return Runtime.make({
     limits: { timeoutMs: SCRIPT_ACTIVE_TIMEOUT_MS, maxOutputBytes: SCRIPT_MAX_OUTPUT_BYTES },
     globals: () => ({
@@ -387,6 +434,7 @@ function createScriptRuntime(bridge: ScriptHostBridge, invokeHostCall: ReturnTyp
         if (typeof args[0] !== 'string' || args[0].trim() === '') {
           throw Host.fail('argument', 'setState(key, value) requires a non-empty key.')
         }
+        chargeState(args[0], args[1])
         bridge.setState(args[0], args[1])
       }),
       navigate: Host.fn((args) => {
@@ -432,23 +480,21 @@ export async function runStackScript(bridge: ScriptHostBridge): Promise<ScriptEx
   const { invokeHostCall, getWorstStatus } = createOrchestrationInvoker(bridge)
   const runtime = createScriptRuntime(bridge, invokeHostCall)
   const result = await runtime.execute(bridge.script.code)
-  if (!result.ok) {
+  const logs = (result.logs ?? []).map(reportableGuestText)
+  const status = getWorstStatus()
+  if (!result.ok || result.truncated === true) {
     return {
-      status: getWorstStatus() === 'unknown' ? 'unknown' : 'failure',
-      message: result.error.message,
+      status: status === 'unknown' ? 'unknown' : 'failure',
+      message: result.ok
+        ? outputLimitMessage(bridge.script)
+        : reportableGuestText(result.error.message),
       value: undefined,
-      logs: result.logs ?? [],
+      logs,
     }
   }
-  const status = getWorstStatus()
   const message =
     typeof result.value === 'string' && result.value.trim() !== ''
       ? result.value
       : defaultScriptMessage(bridge.script.label, status)
-  return {
-    status,
-    message,
-    value: result.value,
-    logs: result.logs ?? [],
-  }
+  return { status, message: reportableGuestText(message), value: result.value, logs }
 }
