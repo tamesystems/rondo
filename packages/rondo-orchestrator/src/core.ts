@@ -380,6 +380,8 @@ export {
 export {
   buildCatalogReverseDependencyIndex,
   buildDeploymentGraphSnapshot,
+  buildOrchestrationFootprintMap,
+  checkDeclaredBindingMode,
   classifyExecutionRisk,
   extractJdeFootprint,
   extractStepFootprint,

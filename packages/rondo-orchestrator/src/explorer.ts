@@ -1,4 +1,10 @@
 import { assert } from '@tamesystems/rondo-host'
+import {
+  lintBindingModeFootprint,
+  type LintFinding,
+  type OrchestrationBinding,
+  type OrchestrationFootprint,
+} from '@tamesystems/rondo-stacks/core'
 
 import {
   deploymentScopeKey,
@@ -289,6 +295,46 @@ export function classifyExecutionRisk(
       resolvedComponents?.get(key) ??
       (deploymentScope ? null : resolvedComponents?.get(edge.omwObjectName)),
   }).risk
+}
+
+function orchestrationFootprint(
+  doc: OrchestrationDocument,
+  resolvedComponents: ResolvedComponentLookup | undefined,
+): OrchestrationFootprint {
+  const { riskLevel } = classifyExecutionRisk(doc, { resolvedComponents })
+  return riskLevel === 'mutates-jde' ? 'mutates' : riskLevel
+}
+
+/**
+ * Footprints for `lintStackSpec`'s `orchestrationFootprints`, keyed by orchestration and OMW object
+ * name. When two definitions claim one name, the footprint that is not read-only wins.
+ */
+export function buildOrchestrationFootprintMap(
+  docs: readonly OrchestrationDocument[],
+  resolvedComponents?: ResolvedComponentLookup,
+): ReadonlyMap<string, OrchestrationFootprint> {
+  const footprints = new Map<string, OrchestrationFootprint>()
+  for (const doc of docs) {
+    const footprint = orchestrationFootprint(doc, resolvedComponents)
+    for (const name of [doc.name.trim(), doc.omwObjectName.trim()]) {
+      const existing = footprints.get(name)
+      if (existing === undefined || existing === 'read-only') {
+        footprints.set(name, footprint)
+      }
+    }
+  }
+  return footprints
+}
+
+/** Checks one Stack binding's declared `mode` against the definition of the service it calls. */
+export function checkDeclaredBindingMode(
+  bindingKey: string,
+  binding: OrchestrationBinding,
+  doc: OrchestrationDocument,
+  resolvedComponents?: ResolvedComponentLookup,
+): LintFinding | undefined {
+  const footprint = orchestrationFootprint(doc, resolvedComponents)
+  return lintBindingModeFootprint(bindingKey, binding, footprint)
 }
 
 async function fetchDeploymentView(

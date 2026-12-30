@@ -750,6 +750,7 @@ export {
 } from './jde-roles.ts'
 export {
   hasLintErrors,
+  lintBindingModeFootprint,
   lintStackScripts,
   lintStackSpec,
   lintStackSpecDeep,
@@ -758,6 +759,8 @@ export {
   preflightStackSpecForPublishAsync,
   type LintFinding,
   type LintSeverity,
+  type LintStackOptions,
+  type OrchestrationFootprint,
   type PublishPreflightResult,
 } from './lint.ts'
 export {

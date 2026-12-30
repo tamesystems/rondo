@@ -12,12 +12,14 @@ import {
 } from './action-descriptors.ts'
 import { extractBindingExprRefs } from './binding-refs.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
+import { getJdeOrchestrationContract } from './jde-contract-registry.ts'
 import { isLeafKind, type BespokeKind, type LeafKind } from './leaves/index.ts'
 import { analyzeStackDataFlow } from './data-flow.ts'
 import { validateScanRulePattern } from './scan.ts'
 import {
   parseStackSpec,
   resolveStackTargets,
+  type OrchestrationBinding,
   type PredicateExpr,
   type StackAction,
   type StackBlock,
@@ -60,6 +62,7 @@ export interface LintFinding {
     | 'CARD_REFRESH_NO_ONENTER'
     | 'UNWIRED_STATE_READ'
     | 'MISSING_REQUIRED_INPUT'
+    | 'BINDING_MODE_FOOTPRINT_MISMATCH'
     | 'ANDROID_UNSUPPORTED_E1_ACTION'
     | 'ANDROID_DESKTOP_FILE_UPLOAD'
     | 'ANDROID_OTA_SCRIPT_POLICY'
@@ -96,6 +99,14 @@ export interface LintFinding {
     | 'TYPE_MISMATCH'
   readonly message: string
   readonly location: string
+}
+
+/** Real effect footprint of an orchestration, as classified from its definition. */
+export type OrchestrationFootprint = 'read-only' | 'mutates' | 'external-io' | 'unknown-unverified'
+
+export interface LintStackOptions {
+  /** Keyed by orchestration name (`binding.name`). */
+  readonly orchestrationFootprints?: ReadonlyMap<string, OrchestrationFootprint> | undefined
 }
 
 export type PublishPreflightResult =
@@ -153,25 +164,30 @@ function isIncompleteRepeatingCall(
   return !hasRowsPath || !hasInputs
 }
 
+/** A live contract and the declared inputs both add requirements; neither can relax the other. */
+function requiredInputNames(binding: OrchestrationBinding): ReadonlySet<string> {
+  const inputs = [
+    ...(getJdeOrchestrationContract(binding.name)?.inputs ?? []),
+    ...(binding.declaredInputs ?? []),
+  ]
+  return new Set(inputs.filter((input) => input.required === true).map((input) => input.name))
+}
+
 function lintRequiredInputs(
-  bindingName: string,
-  declaredInputs: readonly { readonly name: string; readonly required?: boolean | undefined }[],
+  binding: OrchestrationBinding,
   action: Extract<StackAction, { type: 'callOrchestration' }>,
   location: string,
   env: LintEnv,
 ): void {
-  for (const inp of declaredInputs) {
-    if (inp.required !== true) {
-      continue
-    }
-    const inHeader = Object.hasOwn(action.inputs, inp.name)
+  for (const name of requiredInputNames(binding)) {
+    const inHeader = Object.hasOwn(action.inputs, name)
     const inRepeating =
-      action.repeatingInputs !== undefined && Object.hasOwn(action.repeatingInputs, inp.name)
+      action.repeatingInputs !== undefined && Object.hasOwn(action.repeatingInputs, name)
     if (!inHeader && !inRepeating) {
       env.findings.push({
-        severity: 'warning',
+        severity: 'error',
         code: 'MISSING_REQUIRED_INPUT',
-        message: `Required input "${inp.name}" for "${bindingName}" is not mapped in this action.`,
+        message: `Required input "${name}" for "${binding.name}" is not mapped in this action.`,
         location,
       })
     }
@@ -214,9 +230,7 @@ function lintOrchestrationCall(
       location,
     })
   }
-  if (binding.declaredInputs !== undefined) {
-    lintRequiredInputs(binding.name, binding.declaredInputs, action, location, env)
-  }
+  lintRequiredInputs(binding, action, location, env)
   if (action.onSuccess !== undefined) {
     lintActions(action.onSuccess, `${location}.onSuccess`, env, trigger)
   }
@@ -362,8 +376,11 @@ export async function lintStackSpecDeep(spec: StackSpec): Promise<LintFinding[]>
 }
 
 /** Runs strict M11 publish-gate checks (sync) unconditionally — no opt-in flag. */
-export function lintStackSpecForPublish(spec: StackSpec): LintFinding[] {
-  return runLintStackSpec(spec, true)
+export function lintStackSpecForPublish(
+  spec: StackSpec,
+  options: LintStackOptions = {},
+): LintFinding[] {
+  return runLintStackSpec(spec, true, options)
 }
 
 /** Runs strict M11 publish-gate checks + async Psychoscript compilation unconditionally. */
@@ -1743,6 +1760,55 @@ function lintReconcileBindings(spec: StackSpec, findings: LintFinding[]): void {
   }
 }
 
+function unsafeFootprintReason(footprint: Exclude<OrchestrationFootprint, 'read-only'>): string {
+  switch (footprint) {
+    case 'mutates':
+      return 'writes to EnterpriseOne'
+    case 'external-io':
+      return 'calls external systems or sends notifications'
+    case 'unknown-unverified':
+      return 'could not be verified as read-only'
+    default:
+      return assertNever(footprint)
+  }
+}
+
+/** A query binding must not reach a write. A read-only footprint never overrides a write contract. */
+export function lintBindingModeFootprint(
+  key: string,
+  binding: OrchestrationBinding,
+  footprint: OrchestrationFootprint | undefined,
+): LintFinding | undefined {
+  if (binding.mode !== 'query') {
+    return undefined
+  }
+  const contractWrites = getJdeOrchestrationContract(binding.name)?.mode === 'mutation'
+  const actual = contractWrites ? 'mutates' : footprint
+  if (actual === undefined || actual === 'read-only') {
+    return undefined
+  }
+  return {
+    severity: 'error',
+    code: 'BINDING_MODE_FOOTPRINT_MISMATCH',
+    message: `Binding "${binding.label}" is set to query, but service "${binding.name}" ${unsafeFootprintReason(actual)}. Set its mode to mutation.`,
+    location: `orchestrations.${key}`,
+  }
+}
+
+function lintBindingModes(
+  spec: StackSpec,
+  options: LintStackOptions,
+  findings: LintFinding[],
+): void {
+  for (const [key, binding] of Object.entries(spec.orchestrations)) {
+    const footprint = options.orchestrationFootprints?.get(binding.name.trim())
+    const finding = lintBindingModeFootprint(key, binding, footprint)
+    if (finding !== undefined) {
+      findings.push(finding)
+    }
+  }
+}
+
 const JDE_FORM_NAME_RE = /^P[A-Za-z0-9]{2,10}_W[A-Za-z0-9]{2,10}$/i
 const FORM_SERVICE_ACTIONS = new Set(['R', 'C', 'U', 'D'])
 
@@ -2032,13 +2098,20 @@ function lintPublishGateMutationSafety(spec: StackSpec, findings: LintFinding[])
       })
     }
   }
+  // `TableBulkActionSpec` has no `onFailure`, so only a table's own bulk call is exempt.
+  const bulkCallLocations = new Set<string>()
   walkStackSpec(spec, {
+    onBlock(block, ctx) {
+      if (block.kind === 'table' && block.bulkAction !== undefined) {
+        bulkCallLocations.add(`${ctx.location}.bulkAction`)
+      }
+    },
     onAction(action, _trigger, ctx) {
       if (action.type === 'callOrchestration') {
         const binding = spec.orchestrations[action.binding]
         if (
           binding?.mode === 'mutation' &&
-          !ctx.location.endsWith('.bulkAction') &&
+          !bulkCallLocations.has(ctx.location) &&
           (action.onFailure?.length ?? 0) === 0
         ) {
           findings.push({
@@ -2063,10 +2136,7 @@ function lintPublishGateMutationSafety(spec: StackSpec, findings: LintFinding[])
 function applyPublishGateUpgrades(findings: LintFinding[]): void {
   for (let i = 0; i < findings.length; i += 1) {
     const item = findings[i]
-    if (
-      item !== undefined &&
-      (item.code === 'MISSING_REQUIRED_INPUT' || item.code === 'MUTATION_WITHOUT_CONFIRM')
-    ) {
+    if (item?.code === 'MUTATION_WITHOUT_CONFIRM') {
       findings[i] = { ...item, severity: 'error' }
     }
   }
@@ -2120,7 +2190,11 @@ function lintCardIdsAndMeta(spec: StackSpec, findings: LintFinding[]): ReadonlyS
   return cardIds
 }
 
-function runLintStackSpec(spec: StackSpec, strictPublishPolicy: boolean): LintFinding[] {
+function runLintStackSpec(
+  spec: StackSpec,
+  strictPublishPolicy: boolean,
+  options: LintStackOptions,
+): LintFinding[] {
   const findings: LintFinding[] = []
   const cardIds = lintCardIdsAndMeta(spec, findings)
   const targets = new Set<StackTarget>(resolveStackTargets(spec))
@@ -2128,6 +2202,7 @@ function runLintStackSpec(spec: StackSpec, strictPublishPolicy: boolean): LintFi
   lintTransactions(spec, findings)
   lintResources(spec, findings)
   lintDataServiceBindings(spec, findings)
+  lintBindingModes(spec, options, findings)
   lintFormServiceBindings(spec, findings)
   lintReconcileBindings(spec, findings)
   lintDeclaredScriptsSync(spec, targets, findings)
@@ -2156,8 +2231,8 @@ function runLintStackSpec(spec: StackSpec, strictPublishPolicy: boolean): LintFi
 }
 
 /** Runs draft-mode safety and referential-integrity diagnostics while authoring a StackSpec. */
-export function lintStackSpec(spec: StackSpec): LintFinding[] {
-  return runLintStackSpec(spec, false)
+export function lintStackSpec(spec: StackSpec, options: LintStackOptions = {}): LintFinding[] {
+  return runLintStackSpec(spec, false, options)
 }
 
 export function hasLintErrors(findings: readonly LintFinding[]): boolean {

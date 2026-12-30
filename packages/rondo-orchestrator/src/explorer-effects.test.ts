@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   buildDeploymentGraphSnapshot,
+  buildOrchestrationFootprintMap,
+  checkDeclaredBindingMode,
   classifyExecutionRisk,
   createOfflineStudioClient,
   deploymentScopeKey,
@@ -687,5 +689,67 @@ describe('Deployment graph', () => {
     const { risk } = await resolveDeploymentGraphAsync(diamond, { ...graph, client })
     expect(risk).toMatchObject({ riskLevel: 'read-only', hasCycle: false })
     expect(calls).toEqual(['ORCH/ORCH_B', 'ORCH/Left', 'ORCH/Right', 'SREQ/Read'])
+  })
+})
+
+describe('R13.B3.2: declared binding mode against the orchestration definition', () => {
+  const doc = (name: string, ...types: string[]) =>
+    documentFor({
+      name,
+      orchestrationSteps: types.map((type, index) => ({ type, name: `step ${index}` })),
+    })
+  const binding = (name: string, mode: 'query' | 'mutation' = 'query') =>
+    ({ name, label: 'Lookup', mode, inputFormat: 'inputs' }) as const
+
+  it.each([
+    ['FormRequest', 'writes to EnterpriseOne'],
+    ['Connector', 'calls external systems or sends notifications'],
+    ['Mystery', 'could not be verified as read-only'],
+  ])('rejects a query binding over a %s step', (type, reason) => {
+    const finding = checkDeclaredBindingMode('read', binding('ORCH_X'), doc('ORCH_X', type))
+    expect(finding).toMatchObject({
+      severity: 'error',
+      code: 'BINDING_MODE_FOOTPRINT_MISMATCH',
+      location: 'orchestrations.read',
+    })
+    expect(finding?.message).toContain(reason)
+  })
+
+  it('accepts a read-only query and a mutation over a write', () => {
+    const read = doc('ORCH_X', 'DataRequest')
+    expect(checkDeclaredBindingMode('read', binding('ORCH_X'), read)).toBeUndefined()
+    const write = doc('ORCH_X', 'FormRequest')
+    expect(checkDeclaredBindingMode('post', binding('ORCH_X', 'mutation'), write)).toBeUndefined()
+  })
+
+  it('fails closed on a definition with no readable steps', () => {
+    const finding = checkDeclaredBindingMode('read', binding('ORCH_X'), documentFor({}))
+    expect(finding?.code).toBe('BINDING_MODE_FOOTPRINT_MISMATCH')
+  })
+
+  it('builds a footprint map by orchestration name for the Stack linter', () => {
+    const map = buildOrchestrationFootprintMap([
+      doc('ORCH_READ', 'DataRequest'),
+      doc('ORCH_WRITE', 'FormRequest'),
+      doc('ORCH_SEND', 'Connector'),
+      doc('ORCH_NESTED', 'Orchestration'),
+    ])
+    expect(Object.fromEntries(map)).toMatchObject({
+      ORCH_READ: 'read-only',
+      ORCH_WRITE: 'mutates',
+      ORCH_SEND: 'external-io',
+      ORCH_NESTED: 'unknown-unverified',
+    })
+  })
+
+  it('keeps the unsafe footprint when two definitions share a name', () => {
+    const write = doc('ORCH_X', 'FormRequest')
+    const read = doc('ORCH_X', 'DataRequest')
+    for (const docs of [
+      [write, read],
+      [read, write],
+    ]) {
+      expect(buildOrchestrationFootprintMap(docs).get('ORCH_X')).toBe('mutates')
+    }
   })
 })
