@@ -32,7 +32,7 @@ jobs:
       # Content-salted mutation caches (ast-mutate.ts ignores cached entries on cold sweeps and
       # both caches salt every mutant by source, test, and toolchain hashes).
       - name: Restore mutation caches
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .verifiability-cache/ast-mutants-v5.json
@@ -54,7 +54,7 @@ jobs:
       # Timing records of earlier runs, for gate-timings-alert.yml (R11.5). Saved when the job
       # passes. Two runs at the same time each keep only their own record, which costs a sample.
       - name: Restore gate timing history
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .verifiability-cache/timings-history
           key: gate-timings-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
