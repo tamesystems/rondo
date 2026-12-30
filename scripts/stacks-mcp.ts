@@ -2,16 +2,23 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
 import {
+  createFaultyJournalStore,
+  createMemoryJournalStore,
+} from '../packages/durable-effects/src/testing.ts'
+import {
   applyStackPatch,
   buildStackCatalogPrompt,
   createStarterStack,
   detectReplyShape,
   exportJdeApprovalWorkflowBlueprint,
+  generateBaselineStackSuite,
   hasLintErrors,
   lintStackSpec,
   parseStackPatch,
   parseStackSpec,
+  parseStackTestSuite,
   preflightStackSpecForPublishAsync,
+  runStackTestSuite,
   toDetectedTableColumns,
   type StackSpec,
 } from '../packages/rondo-stacks/src/core.ts'
@@ -121,6 +128,32 @@ const TOOLS: readonly McpToolDef[] = [
       properties: {
         spec: { type: 'object', description: 'StackSpec JSON containing spec.approvals.' },
         policyId: { type: 'string', description: 'Approval policy ID under spec.approvals.' },
+      },
+    },
+  },
+  {
+    name: 'stacks_generate_suite',
+    description:
+      'Generates the deterministic baseline StackTestSuite: one case per card plus every mutation against success, failure, unknown, and timeout replies.',
+    inputSchema: {
+      type: 'object',
+      required: ['spec'],
+      properties: { spec: { type: 'object' }, seed: { type: 'integer' } },
+    },
+  },
+  {
+    name: 'stacks_run_suite',
+    description:
+      'Runs a StackTestSuite (or the generated baseline) headlessly in a simulated StackSession over a fault-injectable journal and returns case diagnostics, behavioral coverage, and invariant verdicts.',
+    inputSchema: {
+      type: 'object',
+      required: ['spec'],
+      properties: {
+        spec: { type: 'object' },
+        suite: {
+          type: 'object',
+          description: 'Optional StackTestSuite; defaults to the baseline.',
+        },
       },
     },
   },
@@ -257,6 +290,46 @@ function callInferReply(args: Record<string, unknown>) {
   })
 }
 
+function callGenerateSuite(args: Record<string, unknown>) {
+  const parsed = parseStackSpec(args.spec)
+  if (!parsed.ok) {
+    return textResult({ error: parsed.errors.join(' ') }, true)
+  }
+  const seed = typeof args.seed === 'number' && Number.isInteger(args.seed) ? args.seed : undefined
+  return textResult(generateBaselineStackSuite(parsed.spec, { seed }))
+}
+
+async function callRunSuite(args: Record<string, unknown>) {
+  const parsed = parseStackSpec(args.spec)
+  if (!parsed.ok) {
+    return textResult({ error: parsed.errors.join(' ') }, true)
+  }
+  const parsedSuite =
+    args.suite === undefined
+      ? { ok: true as const, suite: generateBaselineStackSuite(parsed.spec) }
+      : parseStackTestSuite(args.suite)
+  if (!parsedSuite.ok) {
+    return textResult({ error: parsedSuite.errors.join(' ') }, true)
+  }
+  const suite = parsedSuite.suite
+  const report = await runStackTestSuite({
+    spec: parsed.spec,
+    suite,
+    createJournalStore: () =>
+      createFaultyJournalStore(createMemoryJournalStore({ durability: 'strict' }), {}),
+  })
+  return textResult(
+    {
+      ok: report.ok,
+      seed: report.seed,
+      coverage: report.coverage,
+      invariants: report.invariants,
+      cases: report.cases.map(({ id, ok, diagnostics }) => ({ id, ok, diagnostics })),
+    },
+    !report.ok,
+  )
+}
+
 function invokeTool(name: string, args: Record<string, unknown>) {
   switch (name) {
     case 'stacks_catalog_prompt':
@@ -273,6 +346,10 @@ function invokeTool(name: string, args: Record<string, unknown>) {
       return callInferReply(args)
     case 'stacks_export_approval_workflow':
       return callExportApprovalWorkflow(args)
+    case 'stacks_generate_suite':
+      return callGenerateSuite(args)
+    case 'stacks_run_suite':
+      return textResult({ error: 'stacks_run_suite runs asynchronously over stdio.' }, true)
     default:
       return undefined
   }
@@ -333,13 +410,19 @@ async function callLintDeep(args: Record<string, unknown>) {
 export async function handleMcpRequestAsync(
   request: JsonRpcRequest,
 ): Promise<JsonRpcResponse | undefined> {
-  if (request.method === 'tools/call' && request.params?.name === 'stacks_lint') {
+  const asyncTool = request.params?.name
+  if (
+    request.method === 'tools/call' &&
+    (asyncTool === 'stacks_lint' || asyncTool === 'stacks_run_suite')
+  ) {
     const id = request.id ?? null
     const toolArgs =
       typeof request.params?.arguments === 'object' && request.params.arguments !== null
         ? (request.params.arguments as Record<string, unknown>)
         : {}
-    return { jsonrpc: '2.0', id, result: await callLintDeep(toolArgs) }
+    const result =
+      asyncTool === 'stacks_lint' ? await callLintDeep(toolArgs) : await callRunSuite(toolArgs)
+    return { jsonrpc: '2.0', id, result }
   }
   return handleMcpRequest(request)
 }

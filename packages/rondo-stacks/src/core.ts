@@ -68,15 +68,21 @@ export {
 export {
   generateBaselineStackSuite,
   parseStackTestSuite,
+  runStackTestSuite,
   STACK_TEST_OUTCOMES,
   type ParseStackTestSuiteResult,
+  type RunStackTestSuiteOptions,
+  type StackSuiteInvariantSummary,
   type StackTestCase,
+  type StackTestCaseResult,
+  type StackTestCoverage,
   type StackTestExpectation,
   type StackTestFixture,
   type StackTestOutcome,
   type StackTestStep,
   type StackTestSuite,
-} from './stack-suite-spec.ts'
+  type StackTestSuiteReport,
+} from './stack-suite.ts'
 export {
   computeApprovalPayloadHash,
   consumeApprovalGrant,

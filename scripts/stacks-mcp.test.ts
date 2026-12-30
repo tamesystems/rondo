@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { HELD_ORDERS_STACK } from '../packages/rondo-stacks/src/core.ts'
-import { handleMcpRequest } from './stacks-mcp.ts'
+import { handleMcpRequest, handleMcpRequestAsync } from './stacks-mcp.ts'
 
 describe('stacks-mcp local MCP server', () => {
-  it('handles initialize and lists all 7 Stack authoring tools', () => {
+  it('handles initialize and lists all 9 Stack authoring tools', () => {
     const init = handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'initialize' })
     expect(init?.error).toBeUndefined()
     const initResult = init!.result as { serverInfo: { name: string } }
@@ -20,6 +20,8 @@ describe('stacks-mcp local MCP server', () => {
       'stacks_explain_spec',
       'stacks_infer_reply',
       'stacks_export_approval_workflow',
+      'stacks_generate_suite',
+      'stacks_run_suite',
     ])
   })
 
@@ -120,5 +122,99 @@ describe('stacks-mcp local MCP server', () => {
       { key: 'F4201_OTOT', label: 'Order Total', format: 'currency' },
       { key: 'F4201_TRDJ', label: 'Order Date', format: 'date' },
     ])
+  })
+
+  it('generates and runs the baseline StackTestSuite through stacks_generate_suite and stacks_run_suite', async () => {
+    const generated = handleMcpRequest({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'stacks_generate_suite', arguments: { spec: HELD_ORDERS_STACK, seed: 11 } },
+    })
+    const suite = JSON.parse(
+      (generated!.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ) as { seed: number; cases: Array<{ id: string }> }
+    expect(suite.seed).toBe(11)
+    expect(suite.cases.map((c) => c.id)).toEqual([
+      'card:search',
+      'card:release',
+      'mutation:releaseHold:success',
+      'mutation:releaseHold:failure',
+      'mutation:releaseHold:unknown',
+      'mutation:releaseHold:timeout',
+    ])
+
+    const ran = await handleMcpRequestAsync({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'tools/call',
+      params: { name: 'stacks_run_suite', arguments: { spec: HELD_ORDERS_STACK, suite } },
+    })
+    const ranResult = ran!.result as { isError?: boolean; content: Array<{ text: string }> }
+    const report = JSON.parse(ranResult.content[0]!.text) as {
+      ok: boolean
+      seed: number
+      coverage: { cardsVisited: string[]; mutationOutcomesMissed: string[] }
+      cases: Array<{ id: string; ok: boolean; diagnostics: string[] }>
+    }
+    expect(report.cases.filter((c) => !c.ok)).toEqual([])
+    expect(report.ok).toBe(true)
+    expect(ranResult.isError).toBeUndefined()
+    expect(report.seed).toBe(11)
+    expect(report.coverage.cardsVisited).toEqual(['search', 'release'])
+    expect(report.coverage.mutationOutcomesMissed).toEqual([])
+
+    const failing = await handleMcpRequestAsync({
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'tools/call',
+      params: {
+        name: 'stacks_run_suite',
+        arguments: {
+          spec: HELD_ORDERS_STACK,
+          suite: {
+            specId: 'held-orders-workbench',
+            seed: 1,
+            cases: [
+              {
+                id: 'wrong-card',
+                title: 'Expect the release card without navigating',
+                fixture: {},
+                steps: [],
+                expect: { activeCard: 'release', mutations: [] },
+              },
+            ],
+          },
+        },
+      },
+    })
+    const failingResult = failing!.result as { isError?: boolean; content: Array<{ text: string }> }
+    expect(failingResult.isError).toBe(true)
+    expect(JSON.parse(failingResult.content[0]!.text)).toMatchObject({
+      ok: false,
+      cases: [
+        {
+          id: 'wrong-card',
+          ok: false,
+          diagnostics: ['Expected active card "release" but it was "search".'],
+        },
+      ],
+    })
+
+    const malformed = await handleMcpRequestAsync({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: {
+        name: 'stacks_run_suite',
+        arguments: { spec: HELD_ORDERS_STACK, suite: { cases: 'nope' } },
+      },
+    })
+    const malformedResult = malformed!.result as {
+      isError?: boolean
+      content: Array<{ text: string }>
+    }
+    expect(malformedResult.isError).toBe(true)
+    expect(malformedResult.content[0]!.text).toMatch(/suite\.cases must be an array/)
   })
 })
