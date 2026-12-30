@@ -1,8 +1,10 @@
 import { bannerLeaf } from './banner.ts'
+import { progressLeaf } from './progress.ts'
 import type { BlockInput, LeafBlock, LeafDef, LeafDefs, LeafKind } from './types.ts'
 
 export const LEAF_DEFS: LeafDefs = {
   banner: bannerLeaf,
+  progress: progressLeaf,
 }
 
 export const LEAF_KINDS = Object.keys(LEAF_DEFS) as readonly LeafKind[]

@@ -273,6 +273,30 @@ export function renderFactsBlock(
   )
 }
 
+export function renderProgressBlock(
+  block: Extract<StackBlock, { kind: 'progress' }>,
+  ctx: EvalContext,
+): RemixNode {
+  const projected = LEAF_DEFS.progress.project(block, ctx)
+  if (projected.status === 'unavailable') {
+    return <Banner key={block.id} tone="warning" headline={projected.reason} />
+  }
+  const { label, summary, percent } = projected.view
+  return (
+    <div key={block.id} mix={[card, metricCard]}>
+      <span mix={metricLabel}>{label}</span>
+      <strong>{summary}</strong>
+      <progress
+        aria-label={label}
+        aria-valuetext={summary}
+        max={100}
+        value={percent}
+        style={{ width: '100%' }}
+      />
+    </div>
+  )
+}
+
 export function renderBannerBlock(
   block: Extract<StackBlock, { kind: 'banner' }>,
   ctx: EvalContext,

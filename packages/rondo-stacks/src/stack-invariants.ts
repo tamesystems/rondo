@@ -3,8 +3,7 @@ import { assertNever } from '@tamesystems/rondo-host'
 import { evaluatePredicate } from './eval.ts'
 import type { StackInvariantEvent, StackInvariantSpec, StackSpec } from './spec.ts'
 
-// Pure, non-vacuous LTL evaluator for author temporal invariants. Semantics match
-// `scripts/ltl.ts` (`always`, `alwaysNext`, `alwaysImpliesEventually`) plus `precedes`:
+// Shared LTL evaluator for author temporal invariants and recorded browser traces:
 // every property counts how often its antecedent triggered and fails closed when it never did.
 
 export interface LtlVerdict<S> {

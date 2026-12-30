@@ -824,7 +824,18 @@ export interface TabsPaneSpec {
   readonly blocks: readonly StackBlock[]
 }
 
+type StringOrTemplate = string | { readonly $template: string }
+
 export type StackBlock =
+  | {
+      readonly kind: 'progress'
+      readonly id: string
+      readonly label: StringOrTemplate
+      readonly value: BindingExpr
+      readonly max: BindingExpr
+      readonly unit?: StringOrTemplate | undefined
+      readonly visible?: PredicateExpr | undefined
+    }
   | {
       readonly kind: 'banner'
       readonly id: string

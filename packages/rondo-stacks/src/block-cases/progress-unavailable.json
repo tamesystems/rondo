@@ -1,0 +1,16 @@
+{
+  "id": "progress-unavailable",
+  "kind": "progress",
+  "block": {
+    "kind": "progress",
+    "id": "case-missing",
+    "label": "Picking",
+    "value": { "$state": "picked" },
+    "max": 40
+  },
+  "state": {},
+  "expected": {
+    "mustAppear": ["Picking", "Progress unavailable"],
+    "mustNotAppear": ["0 of", "NaN", "undefined"]
+  }
+}

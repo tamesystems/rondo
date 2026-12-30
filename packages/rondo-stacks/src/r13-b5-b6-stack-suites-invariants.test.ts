@@ -17,6 +17,7 @@ import {
   evaluateStackInvariants,
   generateBaselineStackSuite,
   HELD_ORDERS_STACK,
+  lintStackSpec,
   parseStackSpec,
   parseStackTestSuite,
   precedes,
@@ -361,6 +362,48 @@ describe('R13.B5 headless suite runner', () => {
 })
 
 describe('R13.B6 author temporal invariants', () => {
+  it('rejects unknown cards and missing or query-only mutation bindings at each event location', () => {
+    const findings = lintStackSpec({
+      ...APPROVAL_STACK,
+      invariants: {
+        valid: { kind: 'precedes', before: { card: 'review' }, after: { mutation: 'approve' } },
+        wrongOrder: { kind: 'precedes', before: { mutation: 'missing' }, after: { card: 'gone' } },
+        check: { kind: 'always', trigger: { mutation: 'loadBatch' }, holds: { card: 'typo' } },
+        move: { kind: 'alwaysNext', trigger: { card: 'post' }, next: { mutation: 'loadBatch' } },
+        finish: {
+          kind: 'eventually',
+          trigger: { mutation: 'post' },
+          goal: { card: 'done' },
+          withinSteps: 3,
+        },
+      },
+    }).filter((finding) => finding.code === 'UNKNOWN_INVARIANT_TARGET')
+    expect(findings.map(({ severity, location }) => [severity, location])).toEqual([
+      ['error', 'invariants.wrongOrder.before.mutation'],
+      ['error', 'invariants.wrongOrder.after.card'],
+      ['error', 'invariants.check.trigger.mutation'],
+      ['error', 'invariants.check.holds.card'],
+      ['error', 'invariants.move.next.mutation'],
+      ['error', 'invariants.finish.goal.card'],
+    ])
+    expect(lintStackSpec(GUARDED_STACK).filter((finding) => finding.severity === 'error')).toEqual(
+      [],
+    )
+  })
+
+  it('checks every observed state, including an explicitly undefined sample, in both evaluators', () => {
+    for (const api of [scriptLtl, { always, evaluateLtlProperties }]) {
+      const present = api.always<number | undefined>(
+        'present',
+        (n) => n !== undefined,
+        () => 'missing sample',
+      )
+      expect(api.evaluateLtlProperties([1, undefined], [present])).toMatchObject([
+        { ok: false, atStep: 1, reason: 'missing sample', triggers: 2 },
+      ])
+    }
+  })
+
   it('parses declared invariants and rejects malformed shapes', () => {
     expect(parseStackSpec(GUARDED_STACK).ok).toBe(true)
     expect(stackSpecSchema['~standard'].validate(GUARDED_STACK).issues).toBeUndefined()

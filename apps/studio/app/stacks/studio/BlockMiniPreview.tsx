@@ -378,6 +378,17 @@ function metricsPreview(): RemixNode {
   ])
 }
 
+function progressPreview(): RemixNode {
+  return box({ ...column, width: '100%' }, [
+    bar('40%'),
+    bar('65%', color.text, 6),
+    box(
+      { ...pill, height: '7px', background: color.border, overflow: 'hidden' },
+      part('chartBarA', { width: '100%', height: '100%', background: color.brand }),
+    ),
+  ])
+}
+
 function chartPreview(): RemixNode {
   const track = (name: MiniName): RemixNode =>
     box({ ...row, gap: '5px' }, [
@@ -602,6 +613,7 @@ const BLOCK_PREVIEW_RENDERERS: Readonly<Record<BlockPreviewKind, () => RemixNode
   table: tablePreview,
   metrics: metricsPreview,
   chart: chartPreview,
+  progress: progressPreview,
   facts: factsPreview,
   attachments: attachmentsPreview,
   section: sectionPreview,

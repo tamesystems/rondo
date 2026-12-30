@@ -45,6 +45,17 @@ function makeBaseSpec(overrides?: Partial<CompileTargetSpecLike>): CompileTarget
 }
 
 describe('Wave F.1: isomorphic compileTarget & fail-closed --native-perspective-only', () => {
+  it('refuses progress in native-only Perspective instead of dropping the count', () => {
+    const block = { kind: 'progress', id: 'pick', label: 'Picking', value: 12, max: 40 }
+    const spec = makeBaseSpec({ cards: [{ id: 'main', title: 'Main', blocks: [block] }] })
+    expect(() =>
+      compileTarget(spec, 'ignition', {
+        version: '0.3.0',
+        ignition: { nativePerspectiveOnly: true },
+      }),
+    ).toThrow(/unsupported native Perspective blocks: progress/)
+  })
+
   it('compiles android, ignition, and validated e1 classic page bundles isomorphically', async () => {
     const spec = makeBaseSpec()
 

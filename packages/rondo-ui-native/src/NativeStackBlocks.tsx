@@ -1227,6 +1227,38 @@ function renderRawResponseBlock(
   )
 }
 
+function NativeProgress({
+  block,
+  ctx,
+}: {
+  readonly block: Extract<StackBlock, { kind: 'progress' }>
+  readonly ctx: EvalContext
+}) {
+  const { palette } = useNativeTheme()
+  const projected = LEAF_DEFS.progress.project(block, ctx)
+  if (projected.status === 'unavailable') {
+    return <Notice message={projected.reason} testID={`block-${block.id}`} tone="warning" />
+  }
+  const { label, summary, percent } = projected.view
+  return (
+    <Surface testID={`block-${block.id}`}>
+      <NativeText variant="label">{label}</NativeText>
+      <NativeText>{summary}</NativeText>
+      <View
+        accessible
+        accessibilityRole="progressbar"
+        accessibilityLabel={label}
+        accessibilityValue={{ min: 0, max: 100, now: percent, text: summary }}
+        style={[styles.chartTrack, { backgroundColor: palette.bgElevated }]}
+      >
+        <View
+          style={[styles.chartFill, { width: `${percent}%`, backgroundColor: palette.brand }]}
+        />
+      </View>
+    </Surface>
+  )
+}
+
 function renderBannerBlock(
   block: Extract<StackBlock, { kind: 'banner' }>,
   ctx: EvalContext,
@@ -1582,6 +1614,7 @@ function renderTabsBlock(
 
 const NATIVE_BLOCK_RENDERERS: BlockRendererMap = {
   banner: (block, ctx) => renderBannerBlock(block, ctx),
+  progress: (block, ctx) => <NativeProgress key={block.id} block={block} ctx={ctx} />,
   section: (block, ctx, cb) => renderSectionBlock(block, ctx, cb),
   split: (block, ctx, cb) => renderSplitBlock(block, ctx, cb),
   tabs: (block, ctx, cb) => renderTabsBlock(block, ctx, cb),

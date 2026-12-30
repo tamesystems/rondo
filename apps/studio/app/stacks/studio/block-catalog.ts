@@ -20,6 +20,7 @@ export type BlockPreviewKind =
   | 'decisionBar'
   | 'table'
   | 'metrics'
+  | 'progress'
   | 'chart'
   | 'facts'
   | 'attachments'
@@ -110,6 +111,14 @@ export const BLOCK_CATALOG: { readonly [K in StackBlock['kind']]: BlockCatalogEn
     category: 'Data & Visuals',
     description: 'KPI totals, counts, and averages computed from a table',
     preview: 'metrics',
+    picker: true,
+  },
+  progress: {
+    label: STACK_BLOCK_KIND_LABELS.progress,
+    icon: 'activity',
+    category: 'Data & Visuals',
+    description: 'Show a current count against a total with a progress bar',
+    preview: 'progress',
     picker: true,
   },
   chart: {

@@ -23,6 +23,7 @@ import {
   type PredicateExpr,
   type StackAction,
   type StackBlock,
+  type StackInvariantEvent,
   type StackSpec,
   type StackTarget,
 } from './spec.ts'
@@ -46,6 +47,7 @@ export interface LintFinding {
     | 'UNKNOWN_SCRIPT'
     | 'SCRIPT_SYNTAX_ERROR'
     | 'UNKNOWN_NAV_TARGET'
+    | 'UNKNOWN_INVARIANT_TARGET'
     | 'MUTATION_ON_ENTER'
     | 'MUTATION_ON_CHANGE'
     | 'MUTATION_WITHOUT_CONFIRM'
@@ -1085,6 +1087,7 @@ const LEAF_LINTERS: {
 } = {
   // Explicit lint decision: a banner is display-only (no actions, children, or references to lint).
   banner: () => {},
+  progress: () => {},
 }
 
 const BLOCK_LINTERS: {
@@ -2194,6 +2197,52 @@ function lintCardIdsAndMeta(spec: StackSpec, findings: LintFinding[]): ReadonlyS
   return cardIds
 }
 
+function lintInvariantTargets({ spec, cardIds, findings }: LintEnv): void {
+  for (const [id, invariant] of Object.entries(spec.invariants ?? {})) {
+    const check = (key: string, event: StackInvariantEvent | undefined) => {
+      if (event === undefined || 'when' in event) {
+        return
+      }
+      const location = `invariants.${id}.${key}`
+      if ('mutation' in event && spec.orchestrations[event.mutation]?.mode !== 'mutation') {
+        findings.push({
+          severity: 'error',
+          code: 'UNKNOWN_INVARIANT_TARGET',
+          message: `Invariant "${id}" requires a mutation binding named "${event.mutation}".`,
+          location: `${location}.mutation`,
+        })
+      } else if ('card' in event && !cardIds.has(event.card)) {
+        findings.push({
+          severity: 'error',
+          code: 'UNKNOWN_INVARIANT_TARGET',
+          message: `Invariant "${id}" refers to an undeclared card "${event.card}".`,
+          location: `${location}.card`,
+        })
+      }
+    }
+    switch (invariant.kind) {
+      case 'always':
+        check('trigger', invariant.trigger)
+        check('holds', invariant.holds)
+        break
+      case 'alwaysNext':
+        check('trigger', invariant.trigger)
+        check('next', invariant.next)
+        break
+      case 'eventually':
+        check('trigger', invariant.trigger)
+        check('goal', invariant.goal)
+        break
+      case 'precedes':
+        check('before', invariant.before)
+        check('after', invariant.after)
+        break
+      default:
+        assertNever(invariant)
+    }
+  }
+}
+
 function runLintStackSpec(
   spec: StackSpec,
   strictPublishPolicy: boolean,
@@ -2211,6 +2260,7 @@ function runLintStackSpec(
   lintReconcileBindings(spec, findings)
   lintDeclaredScriptsSync(spec, targets, findings)
   const env: LintEnv = { spec, cardIds, targets, findings }
+  lintInvariantTargets(env)
   lintIgnitionTargetRules(spec, env)
   for (const card of spec.cards) {
     lintCard(card, env)

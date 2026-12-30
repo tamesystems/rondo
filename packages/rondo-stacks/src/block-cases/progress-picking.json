@@ -1,0 +1,17 @@
+{
+  "id": "progress-picking",
+  "kind": "progress",
+  "block": {
+    "kind": "progress",
+    "id": "case-progress",
+    "label": "Picking",
+    "value": { "$state": "picked" },
+    "max": { "$state": "total" },
+    "unit": "lines picked"
+  },
+  "state": { "picked": 12, "total": 40 },
+  "expected": {
+    "mustAppear": ["Picking", "12 of 40 lines picked"],
+    "mustNotAppear": ["Progress unavailable"]
+  }
+}

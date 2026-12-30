@@ -2000,6 +2000,7 @@
               "kind": {
                 "enum": [
                   "banner",
+                  "progress",
                   "section",
                   "split",
                   "tabs",
@@ -2040,6 +2041,35 @@
                   },
                   "message": {
                     "$ref": "#/$defs/BindingExpr"
+                  },
+                  "visible": {
+                    "$ref": "#/$defs/PredicateExpr"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["id", "kind", "label", "value", "max"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "const": "progress"
+                  },
+                  "label": {
+                    "$ref": "#/$defs/StringOrTemplate"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/BindingExpr"
+                  },
+                  "max": {
+                    "$ref": "#/$defs/BindingExpr"
+                  },
+                  "unit": {
+                    "$ref": "#/$defs/StringOrTemplate"
                   },
                   "visible": {
                     "$ref": "#/$defs/PredicateExpr"
@@ -3411,6 +3441,7 @@
         "kind": {
           "enum": [
             "banner",
+            "progress",
             "section",
             "split",
             "tabs",
@@ -3451,6 +3482,35 @@
             },
             "message": {
               "$ref": "#/$defs/BindingExpr"
+            },
+            "visible": {
+              "$ref": "#/$defs/PredicateExpr"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "kind", "label", "value", "max"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "progress"
+            },
+            "label": {
+              "$ref": "#/$defs/StringOrTemplate"
+            },
+            "value": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "max": {
+              "$ref": "#/$defs/BindingExpr"
+            },
+            "unit": {
+              "$ref": "#/$defs/StringOrTemplate"
             },
             "visible": {
               "$ref": "#/$defs/PredicateExpr"
@@ -5786,6 +5846,23 @@
               "type": "null"
             }
           ]
+        }
+      ]
+    },
+    "StringOrTemplate": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": ["$template"],
+          "properties": {
+            "$template": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },

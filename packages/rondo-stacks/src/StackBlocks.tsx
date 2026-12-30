@@ -29,6 +29,7 @@ import {
   renderChartBlock,
   renderFactsBlock,
   renderMetricsBlock,
+  renderProgressBlock,
   renderRawResponseBlock,
 } from './blocks/DataBlocks.tsx'
 import { renderFormBlock } from './blocks/FormBlock.tsx'
@@ -243,6 +244,7 @@ const BLOCK_RENDERERS: {
   ) => RemixNode
 } = {
   banner: (b, ctx) => renderBannerBlock(b, ctx),
+  progress: renderProgressBlock,
   section: (b, ctx, cb) => renderSectionBlock(b, ctx, cb),
   split: (b, ctx, cb) => renderSplitBlock(b, ctx, cb),
   tabs: (b, ctx, cb) => renderTabsBlock(b, ctx, cb),

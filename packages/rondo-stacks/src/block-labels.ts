@@ -3,6 +3,7 @@ import type { StackBlock } from './spec.ts'
 /** Canonical plain labels shared by runtimes and Studio for every handwritten `StackBlock` kind. */
 export const STACK_BLOCK_KIND_LABELS: Readonly<{ readonly [K in StackBlock['kind']]: string }> = {
   banner: 'Notice Banner',
+  progress: 'Progress',
   section: 'Section',
   split: 'Two Columns',
   tabs: 'Tabs',

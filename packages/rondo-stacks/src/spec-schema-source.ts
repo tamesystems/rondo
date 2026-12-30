@@ -1588,6 +1588,7 @@ const stackSpecDefs: Readonly<Record<string, SpecSchemaNode>> = {
   StackBlock: stackBlock,
   StackAction: stackAction,
   BindingExpr: bindingExpr,
+  StringOrTemplate: union([str, obj({ $template: str }, ['$template'])]),
   PredicateExpr: predicateExpr,
 }
 

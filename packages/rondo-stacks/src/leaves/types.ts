@@ -15,6 +15,13 @@ export type BlockOf<K extends StackBlock['kind']> = Extract<StackBlock, { readon
 
 /** Shared renderer views for every pure leaf block kind. */
 export interface LeafViews {
+  readonly progress: {
+    readonly label: string
+    readonly value: number
+    readonly max: number
+    readonly percent: number
+    readonly summary: string
+  }
   readonly banner: { readonly title: string | undefined; readonly message: string }
 }
 
