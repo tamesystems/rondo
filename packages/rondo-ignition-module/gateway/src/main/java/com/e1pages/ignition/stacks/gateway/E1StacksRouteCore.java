@@ -1,5 +1,7 @@
 package com.e1pages.ignition.stacks.gateway;
 
+import static com.e1pages.ignition.stacks.gateway.CheckpointStore.SESSION_OWNER_SEP;
+
 import com.e1pages.ignition.stacks.common.ConnectionProfileConfig;
 import com.e1pages.ignition.stacks.common.TagAllowlistPolicy;
 import com.inductiveautomation.ignition.common.gson.Gson;
@@ -26,7 +28,6 @@ import java.util.UUID;
 public final class E1StacksRouteCore {
 
   private static final Gson GSON = new Gson();
-  private static final String SESSION_OWNER_SEP = "::";
 
   private static final Set<String> READ_ONLY_SERVICE_PATHS =
       Set.of(

@@ -29,6 +29,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  */
 public final class CheckpointStore implements Closeable {
 
+  static final String SESSION_OWNER_SEP = "::";
   public static final long DEFAULT_LOCK_TTL_MS = 120_000L;
   public static final long DEFAULT_STATION_FENCE_TTL_MS = 120_000L;
 
@@ -1615,9 +1616,8 @@ public final class CheckpointStore implements Closeable {
 
   /**
    * Releases any station fences actively held by {@code sessionId} (e.g. on Perspective component
-   * shutdown or orderly disconnect), advancing generation so stale tokens from the ended session
-   * can never be replayed while letting a newly reconnected session acquire without supervisor
-   * intervention.
+   * shutdown or orderly disconnect), advancing generation and revoking that session's operation
+   * leases in the same transaction. A reconnected session can acquire without supervisor intervention.
    */
   public void releaseStationFenceForSession(String sessionId) {
     releaseStationFenceForSession(sessionId, null);
@@ -1629,6 +1629,7 @@ public final class CheckpointStore implements Closeable {
       return;
     }
     String cleanSession = sessionId.trim();
+    String ownerPrefix = cleanSession + SESSION_OWNER_SEP;
     List<String> ownedStations = new ArrayList<>();
     synchronized (dbMonitor) {
       try (PreparedStatement ps =
@@ -1684,7 +1685,15 @@ public final class CheckpointStore implements Closeable {
                     ps.setLong(1, now);
                     ps.setString(2, cleanStation);
                     ps.setString(3, cleanSession);
-                    ps.executeUpdate();
+                    if (ps.executeUpdate() == 1) {
+                      try (PreparedStatement revoke =
+                          connection.prepareStatement(
+                              "DELETE FROM e1_locks WHERE station_key = ? AND instr(owner_id, ?) = 1")) {
+                        revoke.setString(1, cleanStation);
+                        revoke.setString(2, ownerPrefix);
+                        revoke.executeUpdate();
+                      }
+                    }
                     return true;
                   }
                 });
