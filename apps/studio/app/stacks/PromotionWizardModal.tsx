@@ -15,6 +15,7 @@ import {
   buildGitStackBundle,
   buildPromotionPlan,
   buildSessionExecutionEnvelope,
+  checkStackBindingDrift,
   compileStudioGitPullRequestIntent,
   DEFAULT_ENVIRONMENT_PROFILES,
   generateEd25519SigningKeyPair,
@@ -30,6 +31,7 @@ import {
   runStudioDurableIntent,
   saveEnvironmentProfiles,
   studioScopeKey,
+  type BindingDriftReport,
   type EnvironmentProfile,
   type EnvironmentStage,
   type PromotionPlan,
@@ -136,6 +138,7 @@ interface WizardState {
   connectGen: number
   opGen: number
   plan: PromotionPlan | undefined
+  drift: readonly BindingDriftReport[] | undefined
   status: WizardStatus | undefined
   advancedOpen: boolean
   rollbackConfirmOpen: boolean
@@ -173,6 +176,16 @@ function rollbackReady(st: WizardState): boolean {
   return st.rollbackVersion.trim() !== '' && st.rollbackReason.trim() !== ''
 }
 
+function planNeeds(st: WizardState): readonly string[] {
+  if (st.plan === undefined) {
+    return ['plan evaluation']
+  }
+  return [
+    driftClean(st) ? '' : 'clean binding drift check',
+    st.plan.replacesLiveApp && !st.replaceLiveAcknowledged ? 'live app acknowledgement' : '',
+  ]
+}
+
 function promotionNeeds(st: WizardState, profile: EnvironmentProfile): string {
   const governed = profile.id !== 'DV'
   const blank = (value: string, need: string): string => (value.trim() === '' ? need : '')
@@ -181,10 +194,14 @@ function promotionNeeds(st: WizardState, profile: EnvironmentProfile): string {
     governed && !st.cncReviewed ? 'CNC review' : '',
     profile.requireSignature ? blank(st.signingKeyId, 'signing key ID') : '',
     profile.requireSignature ? blank(st.signingPrivateKeyHex, 'signing key') : '',
-    st.plan === undefined ? 'plan evaluation' : '',
-    st.plan?.replacesLiveApp && !st.replaceLiveAcknowledged ? 'live app acknowledgement' : '',
+    ...planNeeds(st),
   ].filter((need) => need !== '')
   return needs.length > 0 ? `Needs: ${needs.join(', ')}` : ''
+}
+
+// R13.B7: promotion needs a clean drift run against the target from this plan evaluation.
+function driftClean(st: WizardState): boolean {
+  return st.drift?.every((report) => report.status === 'ok') === true
 }
 
 function noteLiveVersion(st: WizardState, version: string | undefined): void {
@@ -664,6 +681,7 @@ async function runEvaluatePlan(
   const activeE1 = destination.target.enterpriseOne
   st.status = undefined
   const endOp = beginWizardOp(st, render)
+  st.drift = undefined
   try {
     const review = await ensureReviewedLive({
       st,
@@ -681,6 +699,7 @@ async function runEvaluatePlan(
       }
       return
     }
+    st.drift = await checkStackBindingDrift(spec, activeE1)
     st.plan = await buildPromotionPlan({
       spec,
       previousSpec: st.previousSpec,
@@ -922,7 +941,7 @@ async function executePromotePublish(
 ): Promise<void> {
   await runEvaluatePlan(st, spec, enterpriseOne, render, trustManifest)
   const plan = st.plan
-  if (!plan?.ready) {
+  if (!plan?.ready || !driftClean(st)) {
     return
   }
   const profile = activeProfileOf(st)
@@ -1393,15 +1412,16 @@ export const DIFF_KIND_BADGE = {
 
 type PlanPill = { tone: 'success' | 'warning' | 'danger'; icon: 'check' | 'alert'; label: string }
 
-function planPills(plan: PromotionPlan): PlanPill[] {
+function planPills(plan: PromotionPlan, driftFindings: number): PlanPill[] {
   const writes = plan.manifest.writeOrchestrations.length
   const flags = [
     plan.diff.highestRisk === 'high' ? 'High risk' : '',
     writes > 0 ? `Writes JDE · ${writes}` : '',
     plan.signedEnvelope === undefined ? 'Unsigned' : '',
+    driftFindings > 0 ? `Binding drift · ${driftFindings}` : '',
   ].filter((flag) => flag !== '')
   const flagPills = flags.map((label): PlanPill => ({ tone: 'warning', icon: 'alert', label }))
-  if (!plan.ready) {
+  if (!plan.ready || driftFindings > 0) {
     return [{ tone: 'danger', icon: 'alert', label: 'Blocked' }, ...flagPills]
   }
   return flags.length === 0
@@ -1422,18 +1442,62 @@ function renderReviewRequiredBanner(st: WizardState): RemixNode {
   )
 }
 
+const DRIFT_STATUS_LABEL = {
+  drift: 'Drifted',
+  'version-drift': 'Release mismatch',
+  error: 'Check failed',
+} as const
+
+function driftDetail(report: BindingDriftReport): string {
+  if (report.errorMessage !== undefined) {
+    return report.errorMessage
+  }
+  const missing =
+    report.missingColumns.length > 0
+      ? [`Missing from live reply: ${report.missingColumns.join(', ')}.`]
+      : []
+  return [...(report.contractIssues ?? []), ...missing].join(' ')
+}
+
+function renderDriftCheck(drift: readonly BindingDriftReport[], environment: string): RemixNode {
+  const findings = drift.filter((report) => report.status !== 'ok')
+  if (findings.length === 0) {
+    return (
+      <div mix={[muted, metaLine]}>
+        {`Binding drift check passed: ${drift.length} service${drift.length === 1 ? '' : 's'} match${drift.length === 1 ? 'es' : ''} ${environment}.`}
+      </div>
+    )
+  }
+  return (
+    <div>
+      <strong>{`Binding drift found on ${environment}. Update the app or the service, then evaluate the plan again.`}</strong>
+      <ul id="promo-drift-findings" mix={blockerList}>
+        {findings.map((report) => (
+          <li key={report.bindingKey}>
+            {report.status === 'ok'
+              ? ''
+              : `${report.label}: ${DRIFT_STATUS_LABEL[report.status]}. ${driftDetail(report)}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function renderPlanSummary(
   plan: PromotionPlan,
+  drift: readonly BindingDriftReport[],
   previousNote: string | undefined,
   handheld: boolean,
 ) {
+  const driftFindings = drift.filter((report) => report.status !== 'ok').length
   const more = plan.diff.entries.length - 8
   return (
     <div mix={[card, planBox]}>
       <div mix={planHeader}>
         <strong>{`Promotion plan for ${plan.targetProfile.label} (${plan.targetProfile.jdeEnvironment})`}</strong>
         <span mix={footerGroup}>
-          {planPills(plan).map((p) => (
+          {planPills(plan, driftFindings).map((p) => (
             <StatusBadge key={p.label} {...p} />
           ))}
         </span>
@@ -1450,6 +1514,7 @@ function renderPlanSummary(
           ))}
         </ul>
       ) : null}
+      {renderDriftCheck(drift, plan.targetProfile.jdeEnvironment)}
       <div mix={[muted, metaLine]}>
         {`Changes: ${plan.diff.entries.length}${handheld ? ` · Rollout: ${plan.rolloutPolicy.percentage}%` : ''}${plan.signedEnvelope ? ` · Signed with key ${plan.signedEnvelope.keyId}` : ''}`}
       </div>
@@ -2010,6 +2075,7 @@ function createInitialWizardState(): WizardState {
     connectGen: 0,
     opGen: 0,
     plan: undefined,
+    drift: undefined,
     status: undefined,
     advancedOpen: false,
     rollbackConfirmOpen: false,
@@ -2104,7 +2170,9 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
             targetClientFactory,
             onRender: render,
           })}
-          {st.plan ? renderPlanSummary(st.plan, st.previousSpecNote, handheld) : null}
+          {st.plan && st.drift
+            ? renderPlanSummary(st.plan, st.drift, st.previousSpecNote, handheld)
+            : null}
           {renderReplaceLiveBanner(st, render)}
           {renderRollbackSection(st, profile, render)}
           {renderRollbackConfirmCard({

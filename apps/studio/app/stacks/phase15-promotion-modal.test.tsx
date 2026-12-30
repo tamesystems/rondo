@@ -3,7 +3,7 @@ import { createRoot } from 'remix/component'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import type { StackSpec } from '@tamesystems/rondo-stacks'
+import type { MutationBinding, StackSpec } from '@tamesystems/rondo-stacks'
 
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
 import { installFakeIndexedDb } from './__tests__/testing.ts'
@@ -341,5 +341,158 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
       expect(container.textContent).toContain('Durable storage unavailable')
     })
     expect(openPr).not.toHaveBeenCalled()
+  })
+
+  // R13.B7: a clean drift run against the connected target gates promotion, and the check itself
+  // never sends a write.
+  describe('binding drift gate', () => {
+    const submitJob: MutationBinding = {
+      name: 'ORCH_WSJ_SUBMIT_UBE_JOB',
+      label: 'Submit batch job',
+      mode: 'mutation',
+      inputFormat: 'inputs',
+      declaredInputs: [
+        { name: 'ReportName', type: 'string', required: true },
+        { name: 'Version', type: 'string', required: true },
+      ],
+      declaredOutputs: [
+        { name: 'jobNumber', type: 'string' },
+        { name: 'rowsUpdated', type: 'number' },
+      ],
+      confirmationEvidence: { minAffectedRows: 1, requiredKeys: ['jobNumber'] },
+    }
+    const WRITE_NAMES = ['ORCH_WSJ_SUBMIT_UBE_JOB', 'WH_TRANSFER_ORCH']
+
+    function driftSpec(orchestrations: StackSpec['orchestrations']): StackSpec {
+      return {
+        version: 1,
+        meta: { id: 'wh-promo', title: 'Warehouse Transfer' },
+        initialCard: 'main',
+        initialState: {},
+        orchestrations,
+        cards: [{ id: 'main', title: 'Main', blocks: [] }],
+      }
+    }
+
+    function renderDv(spec: StackSpec, readReply: () => unknown) {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      containers.push(container)
+      let stored: Record<string, string> = {}
+      const invoke = vi.fn(async (orchestration: string, payload: unknown) => {
+        const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+        if (orchestration === 'E1STACKS_ORCH_GETSPEC') {
+          return { text: stored.SPEC_JSON ?? '' }
+        }
+        if (orchestration === 'E1STACKS_ORCH_STACKLIST') {
+          const row = stored.STACK_ID
+            ? [
+                {
+                  F55STACKS_KY: stored.STACK_ID,
+                  F55STACKS_OBNM: `${stored.STACK_ID}_v${stored.VERSION}`,
+                  F55STACKS_VER: stored.VERSION,
+                  F55STACKS_STAT: 'PUBLISHED',
+                },
+              ]
+            : []
+          return {
+            ServiceRequest1: { fs_DATABROWSE_F55STACKS: { data: { gridData: { rowset: row } } } },
+          }
+        }
+        if (orchestration === 'E1STACKS_ORCH_PUBLISH') {
+          stored = Object.fromEntries(inputs.map((entry) => [entry.name, entry.value]))
+        }
+        if (orchestration === 'WH_LIST_ORCH') {
+          return readReply()
+        }
+        return { jde__status: 'SUCCESS' }
+      })
+      const e1: EnterpriseOne = {
+        user: { userId: 'CNC_ADMIN', environment: 'JDV920' },
+        client: { invoke },
+      }
+      const root = createRoot(container)
+      roots.push(root)
+      root.render(<PromotionWizardModal enterpriseOne={e1} onClose={() => undefined} spec={spec} />)
+      root.flush()
+      clickButton(container, 'DV (JDV920)')
+      root.flush()
+      const called = () => invoke.mock.calls.map(([name]) => name)
+      return { container, root, called }
+    }
+
+    it('passes a clean drift check, then promotes without dispatching any app write', async () => {
+      const { container, root, called } = renderDv(
+        driftSpec({
+          listTransfers: {
+            name: 'WH_LIST_ORCH',
+            label: 'List transfers',
+            mode: 'query',
+            inputFormat: 'inputs',
+          },
+          submitJob,
+          transfer: { ...submitJob, name: 'WH_TRANSFER_ORCH', label: 'Transfer stock' },
+        }),
+        () => ({ jde__status: 'SUCCESS', rowset: [{ ITM: '1042' }] }),
+      )
+      clickButton(container, 'Evaluate plan')
+      await vi.waitFor(() => {
+        root.flush()
+        expect(container.textContent).toContain(
+          'Binding drift check passed: 2 services match JDV920.',
+        )
+      })
+      expect(called()).toContain('WH_LIST_ORCH')
+      expect(called()).not.toContain('E1STACKS_ORCH_PUBLISH')
+      expect(container.querySelector('#promo-needs')?.textContent).toBe('')
+
+      clickButton(container, 'Promote to DV')
+      await vi.waitFor(() => {
+        root.flush()
+        expect(container.textContent).toContain('Promoted Warehouse Transfer v1.0.0')
+      })
+      expect(called().filter((name) => name === 'E1STACKS_ORCH_PUBLISH')).toHaveLength(1)
+      expect(called().filter((name) => WRITE_NAMES.includes(name))).toEqual([])
+    })
+
+    it('lists drifted and failed services and blocks promotion with zero writes', async () => {
+      const { container, root, called } = renderDv(
+        driftSpec({
+          listTransfers: {
+            name: 'WH_LIST_ORCH',
+            label: 'List transfers',
+            mode: 'query',
+            inputFormat: 'inputs',
+          },
+          submitJob: { ...submitJob, confirmationEvidence: { requiredKeys: ['jobNumber'] } },
+        }),
+        () => {
+          throw new Error('AIS connection reset')
+        },
+      )
+      clickButton(container, 'Evaluate plan')
+      await vi.waitFor(() => {
+        root.flush()
+        expect(container.textContent).toContain('Binding drift found on JDV920')
+      })
+      const findings = [...container.querySelectorAll('#promo-drift-findings li')].map(
+        (li) => li.textContent,
+      )
+      expect(findings).toEqual([
+        'List transfers: Check failed. AIS connection reset',
+        'Submit batch job: Drifted. Confirmation evidence must require at least 1 affected rows.',
+      ])
+      expect(container.textContent).toContain('Blocked')
+      expect(container.textContent).not.toContain('Ready to promote')
+      expect(container.querySelector('#promo-needs')?.textContent).toBe(
+        'Needs: clean binding drift check',
+      )
+      const promote = [...container.querySelectorAll('button')].find((el) =>
+        el.textContent?.includes('Promote to DV'),
+      )
+      expect(promote?.disabled).toBe(true)
+      expect(called()).not.toContain('E1STACKS_ORCH_PUBLISH')
+      expect(called().filter((name) => WRITE_NAMES.includes(name))).toEqual([])
+    })
   })
 })

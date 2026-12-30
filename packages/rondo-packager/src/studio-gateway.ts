@@ -5,7 +5,7 @@ import {
   classifyStudioRoute,
   type StudioRouteDescriptor,
 } from '@tamesystems/jde-orchestrator/studio'
-import { parseAisEndpoint, type ParseAisEndpointOptions } from '@tamesystems/rondo-host'
+import { assert, parseAisEndpoint, type ParseAisEndpointOptions } from '@tamesystems/rondo-host'
 
 // Same-origin EnterpriseOne Orchestrator Studio Gateway middleware (Phase O-3).
 // Keeps AIS/Studio credentials, JSESSIONID/aisSessionCookie affinity, and connector secrets
@@ -16,6 +16,8 @@ import { parseAisEndpoint, type ParseAisEndpointOptions } from '@tamesystems/ron
 const DEFAULT_DV_ENV_RE = /^(?:J?DV|DEV|SANDBOX)/i
 const REQUEST_BYTES_MAX = 2 * 1024 * 1024
 const STUDIO_AUTH_DEVICE = 'JDE__Studio'
+const DEFAULT_CALLER_SESSION_TTL_MS = 8 * 60 * 60 * 1000
+const DEFAULT_MAX_CALLER_SESSIONS = 512
 const LOOPBACK_ADDRESSES: ReadonlySet<string> = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
 export interface StudioGatewayDevAuth {
@@ -48,6 +50,10 @@ export interface StudioGatewayOptions extends ParseAisEndpointOptions {
   readonly allowedEnvironmentPattern?: RegExp | undefined
   /** Dev-only server-side Studio login credentials (never exposed to browser bundles). */
   readonly devAuth?: StudioGatewayDevAuth | undefined
+  /** How long a caller Studio sign-in stays bound, from sign-in (default: 8 hours). */
+  readonly callerSessionTtlMs?: number | undefined
+  /** Most caller sign-ins kept at once; the oldest is dropped first (default: 512). */
+  readonly maxCallerSessions?: number | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
   /** Structured audit sink (guaranteed free of wire bodies, tokens, cookies, and passwords). */
   readonly onAudit?: ((record: StudioGatewayAuditRecord) => void) | undefined
@@ -212,16 +218,104 @@ function parseStudioLoginToken(body: string): {
   }
 }
 
-function isSessionUserMismatch(
+function isSessionUserMismatch(req: StudioGatewayRequest, username: string): boolean {
+  const reqUser = readNonEmptyString(headerValue(req.headers, 'jde-user-name'))
+  return reqUser !== undefined && reqUser.toLowerCase() !== username.toLowerCase()
+}
+
+interface CallerSessionEntry {
+  readonly session: BoundStudioSession
+  readonly expiresAt: number
+}
+
+function readPositiveWholeNumber(value: number | undefined, fallback: number, name: string) {
+  const resolved = value ?? fallback
+  assert(Number.isSafeInteger(resolved) && resolved > 0, `${name} must be a positive whole number.`)
+  return resolved
+}
+
+// Caller sign-ins expire a fixed time after sign-in, and the oldest is dropped at the cap.
+function createCallerSessionStore(ttlMs: number, maxEntries: number) {
+  const entries = new Map<string, CallerSessionEntry>()
+  return {
+    get(key: string): BoundStudioSession | undefined {
+      const entry = entries.get(key)
+      if (entry !== undefined && entry.expiresAt <= Date.now()) {
+        entries.delete(key)
+        return undefined
+      }
+      return entry?.session
+    },
+    remember(key: string, session: BoundStudioSession): void {
+      const now = Date.now()
+      entries.delete(key)
+      for (const [k, entry] of entries) {
+        if (entry.expiresAt <= now) {
+          entries.delete(k)
+        }
+      }
+      for (const oldest of entries.keys()) {
+        if (entries.size < maxEntries) {
+          break
+        }
+        entries.delete(oldest)
+      }
+      entries.set(key, { session, expiresAt: now + ttlMs })
+    },
+    update(key: string, session: BoundStudioSession): void {
+      const entry = entries.get(key)
+      if (entry !== undefined) {
+        entries.set(key, { session, expiresAt: entry.expiresAt })
+      }
+    },
+    delete(key: string): void {
+      entries.delete(key)
+    },
+  }
+}
+
+type CallerSessionStore = ReturnType<typeof createCallerSessionStore>
+
+function callerSessionStoreFor(options: StudioGatewayOptions): CallerSessionStore {
+  return createCallerSessionStore(
+    readPositiveWholeNumber(
+      options.callerSessionTtlMs,
+      DEFAULT_CALLER_SESSION_TTL_MS,
+      'callerSessionTtlMs',
+    ),
+    readPositiveWholeNumber(
+      options.maxCallerSessions,
+      DEFAULT_MAX_CALLER_SESSIONS,
+      'maxCallerSessions',
+    ),
+  )
+}
+
+// A bound session sends only its own user, so it must have one and the caller must not claim another.
+function sessionRefusal(
   req: StudioGatewayRequest,
   session: BoundStudioSession | undefined,
-): boolean {
-  const reqUser = readNonEmptyString(headerValue(req.headers, 'jde-user-name'))
-  return (
-    reqUser !== undefined &&
-    session?.username !== undefined &&
-    reqUser.toLowerCase() !== session.username.toLowerCase()
-  )
+  write: boolean,
+  environment: string,
+): Response | undefined {
+  if (write && session?.environment?.toUpperCase() !== environment) {
+    return Response.json(
+      { error: 'Sign in to confirm the Studio environment before making changes.' },
+      { status: 403 },
+    )
+  }
+  if (session === undefined) {
+    return undefined
+  }
+  if (session.username === undefined) {
+    return Response.json(
+      { error: 'Sign in to Studio again so the gateway can confirm your user.' },
+      { status: 401 },
+    )
+  }
+  return isSessionUserMismatch(req, session.username)
+    ? Response.json({ error: 'Studio session user mismatch.' }, { status: 403 })
+    : undefined
 }
 
 function buildUpstreamHeaders(
@@ -232,7 +326,8 @@ function buildUpstreamHeaders(
     Accept: 'application/json',
     'Accept-Encoding': 'identity',
   }
-  const passthrough = ['content-type', 'jde-ais-auth', 'jde-ais-auth-device', 'jde-user-name']
+  // `jde-user-name` is never passed through: only a bound session's own user is sent.
+  const passthrough = ['content-type', 'jde-ais-auth', 'jde-ais-auth-device']
   for (const name of passthrough) {
     const val = headerValue(req.headers, name)
     if (val) {
@@ -396,7 +491,7 @@ async function buildGatewayResponse(
 }
 
 async function rememberCallerLogin(
-  callerSessions: Map<string, BoundStudioSession>,
+  callerSessions: CallerSessionStore,
   req: StudioGatewayRequest,
   callerToken: string | undefined,
   res: Response,
@@ -415,14 +510,11 @@ async function rememberCallerLogin(
     return
   }
   const reqLogin = typeof req.body === 'string' ? parseStudioLoginToken(req.body) : {}
-  callerSessions.set(hashSessionToken(login.token), {
+  callerSessions.remember(hashSessionToken(login.token), {
     token: login.token,
     environment: login.environment,
     cookie: extractCookiePair(res.headers.get('set-cookie')) ?? login.cookie,
-    username:
-      login.username ??
-      reqLogin.username ??
-      readNonEmptyString(headerValue(req.headers, 'jde-user-name')),
+    username: login.username ?? reqLogin.username,
     deviceName:
       login.deviceName ??
       reqLogin.deviceName ??
@@ -448,7 +540,7 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
     environment !== '' &&
     envPattern.test(options.environment.trim()) &&
     (options.devAuth?.environment?.trim().toUpperCase() || environment) === environment
-  const callerSessions = new Map<string, BoundStudioSession>()
+  const callerSessions = callerSessionStoreFor(options)
   let cachedDevSession: BoundStudioSession | undefined
 
   async function resolveDevSession(req: StudioGatewayRequest, forceRefresh = false) {
@@ -491,7 +583,7 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
     }
     const updated: BoundStudioSession = { ...session, cookie: cookiePair }
     if (callerKey !== undefined) {
-      callerSessions.set(callerKey, updated)
+      callerSessions.update(callerKey, updated)
     } else {
       cachedDevSession = updated
     }
@@ -510,14 +602,9 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
     let boundSession = await resolveBoundSession(req, isLoginRoute, callerKey)
 
     async function send(session: BoundStudioSession | undefined): Promise<Response> {
-      if (!isLoginRoute && isSessionUserMismatch(req, session)) {
-        return Response.json({ error: 'Studio session user mismatch.' }, { status: 403 })
-      }
-      if (write && session?.environment?.toUpperCase() !== environment) {
-        return Response.json(
-          { error: 'Sign in to confirm the Studio environment before making changes.' },
-          { status: 403 },
-        )
+      const refusal = sessionRefusal(req, session, write, environment)
+      if (refusal !== undefined) {
+        return refusal
       }
       const headers = buildUpstreamHeaders(req, session)
       return refuseUpstreamRedirect(

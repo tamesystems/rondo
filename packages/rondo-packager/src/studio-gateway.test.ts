@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { Readable } from 'node:stream'
 
-import { describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   createStudioConnectMiddleware,
@@ -884,5 +884,154 @@ describe('A11-4 Studio Gateway dev-credential CSRF and loopback guard', () => {
     })
     expect(response.statusCode).toBe(403)
     expect(sent).toEqual([])
+  })
+})
+
+// Defect class: caller-controlled identity headers and unbounded server-side session state.
+describe('bd-3b Studio Gateway caller identity and bounded caller sessions', () => {
+  const READ_URL = '/api/studio/jderest/studio/getStudioVersion'
+
+  function callerGateway(
+    loginReply: (username: string) => Record<string, unknown>,
+    extra: Partial<StudioGatewayOptions> = {},
+  ) {
+    const sent: { readonly url: string; readonly headers: Record<string, string> }[] = []
+    const gateway = createStudioGatewayHandler({
+      upstreamBaseUrl: 'https://ais.example.com',
+      environment: 'JDV920',
+      allowWrites: true,
+      fetch: async (input, init) => {
+        const url = requestUrlOf(input)
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        sent.push({ url, headers })
+        if (url.endsWith('/jderest/studio/login')) {
+          const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+            username?: string
+          }
+          const user = body.username ?? 'anonymous'
+          return Response.json(loginReply(user), {
+            headers: { 'set-cookie': `JSESSIONID=${user}; Path=/; HttpOnly` },
+          })
+        }
+        return Response.json({ ok: true })
+      },
+      ...extra,
+    })
+    const login = (body: Record<string, unknown>, headers: Record<string, string> = {}) =>
+      gateway.handle({
+        method: 'POST',
+        url: '/api/studio/jderest/studio/login',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+      })
+    const save = (token: string) =>
+      gateway.handle({
+        method: 'POST',
+        url: SAVE_URL,
+        headers: { 'jde-ais-auth': token },
+        body: '{}',
+      })
+    return { gateway, sent, login, save }
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('never forwards a caller-supplied jde-user-name and always sends the bound session user', async () => {
+    const { gateway, sent, login } = callerGateway((user) => ({
+      token: `TOK_${user}`,
+      environment: 'JDV920',
+      userInfo: { username: user },
+    }))
+    expect((await login({ username: 'userA', password: 'pw' })).status).toBe(200)
+
+    const bound = await gateway.handle({
+      method: 'GET',
+      url: READ_URL,
+      headers: { 'jde-ais-auth': 'TOK_userA', 'jde-user-name': 'USERA' },
+    })
+    expect(bound.status).toBe(200)
+    expect(sent.at(-1)?.headers['jde-user-name']).toBe('userA')
+
+    const unbound = await gateway.handle({
+      method: 'GET',
+      url: READ_URL,
+      headers: { 'jde-ais-auth': 'TOK_UNKNOWN', 'jde-user-name': 'JDE_ADMIN' },
+    })
+    expect(unbound.status).toBe(200)
+    expect(sent.at(-1)?.headers['jde-user-name']).toBeUndefined()
+    expect(JSON.stringify(sent)).not.toContain('JDE_ADMIN')
+  })
+
+  it('refuses a bound session that has no user instead of trusting the caller header', async () => {
+    const { gateway, sent, login } = callerGateway(() => ({
+      token: 'TOK_NAMELESS',
+      environment: 'JDV920',
+    }))
+    expect((await login({ password: 'pw' }, { 'jde-user-name': 'JDE_ADMIN' })).status).toBe(200)
+    const before = sent.length
+
+    for (const headers of [
+      { 'jde-ais-auth': 'TOK_NAMELESS', 'jde-user-name': 'JDE_ADMIN' },
+      { 'jde-ais-auth': 'TOK_NAMELESS' },
+    ]) {
+      const res = await gateway.handle({ method: 'GET', url: READ_URL, headers })
+      expect(res.status).toBe(401)
+      expect(JSON.parse(String(res.body))).toEqual({
+        error: 'Sign in to Studio again so the gateway can confirm your user.',
+      })
+    }
+    expect(sent).toHaveLength(before)
+  })
+
+  it('rejects caller sessions past their time to live', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-30T08:00:00Z'))
+    const { sent, login, save } = callerGateway(
+      (user) => ({ token: `TOK_${user}`, environment: 'JDV920', userInfo: { username: user } }),
+      { callerSessionTtlMs: 60_000 },
+    )
+    expect((await login({ username: 'userA', password: 'pw' })).status).toBe(200)
+    vi.setSystemTime(new Date('2026-12-30T08:00:59Z'))
+    expect((await save('TOK_userA')).status).toBe(200)
+    expect(sent.at(-1)?.headers['Cookie']).toBe('JSESSIONID=userA')
+    const before = sent.length
+
+    vi.setSystemTime(new Date('2026-12-30T08:01:00Z'))
+    expect((await save('TOK_userA')).status).toBe(403)
+    expect(sent).toHaveLength(before)
+  })
+
+  it('evicts the oldest caller session once the session cap is reached', async () => {
+    const { sent, login, save } = callerGateway(
+      (user) => ({ token: `TOK_${user}`, environment: 'JDV920', userInfo: { username: user } }),
+      { maxCallerSessions: 4 },
+    )
+    for (const username of ['userA', 'userB', 'userC', 'userD', 'userE']) {
+      expect((await login({ username, password: 'pw' })).status).toBe(200)
+    }
+    const before = sent.length
+    expect((await save('TOK_userA')).status).toBe(403)
+    expect(sent).toHaveLength(before)
+    for (const user of ['userB', 'userC', 'userD', 'userE']) {
+      expect((await save(`TOK_${user}`)).status).toBe(200)
+      expect(sent.at(-1)?.headers).toMatchObject({
+        Cookie: `JSESSIONID=${user}`,
+        'jde-user-name': user,
+      })
+    }
+  })
+
+  it('refuses a session time to live or cap that is not a positive whole number', () => {
+    for (const extra of [{ callerSessionTtlMs: 0 }, { maxCallerSessions: 1.5 }]) {
+      expect(() =>
+        createStudioGatewayHandler({
+          upstreamBaseUrl: 'https://ais.example.com',
+          environment: 'JDV920',
+          ...extra,
+        }),
+      ).toThrow(/positive whole number/)
+    }
   })
 })
