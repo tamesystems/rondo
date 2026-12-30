@@ -184,3 +184,46 @@ export function declaredDocumentCandidates(
 export function snapshotOfDocument(doc: OrchestrationDocument): Record<string, unknown> {
   return serializeOrchestrationMetadata(doc)
 }
+
+/** Records every way an editor could reach AIS or the network, so a test can assert that it did not. */
+export function installRequestLedger() {
+  const requests: string[] = []
+  const restores: (() => void)[] = []
+  const patch = (target: object, name: string, replacement: unknown): void => {
+    const original: unknown = Reflect.get(target, name)
+    Reflect.set(target, name, replacement)
+    restores.push(() => Reflect.set(target, name, original))
+  }
+  patch(globalThis, 'fetch', (input: RequestInfo | URL) => {
+    requests.push(`fetch ${input instanceof Request ? input.url : String(input)}`)
+    return Promise.reject(new Error('The request ledger allows no network request'))
+  })
+  patch(XMLHttpRequest.prototype, 'send', () => requests.push('xhr'))
+  patch(navigator, 'sendBeacon', (url: string | URL) => {
+    requests.push(`beacon ${String(url)}`)
+    return false
+  })
+  return {
+    requests,
+    /** Wraps a client so that every method an editor calls on it is recorded as an AIS request. */
+    watch<T extends object>(client: T): T {
+      return new Proxy(client, {
+        get(target, name, receiver) {
+          const value: unknown = Reflect.get(target, name, receiver)
+          if (typeof value !== 'function') {
+            return value
+          }
+          return (...args: readonly unknown[]): unknown => {
+            requests.push(`ais ${String(name)}`)
+            return Reflect.apply(value, target, args)
+          }
+        },
+      })
+    },
+    restore() {
+      for (const undo of restores.splice(0)) {
+        undo()
+      }
+    },
+  }
+}

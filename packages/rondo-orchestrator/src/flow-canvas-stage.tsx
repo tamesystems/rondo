@@ -60,6 +60,7 @@ import {
   stageBoxStyle,
   stageRefKey,
   stepKindBadge,
+  terminalTrim,
   type CardPill,
   type FlowTree,
   type StageCardMeta,
@@ -709,7 +710,8 @@ function renderEmptyFlow(
 }
 
 function measureSampleCard(node: HTMLDivElement, sampleKey: string, ctx: StepRenderContext): void {
-  const height = node.getBoundingClientRect().height
+  // The sample is drawn at the canvas zoom, and the layout is in unscaled pixels.
+  const height = node.getBoundingClientRect().height / (ctx.ui.zoom / 100)
   if (height > 0) {
     ctx.ui.sampleKey = sampleKey
     if (ctx.ui.cardHeight === undefined || Math.abs(height - ctx.ui.cardHeight) > 0.5) {
@@ -827,7 +829,6 @@ export function renderFlowStage(
       </div>
     </div>
   )
-  const termTrim = Math.max(0, Math.round((boxesByRef.get('start')?.height ?? 40) - 40))
   return (
     <>
       {sample}
@@ -836,7 +837,7 @@ export function renderFlowStage(
         style={{
           width: `${layout.size.width}px`,
           height: `${layout.size.height}px`,
-          marginTop: `${-termTrim}px`,
+          marginTop: `${-terminalTrim(boxesByRef.get('start')?.height)}px`,
         }}
         mix={stageWorld}
       >

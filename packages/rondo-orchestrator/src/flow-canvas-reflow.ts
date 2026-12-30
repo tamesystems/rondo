@@ -22,6 +22,7 @@ import {
   flowTreeStructureKey,
   laneLabelKey,
   stageRefKey,
+  stageSpacerSize,
   type CanvasInteractionState,
   type FlowTree,
 } from './flow-canvas-types.ts'
@@ -44,6 +45,7 @@ export interface FlowScene {
 }
 
 interface StageElements {
+  readonly spacer: HTMLElement
   readonly world: HTMLElement
   readonly list: HTMLElement
   readonly svg: SVGSVGElement
@@ -142,6 +144,8 @@ function interpolateFlowScene(
 function findStageElements(hostEl: HTMLElement): StageElements {
   const world = hostEl.querySelector<HTMLElement>('[data-flow-stage-world="true"]')
   assert(world !== null, 'Flow stage world must be rendered before reflow')
+  const spacer = hostEl.parentElement
+  assert(spacer !== null, 'Flow stage spacer must hold the stage host')
   const list = world.querySelector<HTMLElement>('[data-flow-stage-list="true"]')
   assert(list !== null, 'Flow stage list must be rendered before reflow')
   const svg = world.querySelector<SVGSVGElement>('[data-flow-connectors="true"]')
@@ -166,6 +170,7 @@ function findStageElements(hostEl: HTMLElement): StageElements {
     }
   }
   return {
+    spacer,
     world,
     list,
     svg,
@@ -297,6 +302,10 @@ function applyFlowScene(stage: StageElements, scene: FlowScene, orderKey: { valu
   syncBranchLabelTexts(stage, scene.labelTexts)
   stage.world.style.width = `${scene.size.width}px`
   stage.world.style.height = `${scene.size.height}px`
+  const spacer = stageSpacerSize(scene.size, scene.boxes.get('start')?.height)
+  for (const [name, value] of Object.entries(spacer)) {
+    stage.spacer.style.setProperty(name, value)
+  }
   stage.svg.setAttribute('width', String(scene.size.width))
   stage.svg.setAttribute('height', String(scene.size.height))
   stage.svg.setAttribute('viewBox', `0 0 ${scene.size.width} ${scene.size.height}`)

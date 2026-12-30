@@ -44,7 +44,12 @@ export const analysisRow = css({
 // with its border it is 26px and the toolbar row stays as tall as it was.
 export const zoomTargets = css({
   '& button': { minHeight: '24px' },
-  '& [role="group"]': { padding: '0 !important' },
+  '& [role="group"] ~ button': { marginLeft: '-4px', minWidth: '24px', padding: '2px 4px' },
+  '& [role="group"]': { padding: '0 !important', gap: '0' },
+  // The outer levels are the zoom buttons: − and + say which way, the level says where it lands.
+  '& [role="group"] > button': { padding: '1px 2px', gap: '1px' },
+  '& [role="group"] > :first-child::before': { content: '"−"' },
+  '& [role="group"] > :last-child::after': { content: '"+"' },
 })
 export const lineageRibbon = css({
   display: 'flex',
@@ -127,6 +132,7 @@ export const statChip = css({
 })
 export const canvasStage = css({
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
   justifyItems: 'center',
   alignContent: 'start',
   gap: '0px',
@@ -497,11 +503,18 @@ export const laneDropHint = css({
   whiteSpace: 'nowrap',
   '[data-flow-dragging="true"] [data-lane-empty] + &': { display: 'block' },
 })
+// A transform takes no room, so the spacer holds the zoomed size and the stage and its pane scroll over it.
+export const stageSpacer = css({
+  justifySelf: 'start',
+  minWidth: '100%',
+  width: 'calc(var(--flow-width) * var(--flow-zoom))',
+  height: 'calc(var(--flow-height) * var(--flow-zoom))',
+})
 export const stageContent = css({
   display: 'grid',
   justifyItems: 'center',
-  width: '100%',
-  transformOrigin: 'top center',
+  width: 'calc(100% / var(--flow-zoom))',
+  transformOrigin: 'top left',
 })
 export const stageWorld = css({
   position: 'relative',

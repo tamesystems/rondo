@@ -26,6 +26,7 @@ import {
   type FlowTree,
   type StepRenderContext,
 } from './flow-canvas-types.ts'
+import { stepZoom, zoomTo } from './flow-canvas-zoom.ts'
 
 export interface FlowKeyContext {
   readonly event: KeyboardEvent
@@ -354,21 +355,18 @@ function isEditableFlowKeyTarget(target: Element | null): boolean {
   )
 }
 
-const ZOOM_LEVELS = [85, 100, 115] as const
-
 function handleFlowZoomKey(context: FlowKeyContext): boolean {
-  const { event, ctx } = context
+  const { event, ctx, nodeTarget } = context
   const { ui } = ctx
+  // On a focused node + adds a step, so there only = zooms in.
+  const keys = nodeTarget === null ? ['-', '=', '0', '+'] : ['-', '=', '0']
   // Ctrl and Cmd with these keys zoom the browser; that stays the browser's.
-  if (event.altKey || event.ctrlKey || event.metaKey || !['-', '=', '0'].includes(event.key)) {
+  if (event.altKey || event.ctrlKey || event.metaKey || !keys.includes(event.key)) {
     return false
   }
   event.preventDefault()
   event.stopPropagation()
-  const step = event.key === '-' ? -1 : 1
-  const next = ZOOM_LEVELS[ZOOM_LEVELS.indexOf(ui.zoom) + step] ?? ui.zoom
-  ui.zoom = event.key === '0' ? 100 : next
-  ui.announcement = `Zoom ${ui.zoom}%`
+  zoomTo(ui, event.key === '0' ? 100 : stepZoom(ui.zoom, event.key === '-' ? -1 : 1))
   ctx.onRender()
   return true
 }

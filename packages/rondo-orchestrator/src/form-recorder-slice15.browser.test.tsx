@@ -12,6 +12,8 @@ import {
   type FormRequestDoc,
 } from './core.ts'
 import { createOfflineStudioClient } from './sample-studio.ts'
+import type { StudioReadClient } from './studio-client.ts'
+import { installRequestLedger } from './testing.ts'
 
 function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
   return new PointerEvent(type, {
@@ -174,6 +176,7 @@ describe('R12 slice 15 Form Recorder', () => {
   function mount(options?: {
     readonly zoom?: number
     readonly onApplyCompiled?: (doc: FormRequestDoc) => void
+    readonly studioClient?: StudioReadClient
   }): { readonly container: HTMLElement; readonly root: ReturnType<typeof createRoot> } {
     document.body.style.margin = '0'
     const zoom = options?.zoom ?? 1
@@ -192,7 +195,7 @@ describe('R12 slice 15 Form Recorder', () => {
     root.render(
       <FormRecorderPanel
         doc={formRequestDoc()}
-        studioClient={createOfflineStudioClient()}
+        studioClient={options?.studioClient ?? createOfflineStudioClient()}
         onApplyCompiled={options?.onApplyCompiled ?? vi.fn()}
         zoom={options?.zoom}
       />,
@@ -217,7 +220,7 @@ describe('R12 slice 15 Form Recorder', () => {
 
   async function mountWithActions(
     labels: readonly string[] = ['OK (Post Transfer)', 'Find', 'OK (Post Transfer)'],
-    options?: { readonly zoom?: number; readonly onApplyCompiled?: (doc: FormRequestDoc) => void },
+    options?: Parameters<typeof mount>[0],
   ): Promise<{ readonly container: HTMLElement; readonly root: ReturnType<typeof createRoot> }> {
     const mounted = mount(options)
     const preset = [...mounted.container.querySelectorAll('button')].find((button) =>
@@ -711,6 +714,37 @@ describe('R12 slice 15 Form Recorder', () => {
           ?.getAttribute('data-recorder-revision'),
       ),
     ).toBe(3)
+  })
+
+  it('E8 sends no request while a recorded action is dragged, dropped or cancelled', async () => {
+    const requests = installRequestLedger()
+    try {
+      const studioClient = requests.watch(createOfflineStudioClient())
+      const { container, root } = await mountWithActions(undefined, { studioClient })
+      requests.requests.length = 0
+      for (const ending of ['drop', 'escape'] as const) {
+        const { ids, id, layout } = startDrag(container, 0)
+        const point = dragTo(layout, ids, id, 2)
+        root.flush()
+        expect(rowIds(container), ending).toEqual(expectedOrder(ids, id, 2))
+        if (ending === 'escape') {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        }
+        window.dispatchEvent(pointerEvent('pointerup', point.x, point.y))
+        await waitPastClickSuppression()
+        root.flush()
+        expect(rowIds(container), ending).toEqual(
+          ending === 'drop' ? expectedOrder(ids, id, 2) : ids,
+        )
+        expect(requests.requests, ending).toEqual([])
+      }
+      // Failing control: the same client and fetch are recorded when something does call them.
+      await studioClient.getSchedulerData()
+      await expect(fetch('/jderest/v2/formservice')).rejects.toThrow('request ledger')
+      expect(requests.requests).toEqual(['ais getSchedulerData', 'fetch /jderest/v2/formservice'])
+    } finally {
+      requests.restore()
+    }
   })
 
   it('E9 drops the chosen target at 85% and 115% zoom with a failing unscaled control', async () => {

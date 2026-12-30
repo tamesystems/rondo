@@ -15,6 +15,8 @@ import {
 } from './core.ts'
 import { prepareLexStackLandings } from './logic-extension-layout.ts'
 import { createOfflineStudioClient } from './sample-studio.ts'
+import type { StudioReadClient } from './studio-client.ts'
+import { installRequestLedger } from './testing.ts'
 
 type Row = Record<string, unknown>
 
@@ -205,6 +207,7 @@ interface LexHostProps {
   readonly controller: LexController
   readonly onChange: (next: LogicExtensionDoc) => void
   readonly zoom?: number | undefined
+  readonly studioClient?: StudioReadClient | undefined
 }
 
 function LexHost(handle: Handle<LexHostProps>) {
@@ -227,7 +230,7 @@ function LexHost(handle: Handle<LexHostProps>) {
   return () => (
     <LogicExtensionEditor
       doc={doc}
-      studioClient={createOfflineStudioClient()}
+      studioClient={handle.props.studioClient ?? createOfflineStudioClient()}
       onChange={(next) => {
         handle.props.onChange(next)
       }}
@@ -270,6 +273,7 @@ describe('R12 slice 15 Logic Extension', () => {
     readonly statements?: readonly Row[]
     readonly zoom?: number | undefined
     readonly onChange?: (next: LogicExtensionDoc) => void
+    readonly studioClient?: StudioReadClient
   }): {
     readonly container: HTMLElement
     readonly root: ReturnType<typeof createRoot>
@@ -300,6 +304,7 @@ describe('R12 slice 15 Logic Extension', () => {
         controller={controller}
         onChange={onChange}
         zoom={options?.zoom}
+        studioClient={options?.studioClient}
       />,
     )
     root.flush()
@@ -979,6 +984,53 @@ describe('R12 slice 15 Logic Extension', () => {
     )
     edgeMount.root.flush()
     expect(edgeMount.onChange).not.toHaveBeenCalled()
+  })
+
+  it('E8 sends no request while a statement is dragged, dropped or cancelled', async () => {
+    const requests = installRequestLedger()
+    try {
+      const studioClient = requests.watch(createOfflineStudioClient())
+      for (const ending of ['drop', 'escape'] as const) {
+        const mounted = mount({
+          statements: [assignment(1), ifStatement(3, [], []), table(2)],
+          studioClient,
+        })
+        await nextFrames(2)
+        requests.requests.length = 0
+        const { statements } = mounted.controller.getDoc()
+        const target = buildLexStatementDragCandidates(statements, 'line_1').find(
+          (item) => item.id === 'line_3:then:0',
+        )
+        if (target === undefined) {
+          throw new Error('Missing candidate')
+        }
+        const point = dragToTarget({
+          container: mounted.container,
+          root: mounted.root,
+          statements,
+          draggedId: 'line_1',
+          targetStatements: target.state,
+          release: false,
+        })
+        await nextFrames(2)
+        if (ending === 'escape') {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        }
+        window.dispatchEvent(pointerEvent('pointerup', point.targetX, point.targetY))
+        await waitPastClickSuppression()
+        mounted.root.flush()
+        expect(mounted.onChange, ending).toHaveBeenCalledTimes(ending === 'drop' ? 1 : 0)
+        expect(requests.requests, ending).toEqual([])
+        mounted.root.dispose()
+        roots.splice(roots.indexOf(mounted.root), 1)
+      }
+      // Failing control: the same client and fetch are recorded when something does call them.
+      await studioClient.getSchedulerData()
+      await expect(fetch('/jderest/v3/orchestrator')).rejects.toThrow('request ledger')
+      expect(requests.requests).toEqual(['ais getSchedulerData', 'fetch /jderest/v3/orchestrator'])
+    } finally {
+      requests.restore()
+    }
   })
 
   it('E9 drops the chosen target at 85% and 115% zoom with a failing control', async () => {

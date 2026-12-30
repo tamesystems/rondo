@@ -10,7 +10,11 @@ import {
   tone as tones,
 } from '@tamesystems/rondo-ui'
 
-import { CANVAS_SELECTION_END, CANVAS_SELECTION_START } from './canvas-command.ts'
+import {
+  CANVAS_SELECTION_END,
+  CANVAS_SELECTION_START,
+  type CanvasSelection,
+} from './canvas-command.ts'
 import { buildEndOutputsTree } from './end-inspector-model.ts'
 import { traceVariableLineage } from './explorer.ts'
 import {
@@ -51,6 +55,8 @@ import {
   type FlowCanvasProps,
   type StepRenderContext,
 } from './flow-canvas-types.ts'
+import { stepZoom, zoomTo, zoomToFit, zoomToSelection } from './flow-canvas-zoom.ts'
+import type { LayoutResult } from './flow-layout.ts'
 import { nodeRefEquals, type NodeRef } from './flow-tree.ts'
 import {
   extractEffectiveOrchestrationOutputs,
@@ -64,12 +70,12 @@ export function renderCanvasHeader(options: {
   readonly props: FlowCanvasProps
   readonly ui: CanvasInteractionState
   readonly searchMatches: readonly StepKey[]
-  readonly layoutWidth: number
-  readonly stageWidth: number
+  readonly layout: LayoutResult
+  readonly selection: CanvasSelection
   readonly keyOf: (step: OrchestrationStepNode) => StepKey | undefined
   readonly onRender: () => void
 }): RemixNode {
-  const { props, ui, searchMatches, layoutWidth, stageWidth, keyOf, onRender } = options
+  const { props, ui, searchMatches, layout, selection, keyOf, onRender } = options
   const {
     doc,
     analysis,
@@ -94,14 +100,20 @@ export function renderCanvasHeader(options: {
         search: renderStepSearch(ui, searchMatches, onRender),
         notice: props.toolbarNotice,
         onChangeZoom: (next) => {
-          ui.zoom = next
+          zoomTo(ui, next)
           onRender()
         },
-        // The stage pads 10px each side; a flow wider than that needs the smallest zoom.
         onFitZoom: () => {
-          ui.zoom = layoutWidth <= stageWidth - 20 ? 100 : 85
+          zoomToFit(ui, layout)
           onRender()
         },
+        onFitSelection:
+          selection.kind === 'none'
+            ? undefined
+            : () => {
+                zoomToSelection(ui, layout, selection)
+                onRender()
+              },
         onSelectVariable,
         onClearDryRunTrace,
       })}
@@ -164,11 +176,12 @@ export function renderAnalysisStrip(options: {
   readonly analysis: OrchestrationGraphAnalysis
   readonly highlightedVariable: string | undefined
   readonly hasDryRunTrace: boolean
-  readonly zoom: 85 | 100 | 115
+  readonly zoom: number
   readonly search: RemixNode
   readonly notice: RemixNode
-  readonly onChangeZoom: (next: 85 | 100 | 115) => void
+  readonly onChangeZoom: (next: number) => void
   readonly onFitZoom: () => void
+  readonly onFitSelection: (() => void) | undefined
   readonly onSelectVariable?: ((variableName: string | undefined) => void) | undefined
   readonly onClearDryRunTrace?: (() => void) | undefined
 }): RemixNode {
@@ -184,6 +197,7 @@ export function renderAnalysisStrip(options: {
     onSelectVariable,
     onClearDryRunTrace,
   } = options
+  const [zoomOut, zoomIn] = [stepZoom(zoom, -1), stepZoom(zoom, 1)]
   const traceExpanded = traceRibbonOpen || highlightedVariable !== undefined
   return (
     <div mix={analysisStrip}>
@@ -244,16 +258,16 @@ export function renderAnalysisStrip(options: {
             Tracing {highlightedVariable} · Clear ×
           </button>
         ) : null}
-        <SegmentedControl<'85' | '100' | '115'>
+        <SegmentedControl<'out' | 'now' | 'in'>
           ariaLabel="Flow canvas zoom"
           size="xs"
-          value={String(zoom) as '85' | '100' | '115'}
+          value="now"
           options={[
-            { value: '85', label: '85%' },
-            { value: '100', label: '100%' },
-            { value: '115', label: '115%' },
+            { value: 'out', label: `${zoomOut}%`, title: 'Zoom out', disabled: zoomOut === zoom },
+            { value: 'now', label: `${zoom}%`, title: 'Current zoom' },
+            { value: 'in', label: `${zoomIn}%`, title: 'Zoom in', disabled: zoomIn === zoom },
           ]}
-          onChange={(next) => onChangeZoom(Number(next) as 85 | 100 | 115)}
+          onChange={(next) => onChangeZoom(next === 'out' ? zoomOut : zoomIn)}
         />
         <button
           type="button"
@@ -261,6 +275,15 @@ export function renderAnalysisStrip(options: {
           mix={[cardMiniBtn, on('click', options.onFitZoom)]}
         >
           Fit
+        </button>
+        <button
+          type="button"
+          aria-label="Fit selection"
+          title="Fit selection"
+          disabled={options.onFitSelection === undefined}
+          mix={[cardMiniBtn, on('click', () => options.onFitSelection?.())]}
+        >
+          <Icon name="maximize" size={12} />
         </button>
       </div>
     </div>

@@ -1985,6 +1985,80 @@ function capturedDocumentCommitViolations(
   return failures
 }
 
+const VISUAL_STUDIO_ROOT = 'apps/studio/app/stacks/studio'
+/** Studio files that own the history commit: every other caller must hold a revision ticket. */
+const VISUAL_STUDIO_COMMIT_OWNERS: ReadonlySet<string> = new Set([
+  `${VISUAL_STUDIO_ROOT}/visual-studio-state.ts`,
+  `${VISUAL_STUDIO_ROOT}/VisualStudio.tsx`,
+])
+
+function objectArgumentKeys(call: EstreeNode): ReadonlySet<string> {
+  const args = Array.isArray(call.arguments) ? call.arguments.filter(isEstreeNode) : []
+  const first = args[0] === undefined ? undefined : unwrapExpression(args[0])
+  const properties = Array.isArray(first?.properties) ? first.properties.filter(isEstreeNode) : []
+  return new Set(
+    properties.flatMap((property) =>
+      isEstreeNode(property.key) ? [readIdentifierName(property.key) ?? ''] : [],
+    ),
+  )
+}
+
+/** Bans a Studio move, drag or drop that could commit a stack captured before a newer edit (M10 E4). */
+function visualStudioCommitViolations(file: string, sourceText: string): string[] {
+  const { program } = parseModuleAst(file, sourceText)
+  if (program === undefined) {
+    return [`${file}: could not parse source to check checked commit authority`]
+  }
+  const failures = capturedDocumentCommitViolations(file, sourceText, program)
+  const required = new Map([
+    ['startDeclarativeDrag', ['validateCommit']],
+    ['commitVisualStudioMove', ['ticket', 'currentDocumentId', 'currentRevision', 'currentSpec']],
+  ])
+  const checkedCommits = new Set<EstreeNode>()
+  walkAstNodes(program, (node) => {
+    if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+      return
+    }
+    const name = extractCalledName(node.callee) ?? ''
+    const line = lineOfOffset(sourceText, node.start ?? 0)
+    const keys = objectArgumentKeys(node)
+    for (const key of required.get(name) ?? []) {
+      if (!keys.has(key)) {
+        failures.push(`${file}:${line}: ${name} must pass ${key} so a stale stack is refused`)
+      }
+    }
+    if (name === 'commitVisualStudioMove') {
+      walkAstNodes(node, (inner) => {
+        checkedCommits.add(inner)
+      })
+    }
+  })
+  walkAstNodes(program, (node) => {
+    if (
+      node.type === 'CallExpression' &&
+      isEstreeNode(node.callee) &&
+      extractCalledName(node.callee) === 'commitStudioSpec' &&
+      !VISUAL_STUDIO_COMMIT_OWNERS.has(file) &&
+      !checkedCommits.has(node)
+    ) {
+      const line = lineOfOffset(sourceText, node.start ?? 0)
+      failures.push(
+        `${file}:${line}: commitStudioSpec commits a captured document outside commitVisualStudioMove`,
+      )
+    }
+  })
+  return failures
+}
+
+/** Studio files that build drag candidates, found by what they call so a new builder is scanned too. */
+function visualStudioCandidateBuilders(): readonly string[] {
+  return sourceFiles(VISUAL_STUDIO_ROOT).filter(
+    (file) =>
+      !isTest(file) &&
+      collectAllCalledNamesInAst(parseFileAst(file).program).has('enumerateDragCandidates'),
+  )
+}
+
 const CANDIDATE_BUILDER_FILES: readonly string[] = [
   'packages/rondo-orchestrator/src/flow-tree.ts',
   'packages/rondo-orchestrator/src/canvas-command.ts',
@@ -4079,6 +4153,54 @@ expect(entered.kind).toBe('commit')`,
     expect(capturedDocumentCommitViolations('negative-fixture.tsx', negativeFixture)).toEqual(
       expect.arrayContaining([expect.stringMatching(/captured document|revision ticket/i)]),
     )
+  })
+  it('scans VisualStudio for captured-document commits and refuses drags and moves without a revision check', () => {
+    const files = sourceFiles(VISUAL_STUDIO_ROOT).filter((file) => !isTest(file))
+    expect(files).toContain(`${VISUAL_STUDIO_ROOT}/visual-studio-drag-menus.tsx`)
+    expect(
+      files.flatMap((file) => visualStudioCommitViolations(file, readFileSync(file, 'utf8'))),
+    ).toEqual([])
+    const moves = parseAstProgram(`${VISUAL_STUDIO_ROOT}/visual-studio-moves.ts`)
+    const commit = findNamedFunctionDecl(moves, 'commitVisualStudioMove')
+    expect(collectAllCalledNamesInAst(commit).has('isSameDocumentRevision')).toBe(true)
+
+    const violationsIn = (body: string) =>
+      visualStudioCommitViolations('negative-fixture.tsx', `function bad() { ${body} }`)
+    expect(violationsIn('startDeclarativeDrag({ event, onCommit })')).toEqual([
+      'negative-fixture.tsx:1: startDeclarativeDrag must pass validateCommit so a stale stack is refused',
+    ])
+    expect(
+      violationsIn(
+        'commitVisualStudioMove({ currentDocumentId, currentRevision, currentSpec, candidate, commit })',
+      ),
+    ).toEqual([
+      'negative-fixture.tsx:1: commitVisualStudioMove must pass ticket so a stale stack is refused',
+    ])
+    expect(violationsIn('commitStudioSpec(st, dragStartSpec, onChange, onRender)')).toEqual([
+      expect.stringMatching(/commitStudioSpec commits a captured document/),
+    ])
+    expect(violationsIn('commitOrchestrationEdit(st, () => dragStartDoc)')).toEqual(
+      expect.arrayContaining([expect.stringMatching(/captured document|revision ticket/i)]),
+    )
+  })
+  it('bans DOM and geometry in every VisualStudio candidate builder', () => {
+    const builders = visualStudioCandidateBuilders()
+    expect(builders).toEqual([`${VISUAL_STUDIO_ROOT}/visual-studio-moves.ts`])
+    for (const file of builders) {
+      const source = readFileSync(file, 'utf8')
+      expect(candidateBuilderViolations(file, source)).toEqual([])
+      // The same builder fails as soon as it measures the page.
+      const measuring = `import { createDomSampler } from './declarative-drag.ts'
+import { d } from '@tamesystems/rondo-ui'
+${source}
+export const probe = (el: HTMLElement) => el.getBoundingClientRect()`
+      expect(candidateBuilderViolations(file, measuring)).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/may not import @tamesystems\/rondo-ui/),
+          expect.stringMatching(/DOM\/geometry identifier getBoundingClientRect/),
+        ]),
+      )
+    }
   })
   it('bans DOM and geometry imports in every candidate builder and routes canvas commands through one ticket-checked dispatch', () => {
     const violations = CANDIDATE_BUILDER_FILES.flatMap((file) =>

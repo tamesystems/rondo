@@ -32,6 +32,7 @@ import {
 } from './canvas-work.test-support.ts'
 import {
   TEST_EDIT_CONTEXT,
+  installRequestLedger,
   openTestOrchestration,
   stepKeyForStepId,
   testTicket,
@@ -1051,6 +1052,88 @@ describe('R12 slice 11b Flow live reflow', () => {
       activeClock = undefined
       clock.restore()
       document.body.innerHTML = ''
+    }
+  })
+
+  it.each(['commit', 'origin release', 'escape'] as const)(
+    'settles with no stuck transform, timer or frame when a %s lands mid-reflow',
+    async (ending) => {
+      const opened = crossBranchDoc()
+      const flow = await mountFlow(opened, { applyCommands: true })
+      const { falseTarget } = crossBranchTargets(flow)
+      const clock = installFakeClock()
+      activeClock = clock
+      const ledger = installDragResourceLedger()
+      activeLedger = ledger
+      const stage = flow.container.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')!
+      const stuck = () =>
+        [stage, ...stage.querySelectorAll<HTMLElement>('*')].filter(
+          (el) =>
+            [el.style.transform, el.style.translate, el.style.transition].some(Boolean) ||
+            el.hasAttribute('data-dragging') ||
+            el.hasAttribute('data-flow-dragging'),
+        )
+      const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')!
+      const t0 = clock.now()
+      card.dispatchEvent(flow.pointerDownOn(card))
+      window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
+      clock.set(t0 + 60)
+      clock.flushFrame()
+      // The drag is really mid-reflow: a tween frame is due and the drag marks are on.
+      expect(ledger.pendingFrames).toBe(1)
+      expect(stuck()).not.toEqual([])
+
+      await performEnding(ending, flow, falseTarget)
+      // A commit ends the reflow at once; a cancelled drag may still glide back to its origin.
+      expect(ledger.pendingFrames).toBeLessThanOrEqual(ending === 'commit' ? 0 : 1)
+      await flushMicrotasks()
+      flow.flush()
+      finishFrames(clock, ledger)
+      expect(stuck()).toEqual([])
+      expect(clock.pending()).toBe(0)
+      expect(ledger.pendingTimeouts).toBe(0)
+      expect(ledger.listeners).toEqual([])
+      expect(document.querySelector('[data-drag-floating="true"]')).toBeNull()
+
+      const current = flow.currentOpened()
+      const tree = buildFlowTree(viewOrchestrationDraft(current).rawSnapshot, current.stepIndex)
+      const settled = renderedBoxes(flow.container)
+      expectBoxesEqual(settled, layoutBoxes(flow.layoutForTree(tree)), `${ending} settled`)
+      // Nothing left behind moves the cards later.
+      clock.advance(500)
+      clock.flushFrame()
+      expectBoxesEqual(renderedBoxes(flow.container), settled, `${ending} later`)
+      flow.dispose()
+    },
+  )
+
+  it('M10 E8 sends no request while a step is dragged, dropped or cancelled', async () => {
+    const ledger = installRequestLedger()
+    try {
+      for (const ending of ENDINGS) {
+        const flow = await mountFlow(crossBranchDoc(), { applyCommands: true })
+        const { falseTarget } = crossBranchTargets(flow)
+        const card = flow.container.querySelector<HTMLElement>('[data-step-id="step-t"]')!
+        card.dispatchEvent(flow.pointerDownOn(card))
+        window.dispatchEvent(pointerEvent('pointermove', falseTarget.point.x, falseTarget.point.y))
+        await nextRealFrames(2)
+        await performEnding(ending, flow, falseTarget)
+        await nextRealFrames(3)
+        expect(
+          flow.commands.map((command) => command.action.kind),
+          ending,
+        ).toEqual(ending === 'commit' ? ['move'] : [])
+        expect(ledger.requests, ending).toEqual([])
+        if (ending !== 'unmount') {
+          flow.dispose()
+        }
+        document.body.innerHTML = ''
+      }
+      // Failing control: the ledger does record a request.
+      await expect(fetch('/jderest/v3/orchestrator')).rejects.toThrow('request ledger')
+      expect(ledger.requests).toEqual(['fetch /jderest/v3/orchestrator'])
+    } finally {
+      ledger.restore()
     }
   })
 

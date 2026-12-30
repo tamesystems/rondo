@@ -526,6 +526,77 @@ describe('R12 slice 10 projected Flow stage', () => {
     }
   })
 
+  it.each([40, 150] as const)(
+    'keeps the stage a single scrollport with nothing scrolling inside it at %i percent zoom',
+    async (percent) => {
+      document.body.style.margin = '0'
+      for (const name of CANVAS_FIXTURE_NAMES) {
+        const fixture = loadCanvasFixture(name)
+        const opened = openDoc(
+          fixture.metaData.orchestrationSteps as unknown as readonly Record<string, unknown>[],
+          fixture.metaData.name,
+        )
+        const doc = viewOrchestrationDraft(opened)
+        const pane = document.createElement('div')
+        Object.assign(pane.style, {
+          width: '600px',
+          height: '440px',
+          overflowY: 'auto',
+          scrollbarGutter: 'stable',
+        })
+        document.body.append(pane)
+        const root = createRoot(pane)
+        roots.push(root)
+        root.render(
+          <FlowCanvas
+            doc={doc}
+            analysis={analyzeOrchestrationGraph(doc)}
+            selection={{ kind: 'none' }}
+            stepIndex={opened.stepIndex}
+          />,
+        )
+        root.flush()
+        await nextFrames(4)
+        const zoomButtons = () =>
+          pane.querySelectorAll<HTMLButtonElement>('[aria-label="Flow canvas zoom"] button')
+        for (let step = 0; step < 5; step += 1) {
+          zoomButtons()[percent < 100 ? 0 : 2]?.click()
+          root.flush()
+        }
+        await nextFrames(4)
+        root.flush()
+        expect(zoomButtons()[1]?.textContent, name).toBe(`${percent}%`)
+
+        const stage = pane.querySelector<HTMLElement>('[data-flow-stage-scroll="true"]')!
+        const world = stage.querySelector<HTMLElement>('[data-flow-stage-world="true"]')!
+        const scrollers = [...stage.querySelectorAll<HTMLElement>('*')].filter((el) => {
+          const style = getComputedStyle(el)
+          return [style.overflowX, style.overflowY].some((flow) => /auto|scroll/.test(flow))
+        })
+        expect(scrollers, `${name} scrollers inside the stage`).toEqual([])
+        // The stage is as tall as the zoomed flow, so only the pane around it scrolls up and down.
+        expect(stage.scrollHeight, `${name} stage height`).toBe(stage.clientHeight)
+        const zoomed = world.getBoundingClientRect()
+        expect(zoomed.height).toBeCloseTo((parsePx(world.style.height) * percent) / 100, 0)
+        const slack = stage.getBoundingClientRect().bottom - zoomed.bottom
+        expect(slack, `${name} space under End`).toBeGreaterThanOrEqual(0)
+        expect(slack, `${name} space under End`).toBeLessThanOrEqual(40)
+        // Sideways the stage scrolls exactly when the zoomed flow is wider than it.
+        const room = stage.clientWidth - 20
+        expect(stage.scrollWidth > stage.clientWidth, `${name} scrolls sideways`).toBe(
+          zoomed.width > room + 1,
+        )
+        stage.scrollLeft = 0
+        expect(world.getBoundingClientRect().left, `${name} left edge`).toBeGreaterThanOrEqual(
+          stage.getBoundingClientRect().left,
+        )
+        root.dispose()
+        roots.pop()
+        pane.remove()
+      }
+    },
+  )
+
   it('keeps distinct keys and each step content in a cross-branch preview with duplicate native step IDs', async () => {
     document.body.style.margin = '0'
     const opened = openDoc(

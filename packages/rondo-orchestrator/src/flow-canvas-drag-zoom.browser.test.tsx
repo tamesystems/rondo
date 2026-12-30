@@ -92,6 +92,15 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+/** Step ids in document order, the order of the step index keys. */
+function stepOrder(steps: readonly Record<string, unknown>[]): readonly unknown[] {
+  return steps.flatMap((step) => [
+    step['id'],
+    ...stepOrder((step['trueActions'] as readonly Record<string, unknown>[] | undefined) ?? []),
+    ...stepOrder((step['falseActions'] as readonly Record<string, unknown>[] | undefined) ?? []),
+  ])
+}
+
 interface MountedFlow {
   readonly container: HTMLElement
   readonly root: ReturnType<typeof createRoot>
@@ -100,9 +109,35 @@ interface MountedFlow {
   readonly ticket: WorkbenchAsyncTicket
 }
 
+function zoomReadout(container: HTMLElement): string | undefined {
+  return container
+    .querySelector('[aria-label="Flow canvas zoom"] [aria-pressed="true"]')
+    ?.textContent?.trim()
+}
+
+function zoomStepper(container: HTMLElement, direction: 'out' | 'in'): HTMLButtonElement {
+  const buttons = container.querySelectorAll<HTMLButtonElement>(
+    '[aria-label="Flow canvas zoom"] button',
+  )
+  const button = buttons[direction === 'out' ? 0 : buttons.length - 1]
+  if (button === undefined) {
+    throw new Error(`Missing zoom ${direction} button`)
+  }
+  return button
+}
+
+interface MountOptions {
+  readonly width?: number
+  readonly height?: number
+  /** Makes the container scroll up and down, as the Studio centre pane does. */
+  readonly pane?: boolean
+  readonly selectedStepId?: string
+}
+
 async function mountFlow(
   steps: readonly Record<string, unknown>[],
-  zoom: 85 | 100 | 115 = 100,
+  zoom = 100,
+  options: MountOptions = {},
 ): Promise<MountedFlow> {
   const doc = openDragDoc(steps)
   const draft = viewOrchestrationDraft(doc)
@@ -110,18 +145,20 @@ async function mountFlow(
   const commands: CanvasCommand[] = []
   const container = document.createElement('div')
   Object.assign(container.style, {
-    width: '900px',
-    height: '760px',
+    width: `${options.width ?? 900}px`,
+    height: `${options.height ?? 760}px`,
     boxSizing: 'border-box',
+    ...(options.pane === true ? { overflowY: 'auto', scrollbarGutter: 'stable' } : {}),
   })
   document.body.append(container)
   const root = createRoot(container)
   roots.push(root)
+  const selectedKey = doc.stepIndex.keys[stepOrder(steps).indexOf(options.selectedStepId ?? '')]
   root.render(
     <FlowCanvas
       doc={draft}
       analysis={analyzeOrchestrationGraph(draft)}
-      selection={{ kind: 'none' }}
+      selection={selectedKey === undefined ? { kind: 'none' } : { kind: 'step', key: selectedKey }}
       stepIndex={doc.stepIndex}
       captureDocumentTicket={() => ticket}
       dispatch={(command) => commands.push(command)}
@@ -129,15 +166,12 @@ async function mountFlow(
   )
   root.flush()
   await nextFrames(2)
-  if (zoom !== 100) {
-    const zoomButton = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent?.trim() === `${zoom}%`,
-    )
-    expect(zoomButton).toBeDefined()
-    zoomButton?.click()
+  for (let step = 0; step < 6 && zoomReadout(container) !== `${zoom}%`; step += 1) {
+    zoomStepper(container, zoom < 100 ? 'out' : 'in').click()
     root.flush()
     await nextFrames(2)
   }
+  expect(zoomReadout(container)).toBe(`${zoom}%`)
   return { container, root, commands, doc, ticket }
 }
 
@@ -146,6 +180,11 @@ function centerOf(el: HTMLElement): { readonly x: number; readonly y: number } {
   expect(rect.width).toBeGreaterThan(0)
   expect(rect.height).toBeGreaterThan(0)
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+}
+
+function gripOf(el: HTMLElement): { readonly x: number; readonly y: number } {
+  const rect = el.getBoundingClientRect()
+  return { x: rect.left + rect.width * 0.1, y: rect.top + rect.height * 0.2 }
 }
 
 function stepIdsIn(container: HTMLElement): readonly string[] {
@@ -168,7 +207,7 @@ function applyRecordedMove(flow: MountedFlow, command: CanvasCommand | undefined
   return result.doc
 }
 
-async function verifyZoomDragCommit(percent: 85 | 115): Promise<void> {
+async function verifyZoomDragCommit(percent: 40 | 85 | 115 | 150): Promise<void> {
   const steps = [
     { id: 'step-a', name: 'Step A', type: 'Notification' },
     { id: 'step-b', name: 'Step B', type: 'Notification' },
@@ -179,8 +218,10 @@ async function verifyZoomDragCommit(percent: 85 | 115): Promise<void> {
   expect(cardA).not.toBeNull()
   expect(cardB).not.toBeNull()
 
-  const origin = centerOf(cardA)
-  const target = centerOf(cardB)
+  expect(cardA.getBoundingClientRect().width / cardA.offsetWidth).toBeCloseTo(percent / 100, 2)
+  // Grip near the card's top left corner, so a probe that ignores the zoom misses the target.
+  const origin = gripOf(cardA)
+  const target = gripOf(cardB)
   cardA.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
   window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
   window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
@@ -208,6 +249,245 @@ describe('M10 E9 Flow canvas drag at 85% and 115% zoom', () => {
 
   it('commits the target chosen at the grabbed point at 115% zoom', async () => {
     await verifyZoomDragCommit(115)
+  })
+})
+
+describe('M10 E9 Flow canvas continuous 40% to 150% zoom', () => {
+  const RULE_STEPS = [
+    {
+      id: 'rule',
+      name: 'Rule',
+      type: 'Rule',
+      trueActions: [{ id: 'step-t', name: 'Step T', type: 'Notification' }],
+      falseActions: [{ id: 'step-f', name: 'Step F', type: 'Notification' }],
+    },
+  ]
+  const LONG_STEPS = Array.from({ length: 14 }, (_, index) => ({
+    id: `step-${index}`,
+    name: `Step ${index}`,
+    type: 'Notification',
+  }))
+  const part = (flow: MountedFlow, selector: string) =>
+    flow.container.querySelector<HTMLElement>(selector)!
+  const settle = async (flow: MountedFlow) => {
+    flow.root.flush()
+    await nextFrames(3)
+    flow.root.flush()
+  }
+  const wheel = (target: HTMLElement, init: WheelEventInit) => {
+    const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init })
+    target.dispatchEvent(event)
+    return event
+  }
+  const press = (target: HTMLElement, key: string, init: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+    target.dispatchEvent(event)
+    return event
+  }
+
+  it.each([40, 150] as const)(
+    'commits the target chosen at the grabbed point at %i percent zoom',
+    async (percent) => {
+      await verifyZoomDragCommit(percent)
+    },
+  )
+
+  it.each([40, 85, 115, 150] as const)(
+    'drops into another branch from a scrolled stage at %i percent zoom',
+    async (percent) => {
+      const flow = await mountFlow(RULE_STEPS, percent, { width: 620 })
+      const stage = part(flow, '[data-flow-stage-scroll]')
+      const [first, last] = [
+        part(flow, '[data-step-id="rule"]'),
+        part(flow, '[data-step-id="step-f"]'),
+      ]
+      // Every card can be scrolled to: nothing hangs off the left edge.
+      const box = stage.getBoundingClientRect()
+      stage.scrollLeft = 0
+      expect(first.getBoundingClientRect().left).toBeGreaterThanOrEqual(box.left)
+      stage.scrollLeft = stage.scrollWidth
+      expect(stage.scrollLeft > 0).toBe(percent > 100)
+      expect(last.getBoundingClientRect().right).toBeLessThanOrEqual(box.right)
+      await nextFrames(2)
+
+      const card = part(flow, '[data-step-id="step-t"]')
+      const [origin, target] = [gripOf(card), gripOf(last)]
+      card.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
+      window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
+      window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
+      flow.root.flush()
+      const [ruleKey, keyT, keyF] = flow.doc.stepIndex.keys
+      expect(flow.commands.map((command) => command.action)).toEqual([
+        {
+          kind: 'move',
+          key: keyT,
+          to: { lane: { kind: 'branch', parent: ruleKey, arm: 'false' }, before: keyF },
+        },
+      ])
+    },
+  )
+
+  it('steps between 40% and 150% from the toolbar and stops at both ends', async () => {
+    const flow = await mountFlow(RULE_STEPS)
+    for (const [direction, levels] of [
+      ['out', ['85%', '70%', '55%', '40%']],
+      ['in', ['55%', '70%', '85%', '100%', '115%', '130%', '145%', '150%']],
+    ] as const) {
+      for (const level of levels) {
+        expect(zoomStepper(flow.container, direction).disabled).toBe(false)
+        zoomStepper(flow.container, direction).click()
+        await settle(flow)
+        expect(zoomReadout(flow.container)).toBe(level)
+      }
+      expect(zoomStepper(flow.container, direction).disabled).toBe(true)
+    }
+  })
+
+  it('steps from the keyboard, resets on 0, and leaves browser zoom and the insert key alone', async () => {
+    const flow = await mountFlow(RULE_STEPS)
+    const card = part(flow, '[data-step-id="rule"]')
+    const toolbar = zoomStepper(flow.container, 'in')
+    for (const [target, key, level] of [
+      [card, '-', '85%'],
+      [card, '-', '70%'],
+      [card, '=', '85%'],
+      [toolbar, '+', '100%'],
+      [toolbar, '+', '115%'],
+      [card, '0', '100%'],
+    ] as const) {
+      expect(press(target, key).defaultPrevented, key).toBe(true)
+      await settle(flow)
+      expect(zoomReadout(flow.container), key).toBe(level)
+    }
+    // On a focused step + adds a step (UX spec 2.5), so it does not zoom there.
+    press(card, '+')
+    for (const key of ['-', '+', '=', '0']) {
+      for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+        expect(press(toolbar, key, modifier).defaultPrevented, key).toBe(false)
+      }
+    }
+    await settle(flow)
+    expect(zoomReadout(flow.container)).toBe('100%')
+  })
+
+  it('zooms with Alt and the wheel around the pointer, inside 40% to 150%', async () => {
+    const flow = await mountFlow(LONG_STEPS, 100, { width: 620, height: 420, pane: true })
+    flow.container.scrollTop = 300
+    await nextFrames(2)
+    const card = part(flow, '[data-step-id="step-6"]')
+    const before = card.getBoundingClientRect()
+    const pointer = { clientX: before.left + 300, clientY: before.top + 20 }
+    expect(wheel(card, { ...pointer, deltaY: -100, altKey: true }).defaultPrevented).toBe(true)
+    await settle(flow)
+    expect(zoomReadout(flow.container)).toBe('110%')
+    const after = card.getBoundingClientRect()
+    expect(Math.abs(after.left + 300 * 1.1 - pointer.clientX)).toBeLessThanOrEqual(1)
+    expect(Math.abs(after.top + 20 * 1.1 - pointer.clientY)).toBeLessThanOrEqual(1)
+    // A slow trackpad still moves: the smallest scroll is one percent.
+    wheel(card, { ...pointer, deltaY: 1, altKey: true })
+    await settle(flow)
+    expect(zoomReadout(flow.container)).toBe('109%')
+
+    for (const modifiers of [
+      {},
+      { ctrlKey: true, altKey: true },
+      { metaKey: true, altKey: true },
+    ]) {
+      expect(wheel(card, { ...pointer, deltaY: -100, ...modifiers }).defaultPrevented).toBe(false)
+    }
+    await settle(flow)
+    expect(zoomReadout(flow.container)).toBe('109%')
+    for (const [deltaY, limit] of [
+      [-9000, '150%'],
+      [9000, '40%'],
+    ] as const) {
+      wheel(card, { ...pointer, deltaY, altKey: true })
+      await settle(flow)
+      expect(zoomReadout(flow.container)).toBe(limit)
+    }
+  })
+
+  it('cancels the drag when the zoom changes under it', async () => {
+    const flow = await mountFlow(RULE_STEPS)
+    const card = part(flow, '[data-step-id="step-t"]')
+    const [origin, target] = [gripOf(card), gripOf(part(flow, '[data-step-id="step-f"]'))]
+    card.dispatchEvent(pointerEvent('pointerdown', origin.x, origin.y))
+    window.dispatchEvent(pointerEvent('pointermove', target.x, target.y))
+    expect(document.querySelector('[data-drag-floating="true"]')).not.toBeNull()
+    wheel(card, { clientX: target.x, clientY: target.y, deltaY: 100, altKey: true })
+    await settle(flow)
+    window.dispatchEvent(pointerEvent('pointerup', target.x, target.y))
+    await settle(flow)
+    expect(zoomReadout(flow.container)).toBe('90%')
+    expect(flow.commands).toEqual([])
+    expect(document.querySelector('[data-drag-floating="true"]')).toBeNull()
+  })
+
+  it('fits the flow to the canvas width and the selected step to the visible pane', async () => {
+    const wide = [
+      { ...RULE_STEPS[0], id: 'outer', trueActions: RULE_STEPS, falseActions: RULE_STEPS },
+    ]
+    const nested = wide.map((step) => ({
+      ...step,
+      falseActions: [
+        {
+          id: 'inner',
+          name: 'Inner',
+          type: 'Rule',
+          trueActions: [{ id: 'target', name: 'Target', type: 'Notification' }],
+          falseActions: [{ id: 'other', name: 'Other', type: 'Notification' }],
+        },
+      ],
+    }))
+    const flow = await mountFlow([...nested, ...LONG_STEPS], 150, {
+      width: 620,
+      height: 420,
+      pane: true,
+      selectedStepId: 'target',
+    })
+    const button = (text: string) =>
+      [...flow.container.querySelectorAll('button')].find(
+        (item) => (item.getAttribute('aria-label') ?? item.textContent) === text,
+      )!
+    const stage = part(flow, '[data-flow-stage-scroll]')
+    expect(stage.scrollWidth).toBeGreaterThan(stage.clientWidth)
+    button('Fit').click()
+    await settle(flow)
+    expect(stage.scrollWidth).toBe(stage.clientWidth)
+    const fitted = Number.parseInt(zoomReadout(flow.container) ?? '', 10)
+    expect(fitted).toBeGreaterThanOrEqual(40)
+    expect(fitted).toBeLessThan(100)
+
+    button('Fit selection').click()
+    await settle(flow)
+    expect(zoomReadout(flow.container)).toBe('150%')
+    const card = part(flow, '[data-step-id="target"]').getBoundingClientRect()
+    const pane = flow.container.getBoundingClientRect()
+    expect(card.left).toBeGreaterThanOrEqual(pane.left)
+    expect(card.right).toBeLessThanOrEqual(pane.right)
+    expect(card.top).toBeGreaterThanOrEqual(pane.top)
+    expect(card.bottom).toBeLessThanOrEqual(pane.bottom)
+  })
+
+  it('keeps the card height when the steps change while the canvas is zoomed', async () => {
+    const flow = await mountFlow([{ id: 'step-a', name: 'Step A', type: 'Notification' }], 40)
+    const height = part(flow, '[data-step-id="step-a"]').offsetHeight
+    const next = openDragDoc([
+      { id: 'step-a', name: 'Step A', type: 'Notification' },
+      { id: 'step-b', name: 'Step B', type: 'Notification' },
+    ])
+    const draft = viewOrchestrationDraft(next)
+    flow.root.render(
+      <FlowCanvas
+        doc={draft}
+        analysis={analyzeOrchestrationGraph(draft)}
+        selection={{ kind: 'none' }}
+        stepIndex={next.stepIndex}
+      />,
+    )
+    await settle(flow)
+    expect(zoomReadout(flow.container)).toBe('40%')
+    expect(part(flow, '[data-step-id="step-b"]').offsetHeight).toBe(height)
   })
 })
 

@@ -26,23 +26,26 @@ import {
   type FlowReflowController,
 } from './flow-canvas-reflow.ts'
 import { renderFlowStage, withEmptyFlowGap } from './flow-canvas-stage.tsx'
-import { canvasRoot, canvasStage, stageContent } from './flow-canvas-styles.ts'
+import { canvasRoot, canvasStage, stageContent, stageSpacer } from './flow-canvas-styles.ts'
 import {
   buildKeyedStepNodes,
   buildLineageLookup,
   canvasAttentionLines,
+  createCanvasInteractionState,
   findStepMatches,
   flowCardMetrics,
   flowTreeStructureKey,
   focusFlowNode,
   nodeRefForSelection,
   readOnlyStepKeys,
+  stageSpacerSize,
   stepKindBadge,
   type CanvasInteractionState,
   type FlowCanvasProps,
   type FlowTree,
   type StepRenderContext,
 } from './flow-canvas-types.ts'
+import { settleZoomAnchor, zoomOnWheel } from './flow-canvas-zoom.ts'
 import {
   arrangementForWidth,
   flowCardWidth,
@@ -319,18 +322,6 @@ function initializeCanvasFocus(
   }
 }
 
-/** Interactive Remix 3 visual orchestration flow canvas powered by `@statelyai/graph`, XState v6, and D2 Declarative Dragging. */
-function createCanvasInteractionState(signal: AbortSignal): CanvasInteractionState {
-  return {
-    traceRibbonOpen: false,
-    zoom: 100,
-    searchQuery: '',
-    ownerSignal: signal,
-    focusMenuFirst: false,
-    autoFocusStart: false,
-  }
-}
-
 /** Pointer capture sends the click of a press on a card to the stage; the stage selects that card. */
 function capturedClickHandlers(ui: CanvasInteractionState, ctx: StepRenderContext) {
   return [
@@ -347,9 +338,7 @@ function capturedClickHandlers(ui: CanvasInteractionState, ctx: StepRenderContex
   ]
 }
 
-const stageZoomStyle = (zoom: 85 | 100 | 115) =>
-  zoom === 100 ? undefined : { transform: `scale(${zoom / 100})` }
-
+/** Interactive Remix 3 visual orchestration flow canvas powered by `@statelyai/graph`, XState v6, and D2 Declarative Dragging. */
 export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
   const ui = createCanvasInteractionState(handle.signal)
   const onRender = () => requestRender(handle)
@@ -402,6 +391,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     })
     const renderedStage = renderFlowStage(doc, layout, baseTree, nodesByKey, ctx, queueTask)
     props.workObserver?.stageRendered?.('stage', renderStats.cards)
+    queueTask(() => settleZoomAnchor(ui))
     return (
       <div
         mix={[
@@ -429,8 +419,8 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
           props,
           ui,
           searchMatches,
-          layoutWidth: layout.size.width,
-          stageWidth,
+          layout,
+          selection,
           keyOf,
           onRender,
         })}
@@ -452,19 +442,28 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
               observeResize(node, signal, measure)
             }),
             ...capturedClickHandlers(ui, ctx),
+            on('wheel', (event) => zoomOnWheel(ui, event, onRender)),
           ]}
         >
           <div
-            data-flow-stage-host="true"
-            style={stageZoomStyle(ui.zoom)}
-            mix={[
-              stageContent,
-              ref((node: HTMLDivElement) => {
-                ui.stageHostEl = node
-              }),
-            ]}
+            style={{
+              ...stageSpacerSize(layout.size, layout.boxes[0]?.height),
+              '--flow-zoom': String(ui.zoom / 100),
+            }}
+            mix={stageSpacer}
           >
-            {renderedStage}
+            <div
+              data-flow-stage-host="true"
+              style={ui.zoom === 100 ? undefined : { transform: `scale(${ui.zoom / 100})` }}
+              mix={[
+                stageContent,
+                ref((node: HTMLDivElement) => {
+                  ui.stageHostEl = node
+                }),
+              ]}
+            >
+              {renderedStage}
+            </div>
           </div>
         </div>
         <div aria-live="polite" data-flow-announcement="true" mix={visuallyHidden}>

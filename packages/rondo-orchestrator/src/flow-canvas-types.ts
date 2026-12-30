@@ -12,7 +12,7 @@ import type {
   CanvasSelection,
   WorkbenchAsyncTicket,
 } from './canvas-command.ts'
-import type { CardMetrics, NodeBox } from './flow-layout.ts'
+import type { CardMetrics, NodeBox, Point, Size } from './flow-layout.ts'
 import {
   buildFlowTree,
   flowTreeNodeOrder,
@@ -91,7 +91,10 @@ export interface CanvasInteractionState {
   cardHeight?: number | undefined
   ownerSignal?: AbortSignal | undefined
   traceRibbonOpen: boolean
-  zoom: 85 | 100 | 115
+  /** Whole percent from 40 to 150. */
+  zoom: number
+  /** The flow point a zoom change keeps at a window point, until the new zoom is drawn. */
+  zoomAnchor?: { readonly world: Point; readonly client: Point } | undefined
   searchQuery: string
   searchCurrent?: StepKey | undefined
   focusDoc?: string | undefined
@@ -101,6 +104,17 @@ export interface CanvasInteractionState {
   focusMenuFirst: boolean
   autoFocusStart: boolean
   announcement?: string | undefined
+}
+
+export function createCanvasInteractionState(signal: AbortSignal): CanvasInteractionState {
+  return {
+    traceRibbonOpen: false,
+    zoom: 100,
+    searchQuery: '',
+    ownerSignal: signal,
+    focusMenuFirst: false,
+    autoFocusStart: false,
+  }
 }
 
 export interface StepRenderContext {
@@ -363,6 +377,15 @@ export function stageBoxStyle(box: Pick<NodeBox, 'x' | 'y' | 'width' | 'height'>
     height: `${box.height}px`,
   }
 }
+
+/** Start draws shorter than its layout box; the stage starts this much higher to close the gap. */
+export const terminalTrim = (startHeight = 40): number => Math.max(0, Math.round(startHeight - 40))
+
+/** The unscaled flow size, which the stage spacer multiplies by the zoom to reserve scroll room. */
+export const stageSpacerSize = (size: Size, startHeight: number | undefined) => ({
+  '--flow-width': `${size.width}px`,
+  '--flow-height': `${size.height - terminalTrim(startHeight)}px`,
+})
 
 export function flowTreeStructureKey(tree: FlowTree): string {
   const enc = (rows: readonly FlowTreeRow[]): string =>
