@@ -48,8 +48,8 @@ export const zoomTargets = css({
   '& [role="group"]': { padding: '0 !important', gap: '0' },
   // The outer levels are the zoom buttons: − and + say which way, the level says where it lands.
   '& [role="group"] > button': { padding: '1px 2px', gap: '1px' },
-  '& [role="group"] > :first-child::before': { content: '"−"' },
-  '& [role="group"] > :last-child::after': { content: '"+"' },
+  '& [role="group"] > :first-child::before': { content: '"−" / ""' },
+  '& [role="group"] > :last-child::after': { content: '"+" / ""' },
 })
 export const lineageRibbon = css({
   display: 'flex',

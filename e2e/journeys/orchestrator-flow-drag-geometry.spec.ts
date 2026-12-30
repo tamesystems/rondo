@@ -521,6 +521,7 @@ test('Orchestrator FlowCanvas: drag clone geometry, world origin, unfocused refl
         return { x: alertBox.x + alertBox.width / 2, y: alertBox.y + alertBox.height / 2 }
       },
     })
+    await app.getByRole('button', { name: '100%', exact: true }).click()
     await verifyZoomCrossBranchDrop({
       page,
       app,
