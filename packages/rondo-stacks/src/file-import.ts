@@ -42,9 +42,23 @@ function readQuotedCsvField(
   throw new Error(`CSV row ${rowNumber} has an unclosed quote.`)
 }
 
+function isCsvLineBreak(ch: string): boolean {
+  return ch === '\n' || ch === '\r'
+}
+
+function assertCsvCellCount(cellCount: number): void {
+  if (cellCount > MAX_CELLS) {
+    throw new Error('This file has too many cells to load safely in the browser.')
+  }
+}
+
+function hasPendingCsvRow(field: string, quoted: boolean, row: readonly string[]): boolean {
+  return field !== '' || quoted || row.length > 0
+}
+
 /** RFC 4180 CSV parser supporting quoted commas, doubled quotes, and CRLF/LF line endings. */
 export function parseCsvMatrix(text: string): string[][] {
-  const source = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  const source = text.replace(/^\uFEFF/, '')
   const rows: string[][] = []
   let row: string[] = []
   let field = ''
@@ -54,18 +68,19 @@ export function parseCsvMatrix(text: string): string[][] {
   while (index < source.length) {
     const ch = source.charAt(index)
     index += 1
-    if (ch === ',' || ch === '\n') {
+    if (ch === ',' || isCsvLineBreak(ch)) {
       row.push(field)
       cellCount += 1
       field = ''
       quoted = false
-      if (ch === '\n') {
+      if (ch === '\r' && source.charAt(index) === '\n') {
+        index += 1
+      }
+      if (isCsvLineBreak(ch)) {
         rows.push(row)
         row = []
       }
-      if (cellCount > MAX_CELLS) {
-        throw new Error('This file has too many cells to load safely in the browser.')
-      }
+      assertCsvCellCount(cellCount)
     } else if (quoted) {
       throw new Error(`CSV row ${rows.length + 1} has unexpected text after a closing quote.`)
     } else if (ch === '"' && field === '') {
@@ -77,7 +92,7 @@ export function parseCsvMatrix(text: string): string[][] {
       field += ch
     }
   }
-  if (field !== '' || quoted || row.length > 0) {
+  if (hasPendingCsvRow(field, quoted, row)) {
     rows.push([...row, field])
   }
   return rows
@@ -176,7 +191,12 @@ function buildRecordsFromMatrix(
   const rows = dataRows.map((cells) => {
     const record: Record<string, string> = {}
     headers.forEach((header, idx) => {
-      record[header] = (cells[idx] ?? '').trim()
+      Object.defineProperty(record, header, {
+        value: cells[idx] ?? '',
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
     })
     return record
   })

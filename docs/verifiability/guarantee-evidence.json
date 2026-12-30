@@ -2806,6 +2806,30 @@
           {
             "file": "packages/rondo-stacks/src/wave-ui3b-blocks.test.tsx",
             "name": "shows \"Not loaded\" in each data block under the single failure banner"
+          },
+          {
+            "file": "packages/jde-ais/src/r13-a6-parsers.property.test.ts",
+            "name": "never throws on arbitrary discovery, token, and runtime reply payloads and returns typed results"
+          },
+          {
+            "file": "packages/jde-ais/src/r13-a6-parsers.property.test.ts",
+            "name": "never throws unexpected errors when parsing token login responses and runtime HTTP replies"
+          },
+          {
+            "file": "packages/jde-ais/src/r13-a6-parsers.property.test.ts",
+            "name": "preserves discovery, token, and runtime reply fields faithfully for valid replies"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a6-file-import.property.test.ts",
+            "name": "round-trips arbitrary RFC 4180 tables including commas, quotes, CRLF/LF, spaces, unicode, and empty cells"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a6-file-import.property.test.ts",
+            "name": "preserves row and column values through parseCsvRecords without trimming or corrupting cells"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a6-file-import.property.test.ts",
+            "name": "never throws uncaught exceptions on malformed arbitrary CSV input"
           }
         ],
         "steps": [
@@ -3422,6 +3446,22 @@
           {
             "file": "packages/jde-orchestrator/src/studio-write.test.ts",
             "name": "enforces identity matching, secret-key mismatch, non-CONN recursive secret checks, and offline sandbox parity via assertOutgoingMetaDataSafe"
+          },
+          {
+            "file": "packages/jde-testing/src/sanitize.property.test.ts",
+            "name": "redacts every SENSITIVE_KEY_RE key pattern and arbitrary customer identifiers with value-invariant output"
+          },
+          {
+            "file": "packages/jde-testing/src/sanitize.property.test.ts",
+            "name": "redacts private URL origins that merely start with the allowed example hostname"
+          },
+          {
+            "file": "packages/jde-testing/src/sanitize.property.test.ts",
+            "name": "builds and validates fixtures whose responses never retain raw secrets or customer identifiers"
+          },
+          {
+            "file": "packages/jde-testing/src/sanitize.property.test.ts",
+            "name": "never throws when validating arbitrary payloads and rejects malformed envelopes with error strings"
           }
         ],
         "steps": [
@@ -5047,6 +5087,18 @@
           {
             "file": "packages/jde-jas/src/host-client.test.ts",
             "name": "settles dropped/silent callbacks to OrchestrationTimeoutError (extending OutcomeUnknownError)"
+          },
+          {
+            "file": "packages/jde-ais/src/r13-a6-parsers.property.test.ts",
+            "name": "never throws on arbitrary discovery, token, and runtime reply payloads and returns typed results"
+          },
+          {
+            "file": "packages/jde-ais/src/r13-a6-parsers.property.test.ts",
+            "name": "never throws unexpected errors when parsing token login responses and runtime HTTP replies"
+          },
+          {
+            "file": "packages/jde-ais/src/r13-a6-parsers.property.test.ts",
+            "name": "preserves discovery, token, and runtime reply fields faithfully for valid replies"
           }
         ],
         "steps": [
@@ -5212,6 +5264,22 @@
           {
             "file": "packages/jde-testing/src/node.test.ts",
             "name": "reports invalid JSON, invalid envelopes, contract drift, duplicates, and minCaptures failures"
+          },
+          {
+            "file": "packages/jde-testing/src/sanitize.property.test.ts",
+            "name": "redacts every SENSITIVE_KEY_RE key pattern and arbitrary customer identifiers with value-invariant output"
+          },
+          {
+            "file": "packages/jde-testing/src/sanitize.property.test.ts",
+            "name": "redacts private URL origins that merely start with the allowed example hostname"
+          },
+          {
+            "file": "packages/jde-testing/src/sanitize.property.test.ts",
+            "name": "builds and validates fixtures whose responses never retain raw secrets or customer identifiers"
+          },
+          {
+            "file": "packages/jde-testing/src/sanitize.property.test.ts",
+            "name": "never throws when validating arbitrary payloads and rejects malformed envelopes with error strings"
           }
         ],
         "steps": [

@@ -135,11 +135,12 @@ const SENSITIVE_KEY_RE =
 const EXACT_SENSITIVE_KEY_RE = /^(?:RID|JOBN)$/i
 
 const PRIVATE_TEXT_RE =
-  /\b(?:(?:Bearer|Basic)\s+\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+|PS_TOKEN\s*[:=]\s*[^,;&\s"']+|(?:Authorization|Cookie|Set-Cookie)\s*:\s*[^\r\n;]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<![?&])(?:user(?:name|[ _]id)?|clock(?:[ _]number)?|employee(?:[ _]id)?|password|passwd|ps_token|token|secret)\s*[:=#]\s*[^,;&\s"']+)/gi
+  /\b(?:(?:Bearer|Basic)\s+\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+|PS_TOKEN\s*[:=]\s*[^,;&\s"']+|(?:Authorization\s*:\s*[^\r\n;]+|(?:Cookie|Set-Cookie)\s*:\s*[^\r\n]+)|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<![?&])(?:user(?:name|[ _]id)?|clock(?:[ _]number)?|employee(?:[ _]id)?|password|passwd|ps_token|access[ _-]?token|refresh[ _-]?token|id[ _-]?token|api[ _-]?key|token|secret)\s*[:=#]\s*[^,;&\s"']+)/gi
 
-const URL_ORIGIN_RE = /\bhttps?:\/\/(?!ais\.example\.com\b)[^/\s"']+/gi
+const URL_ORIGIN_RE = /\bhttps?:\/\/(?!ais\.example\.com(?![A-Za-z0-9.-]))[^/\s"']+/gi
 const URL_QUERY_SECRET_RE =
   /([?&](?:token|ps_token|access_token|refresh_token|id_token|deviceName|password|secret|api_key|rid)=)[^&#\s"']+/gi
+const HOSTNAME_RE = /\b(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}\b/g
 
 const SANITIZE_DEPTH_MAX = 32
 
@@ -152,11 +153,16 @@ function redactValue(entry: unknown): unknown {
   return typeof entry === 'number' ? 0 : '[REDACTED]'
 }
 
+function redactHostname(match: string): string {
+  return match.toLowerCase() === 'ais.example.com' ? match : '[REDACTED]'
+}
+
 function sanitizeString(text: string): string {
   return text
     .replaceAll(URL_QUERY_SECRET_RE, '$1[REDACTED]')
     .replaceAll(URL_ORIGIN_RE, 'https://ais.example.com')
     .replaceAll(PRIVATE_TEXT_RE, '[REDACTED]')
+    .replaceAll(HOSTNAME_RE, redactHostname)
 }
 
 function sanitizeRecord(
@@ -168,10 +174,15 @@ function sanitizeRecord(
   const out: Record<string, unknown> = {}
   for (const key of Object.keys(record)) {
     const entry: unknown = Object.getOwnPropertyDescriptor(record, key)?.value
-    out[key] =
-      isSensitiveKey(key) || (isSensitiveTuple && key === 'value')
-        ? redactValue(entry)
-        : sanitizeNode(entry, seen, depth + 1)
+    Object.defineProperty(out, key, {
+      value:
+        isSensitiveKey(key) || (isSensitiveTuple && key === 'value')
+          ? redactValue(entry)
+          : sanitizeNode(entry, seen, depth + 1),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
   }
   return out
 }
