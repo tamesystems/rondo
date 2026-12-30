@@ -246,9 +246,15 @@ describe('Level 5 stack:eject & Mode B stack:bake generators (E1 + Android)', ()
       'dir',
     )
 
+    const cleanEnv = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !key.startsWith('VITE_') && !key.startsWith('AIS_'),
+      ),
+    )
     const npm = (...args: string[]) => {
       const run = spawnSync('npm', args, {
         cwd: appDir,
+        env: cleanEnv,
         encoding: 'utf8',
         shell: process.platform === 'win32',
         timeout: 90_000,
