@@ -28,7 +28,7 @@ Each statement is tagged with how far it can be trusted:
 
 ## The zip
 
-`pnpm run package` builds `release/studio-classic-page-<version>.zip` and refuses to if these rules
+`pnpm run package` builds `release/studio-classic-page-<version>.zip` (with version dots replaced by underscores, e.g. `studio-classic-page-0_6_0.zip`, to satisfy Oracle's single-extension filename rule) and refuses to if these rules
 would fail, or if the build has no version from git. The rules live in `packages/jde-classic-page/src/classic-page.ts`
 (re-exported through `@tamesystems/rondo-packager`). The version is in `home.html` as `<meta name="studio-version">`,
 not in a file of its own, because the default extension list allows neither `.json` nor `.txt`. See [`RELEASING.md`](./RELEASING.md).
@@ -111,7 +111,7 @@ Continue on Error. [Oracle][response-messages] Rondo reads a message starting wi
 error word as unconfirmed or failed, but the wording is unverified, so capture what these look like
 on your orchestrations.
 
-`classifyOutcome` recognizes the error body. **What `AISProxy` hands the callback for these statuses is
+`classifyOutcome` in `@tamesystems/jde-wire` (and `classifyJdeMutationOutcome` in `@tamesystems/rondo-stacks`) recognizes the error body. **What `AISProxy` hands the callback for these statuses is
 partially verified**: inspection of `E1AJAX` on Tools 9.2.26.2 confirms error paths that handle
 failures without invoking the caller's callback [Observed 9.2.26.2], validating our timeout and
 unknown-outcome ledger design. Exact callback payloads for individual orchestration failures,
@@ -170,7 +170,8 @@ Verified live against **EnterpriseOne Tools 9.2.26.2 (`JPS920`, `SYSADMIN` / `*A
   - Calling a missing **or** unshared orchestration via `/jderest/orchestrator/<NAME>` returns **HTTP 500** with `{"message":"Endpoint not defined: <NAME>. Add the orchestration, or make sure it is shared to this user.","status":"ERROR"}`, confirming that pre-flight checking `/jderest/discover` (or `/jderest/studio/udo/getList/ORCH`) is the right way to distinguish missing/unshared UDOs before runtime execution.
 - **Live JAS Classic Page Frame & CaféOne Host APIs (`E1Menu.maf` Preview):** **Verified** with packaged Rondo Studio Classic Page zips (including `studio-classic-page-0_2_0.zip`, `<meta name="studio-version" content="0.2.0">`) uploaded via `E1PageManagerService.mafService` Preview (`pnpm run check:live-jde -- --jas-upload=release/studio-classic-page-0_2_0.zip`):
   - Upload succeeds (`"File Uploaded Successfully."`), module JS assets serve with `Content-Type: text/javascript; charset=UTF-8`, zero console errors, `hasAISProxy: true` / `hasCallService: true` / `hasGetUserId: true` / `hasOfflineMock: false`, live `F4108` and `F0005` (`41/L`) load directly through `top.AISProxy.callService(..., '/dataservice.ais', cb, 'v2')`.
-  - Live `/jde/e1pages/e1pagehelper.js` exposes `formInterconnectAvailable()`, `getFormInterconnectById(id)`, and `getFormInterconnectByDesc(description)` backed by the JAS `FISTRUCT` array (`{ id, description, value }`), matching `@tamesystems/jde-jas`'s `readCafeOneInterconnect` contract. *(Testing live parent-row change events inside an active Composite Page / CaféOne layout with a parent E1 form, and capturing least-privilege non-`SYSADMIN` BA role responses — since the local Trial Edition `JPS920` `F00950` only ships 20 default open `*PUBLIC` rules and assigns `JDE` to `SYSADMIN` — should be validated on a customer `JDV920`/`PY920` environment with real Security Workbench policies.)*
+  - Live `/jde/e1pages/e1pagehelper.js` exposes `formInterconnectAvailable()`, `getFormInterconnectById(id)`, and `getFormInterconnectByDesc(description)` backed by the JAS `FISTRUCT` array (`{ id, description, value }`), matching `@tamesystems/jde-jas`'s `readCafeOneInterconnect` contract.
+- **Least-Privilege Non-SYSADMIN & Security-Denial Captures (`JPS920`, Tools 9.2.26.2):** **Verified** and committed under `fixtures/jde/` (`41` total sanitized captures verified by `pnpm run check:jde-drift`), including non-SYSADMIN allowed reads (`F0005`, `F9210`, `F9200`, `F9860`), `F00950W` table-level `F9860` HTTP 403 denial (`stacks--ais-databrowse-f9860-denied-live--ordinary--failure.json`), and ORCH UDO View Security denials (`orchestrator--studio-tree-list-orch-denied-live--ordinary--unknown.json`, `stacks--ais-discover-denied-live--ordinary--unknown.json`). *(Live captures on target **Tools 9.2.7.2** and live parent-row change events inside an active Composite Page / CaféOne layout with a parent E1 form remain to be validated on a customer `JDV920`/`PY920` environment.)*
 
 ## Sources
 

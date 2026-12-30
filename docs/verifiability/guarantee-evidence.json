@@ -483,6 +483,34 @@
           {
             "file": "packages/rondo-stacks/src/wave-r7-4-craft.browser.test.tsx",
             "name": "shows Post transfer above the 640px fold at rest and a queued banner of 115px or less at %ix%i"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13b-ube.test.ts",
+            "name": "claims a durable ube intent, dispatches through executeIntent, and clears on confirmation"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13b-ube.test.ts",
+            "name": "settles durable UBE claim even when the UI session is disposed mid-flight"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13c-email.test.ts",
+            "name": "dispatches mutation email summaries only through executeIntent and clears on confirmation"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13d-invite.test.ts",
+            "name": "dispatches in live mode with evaluated inputs, rejects blank inputs, and distinguishes host refusal from preview"
+          },
+          {
+            "file": "packages/rondo-stacks/src/script-runner.test.ts",
+            "name": "leaves a timed-out in-flight JDE write pending and reports unknown"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a1-script-runner-hardening.test.ts",
+            "name": "asks for a JD Edwards check only when a script over the output limit can write (%s)"
+          },
+          {
+            "file": "scripts/tier0-purity.test.ts",
+            "name": "passes every currently pinned Tier-0 kernel cleanly"
           }
         ],
         "steps": [
@@ -505,7 +533,8 @@
         ],
         "tier0Kernels": [
           "jde-wire:reply",
-          "jde-wire:reply-scan"
+          "jde-wire:reply-scan",
+          "jde-wire:servlet-evidence"
         ]
       },
       "gaps": []
@@ -1164,6 +1193,90 @@
           {
             "file": "scripts/architecture.test.ts",
             "name": "forbids retired session symbols in every extracted session-*.ts controller"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13b-ube.test.ts",
+            "name": "persists uncertain UBE handoff across reload and requires exact token + envelope reconciliation"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13c-email.test.ts",
+            "name": "persists uncertain email summary across reload and requires exact token + envelope reconciliation"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a5-format-evolution.test.ts",
+            "name": "deserializes every frozen released format and operates with in-flight durable work without losing it"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a5-format-evolution.test.ts",
+            "name": "fails closed for unknown future format versions with corrupt/quarantined refusal and zero remote dispatch"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a5-format-evolution.test.ts",
+            "name": "supports a forward-migration registry with ordered version bumps and rejects gaps"
+          },
+          {
+            "file": "packages/rondo-ui-native/src/r6-4d2-native-token-hardening.test.tsx",
+            "name": "binds each native reconcile control to its displayed claim and refuses later revisions"
+          },
+          {
+            "file": "packages/durable-effects/src/node-sqlite.test.ts",
+            "name": "never reissues a revision for A -> B -> restart -> A, or after delete -> restart -> A, under a frozen clock"
+          },
+          {
+            "file": "packages/durable-effects/src/node-sqlite.test.ts",
+            "name": "migrates a table created without write_seq and never reissues its pre-migration revisions"
+          },
+          {
+            "file": "packages/durable-effects/src/expo-sqlite.test.ts",
+            "name": "commits on a single serialized BEGIN IMMEDIATE connection (never withExclusiveTransactionAsync), verifies fullfsync, and runs PRAGMA quick_check after ambiguous I/O failure"
+          },
+          {
+            "file": "packages/durable-effects/src/expo-sqlite.test.ts",
+            "name": "never reissues a revision for A -> B -> restart -> A, or after delete -> restart -> A, under a frozen clock"
+          },
+          {
+            "file": "packages/durable-effects/src/expo-sqlite.test.ts",
+            "name": "migrates a table created without write_seq and never reissues its pre-migration revisions"
+          },
+          {
+            "file": "packages/durable-effects/src/indexeddb-conformance.browser.test.ts",
+            "name": "exposes dispatch ownership to another handle only while the Web Lock is held",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/durable-effects/src/indexeddb-conformance.browser.test.ts",
+            "name": "retains the committed CAS value and revision after an aborted replacement and reopen",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/durable-effects/src/indexeddb-conformance.browser.test.ts",
+            "name": "leaves no partial claim after abort and allows a fresh claim on reopen",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/durable-effects/src/indexeddb-conformance.browser.test.ts",
+            "name": "preserves the pending checkpoint after an aborted settlement and blocks replay on reopen",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/blob-store-indexeddb.browser.test.ts",
+            "name": "stages a snapshot of the bytes and metadata that survives reopening",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/blob-store-indexeddb.browser.test.ts",
+            "name": "refuses a forced fingerprint collision without replacing the original bytes or owner",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/blob-store-indexeddb.browser.test.ts",
+            "name": "rolls back staging after request success and preserves earlier blobs across reopen",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/rondo-stacks/src/blob-store-indexeddb.browser.test.ts",
+            "name": "rolls back an interrupted owner release and allows cleanup to be retried",
+            "requiresBrowserHost": true
           }
         ],
         "steps": [
@@ -1192,7 +1305,9 @@
         ],
         "tier0Kernels": [
           "durable-effects:internal-utils",
-          "rondo-stacks:scope-key"
+          "rondo-stacks:scope-key",
+          "durable-effects:canonical-json",
+          "rondo-stacks:project-run"
         ]
       },
       "gaps": []
@@ -2878,6 +2993,18 @@
           {
             "file": "packages/rondo-stacks/src/r13-a6-file-import.property.test.ts",
             "name": "never throws uncaught exceptions on malformed arbitrary CSV input"
+          },
+          {
+            "file": "packages/floor-io/src/gc8-2-hardening.test.ts",
+            "name": "round-trips generated GS1 fields in parenthesized and GS-separated scanner data"
+          },
+          {
+            "file": "packages/floor-io/src/gc8-2-hardening.test.ts",
+            "name": "rejects generated truncated AIs and malformed fields without returning a partial scan"
+          },
+          {
+            "file": "packages/floor-io/src/gc8-2-hardening.test.ts",
+            "name": "fuzz property: parseGs1Barcode and classifyScannedBarcode never throw on arbitrary strings"
           }
         ],
         "steps": [
@@ -2888,7 +3015,9 @@
           "rondo-stacks:values",
           "rondo-stacks:field-rules",
           "rondo-stacks:scan-match-decision",
-          "rondo-stacks:compare"
+          "rondo-stacks:compare",
+          "rondo-stacks:identity-key",
+          "rondo-stacks:collections-decision"
         ]
       },
       "gaps": []
@@ -3086,6 +3215,70 @@
             "file": "packages/rondo-stacks/src/gc1-3-effect-mode-matrix.test.ts",
             "name": "refuses a \"%s\" intent with zero transport calls",
             "entrypoint": "executeIntent"
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc1-3-effect-mode-matrix.test.ts",
+            "name": "executeIntent sends a \"%s\" intent once in \"live\" mode"
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc1-3-effect-mode-matrix.test.ts",
+            "name": "executeIntent rejects physical label print intents in \"%s\" mode with zero printer calls"
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc1-3-effect-mode-matrix.test.ts",
+            "name": "StackSession blocks every write effect, shell host effect, and /widget.ais hydration in \"%s\" mode with zero transport calls and zero journal claims"
+          },
+          {
+            "file": "packages/rondo-stacks/src/gc1-3-effect-mode-matrix.test.ts",
+            "name": "refuses /widget.ais and unknown services in toReadOnlyClient and isReadOnlyAisServiceCall"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13b-ube.test.ts",
+            "name": "refuses all restricted modes with zero claims and zero transport calls"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13b-ube.test.ts",
+            "name": "rejects executeIntent bypasses and kind mismatches for ube intents with zero transport calls"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13b-ube.test.ts",
+            "name": "refuses all restricted modes with zero JAS host calls (including simulation on offline-mock hosts)"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13b-ube.test.ts",
+            "name": "enforces preflight mutation gate (pending reconcile, missing entitlement, disconnected gateway) with zero host calls"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13b-ube.test.ts",
+            "name": "aborts openE1Ube with zero host calls if the session is disposed while awaiting recovery hydration"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13c-email.test.ts",
+            "name": "refuses a mode:\"query\" email binding with zero claims and zero transport calls (never bypasses executeIntent via invokeQuery)"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13c-email.test.ts",
+            "name": "refuses all restricted modes with zero claims and zero transport calls"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13c-email.test.ts",
+            "name": "rejects forged attempts and orchestration mismatches at executeIntent with zero transport calls"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13c-email.test.ts",
+            "name": "blocks sendE1Email in all restricted modes with zero JAS host calls (including simulation on offline-mock hosts)"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13c-email.test.ts",
+            "name": "fails closed with JdeConfigurationError when effectMode is omitted at runtime"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13d-invite.test.ts",
+            "name": "blocks sendE1MeetingInvite in all restricted modes with zero JAS host calls (including simulation on offline-mock hosts)"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13d-invite.test.ts",
+            "name": "fails closed with JdeConfigurationError when effectMode is omitted at runtime"
           }
         ],
         "steps": [
@@ -3110,6 +3303,9 @@
           "action-scan-feedback-focus",
           "action-navigation",
           "action-e1-host-navigation"
+        ],
+        "tier0Kernels": [
+          "rondo-orchestrator:effects"
         ]
       },
       "gaps": []
@@ -3510,6 +3706,78 @@
           {
             "file": "packages/jde-testing/src/sanitize.property.test.ts",
             "name": "never throws when validating arbitrary payloads and rejects malformed envelopes with error strings"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a1-script-runner-hardening.test.ts",
+            "name": "removes a %s from returned logs and messages"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a1-script-runner-hardening.test.ts",
+            "name": "gives identical logs and messages for any two secrets in the same script text"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a1-script-runner-hardening.test.ts",
+            "name": "replaces over-long lines whole, so no part of a secret survives and redaction stays fast"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a1-script-runner-hardening.test.ts",
+            "name": "stops a script that keeps adding Stack state, and still allows replacing one value"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a1-script-runner-hardening.test.ts",
+            "name": "keeps prototype pollution inside the script that caused it"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a1-script-runner-hardening.test.ts",
+            "name": "sees no host global beyond the language built-ins and injected capabilities"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-a1-script-runner-hardening.test.ts",
+            "name": "never reaches a host canary from generated escape expressions"
+          },
+          {
+            "file": "packages/jde-wire/src/redact.test.ts",
+            "name": "redacts Bearer, Basic, JWT, PS_TOKEN, PEM keys, URL creds, query secrets, and provider tokens"
+          },
+          {
+            "file": "packages/jde-wire/src/redact.test.ts",
+            "name": "scrubs the entire assignment in %s"
+          },
+          {
+            "file": "packages/jde-wire/src/redact.test.ts",
+            "name": "redacts the whole serialized %s header value"
+          },
+          {
+            "file": "packages/jde-wire/src/redact.test.ts",
+            "name": "scans 250 KiB of unmatched PEM starts in under 250 ms and still scrubs complete keys"
+          },
+          {
+            "file": "packages/jde-wire/src/redact.test.ts",
+            "name": "satisfies value-independence (noninterference) and idempotence under fast-check"
+          },
+          {
+            "file": "packages/floor-io/src/zpl.test.ts",
+            "name": "refuses hex decoding even with a custom marker or a command assembled by substitution"
+          },
+          {
+            "file": "packages/floor-io/src/zpl.test.ts",
+            "name": "removes DEL and every C1 control from field values and labels"
+          },
+          {
+            "file": "packages/floor-io/src/zpl.test.ts",
+            "name": "keeps generated field data literal, control-free and idempotent in both label builders"
+          },
+          {
+            "file": "packages/floor-io/src/gc8-2-hardening.test.ts",
+            "name": "rejects catastrophic backtracking / ReDoS patterns before compiling RegExp"
+          },
+          {
+            "file": "packages/floor-io/src/gc8-2-hardening.test.ts",
+            "name": "rejects generated repeated choices and nested repetitions before matching"
+          },
+          {
+            "file": "packages/floor-io/src/gc8-2-hardening.test.ts",
+            "name": "fuzz property: sanitizeZplValue always strips ZPL control injection characters"
           }
         ],
         "steps": [
@@ -3570,6 +3838,54 @@
           {
             "file": "scripts/ignition-generators.test.ts",
             "name": "round-trips generated view text and Jython orchestration arguments under Unicode escaping"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b7-drift.test.ts",
+            "name": "compares registered mutation contracts without dispatching a write"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b7-drift.test.ts",
+            "name": "refuses to dispatch a registered write misdeclared as a query"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b7-drift.test.ts",
+            "name": "reports below-floor AIS and mismatched Tools releases using numeric release parts"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b7-drift.test.ts",
+            "name": "reports missing, invalid and throwing capability discovery as errors"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b7-drift.test.ts",
+            "name": "accepts matching releases and refuses an unreadable declared version"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b7-drift.test.ts",
+            "name": "reports rejected and thrown query replies and continues to the next binding"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b7-drift.test.ts",
+            "name": "checks verified catalog entries and keeps their load errors isolated"
+          },
+          {
+            "file": "scripts/eject-stack.test.ts",
+            "name": "typechecks all generated Classic Page TypeScript files with strict tsc against real workspace packages and catches missing effectMode"
+          },
+          {
+            "file": "scripts/eject-stack.test.ts",
+            "name": "runs the generated CI verification and rejects a changed spec and a changed signature"
+          },
+          {
+            "file": "apps/studio/app/stacks/ExportHandoffModal.test.tsx",
+            "name": "keeps the ejection guarantee notice visible on every export target and in its CLI handoff"
+          },
+          {
+            "file": "scripts/tier0-purity.test.ts",
+            "name": "reports a manifest entry with an empty tests array"
+          },
+          {
+            "file": "scripts/tier0-purity.test.ts",
+            "name": "passes every currently pinned Tier-0 kernel cleanly"
           }
         ],
         "steps": [
@@ -3826,6 +4142,37 @@
           {
             "file": "apps/studio/app/stacks/studio/JdeMetadataPanels.test.tsx",
             "name": "AT6: Wire F0005 preserves customized existing binding under a fresh key and reuses an equivalent binding without duplicating"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/r13-a7-studio-commands.model.test.ts",
+            "name": "satisfies E1, E2, E3, E4 and E6 across shrunk command sequences with deterministic seeds"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/r13-a7-studio-commands.model.test.ts",
+            "name": "negative control: ignoring stale-ticket checks fails the E4 model invariant cleanly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r13-a7-orch-commands.model.test.ts",
+            "name": "satisfies E1-E4, E6 and E7 across shrunk command sequences with deterministic seeds"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r13-a7-orch-commands.model.test.ts",
+            "name": "negative control: ignoring stale-ticket checks fails the E4 model invariant cleanly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
+            "name": "steps between 40% and 150% from the toolbar and stops at both ends",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
+            "name": "steps from the keyboard, resets on 0, and leaves browser zoom and the insert key alone",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
+            "name": "fits the flow to the canvas width and the selected step to the visible pane",
+            "requiresBrowserHost": true
           }
         ],
         "steps": [
@@ -3964,6 +4311,158 @@
           {
             "file": "packages/rondo-stacks/src/wave3-approvals-signals.test.tsx",
             "name": "omits \"$0\" escalation copy for non-monetary policies, disables unauthorized textarea, and parses compact YYYYMMDD SLA dates"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "rejects a query binding that targets a write in the JDE contract registry"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "blocks %s query bindings in async publish preflight"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "accepts a read-only footprint, a query contract, and a mutation binding on a write"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "does not let a read-only footprint override a write contract"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "is a draft error when the contract requires an input the action omits"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "is a draft error for a declared required input"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "passes a mutation call with confirmation, onFailure and confirmationEvidence opt-out"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "requires onFailure on a mutation call"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "requires onFailure on runTransaction"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "requires confirmationEvidence or reconcileBinding on button and bulk mutations"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "warns about a missing confirmation in draft and blocks publish"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b3-lint-errors.test.ts",
+            "name": "reports an orphan card in publish only, and a drawer-only orphan in draft too"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b4-typed-expressions.test.ts",
+            "name": "checks nested fields from declared outputs, initial records, table selections and form keys"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b4-typed-expressions.test.ts",
+            "name": "inspects captured rowsets, including hidden columns, without coercing string amounts"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b4-typed-expressions.test.ts",
+            "name": "checks JDE dates, padded codes and string amounts through reverse derived chains"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b4-typed-expressions.test.ts",
+            "name": "checks prior step outputs and passes their types to declared inputs"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b4-typed-expressions.test.ts",
+            "name": "retains numeric identifier constraints on non-text inputs"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b4-typed-expressions.test.ts",
+            "name": "uses registry input and output types for service calls"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/r13-b4-orch-typeflow.test.ts",
+            "name": "rejects unavailable %s"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/r13-b4-orch-typeflow.test.ts",
+            "name": "rejects %s as %s"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/r13-b4-orch-typeflow.test.ts",
+            "name": "allows matching input, step and native mapping types, and leaves unknown types open"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/r13-b4-orch-typeflow.test.ts",
+            "name": "uses mapping input types, ignores literals, and rejects a forward bare output"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/r13-b4-orch-typeflow.test.ts",
+            "name": "leaves an earlier external component without published output metadata open"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/r13-b4-orch-typeflow.test.ts",
+            "name": "uses declared array input members as typed sources"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/r13-b4-orch-typeflow.test.ts",
+            "name": "keeps outputs from one rule branch out of its sibling"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "covers every card and every mutation against success, failure, unknown, and timeout deterministically"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "rejects malformed suites at the parse boundary"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "passes the generated baseline headlessly over a faulty journal with a full coverage report"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "fails negative controls with clear diagnostics"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "surfaces injected journal claim faults as a write that was never sent"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "parses declared invariants and rejects malformed shapes"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "fails closed when an invariant names a write that no case can send"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "passes traces that satisfy \"approval precedes post\" and fails a violating trace at the offending step"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "catches the unguarded post path in the generated baseline"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "fails closed when an invariant never triggers in any case"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "matches scripts/ltl.ts verdicts for always, alwaysNext, and alwaysImpliesEventually"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r13-b5-b6-stack-suites-invariants.test.ts",
+            "name": "exposes PII-free verdict counts in fleet telemetry and a redacted report in the support bundle"
+          },
+          {
+            "file": "scripts/stacks-mcp.test.ts",
+            "name": "generates and runs the baseline StackTestSuite through stacks_generate_suite and stacks_run_suite"
           }
         ],
         "steps": [
@@ -4071,6 +4570,14 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.browser.test.tsx",
             "name": "reaches end of True lane and before the next root sibling as separate pointer moves"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/r13-a7-studio-commands.model.test.ts",
+            "name": "satisfies E1, E2, E3, E4 and E6 across shrunk command sequences with deterministic seeds"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r13-a7-orch-commands.model.test.ts",
+            "name": "satisfies E1-E4, E6 and E7 across shrunk command sequences with deterministic seeds"
           }
         ]
       },
@@ -4341,6 +4848,9 @@
         ],
         "steps": [
           "unit-tests"
+        ],
+        "tier0Kernels": [
+          "rondo-orchestrator:step-index"
         ]
       },
       "gaps": []
@@ -4533,6 +5043,22 @@
           {
             "file": "packages/rondo-orchestrator/src/live-dispatch.test.ts",
             "name": "forwards breakpoints and discards debug replies after ticket invalidation"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/r13-a7-studio-commands.model.test.ts",
+            "name": "satisfies E1, E2, E3, E4 and E6 across shrunk command sequences with deterministic seeds"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/r13-a7-studio-commands.model.test.ts",
+            "name": "negative control: ignoring stale-ticket checks fails the E4 model invariant cleanly"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r13-a7-orch-commands.model.test.ts",
+            "name": "satisfies E1-E4, E6 and E7 across shrunk command sequences with deterministic seeds"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/r13-a7-orch-commands.model.test.ts",
+            "name": "negative control: ignoring stale-ticket checks fails the E4 model invariant cleanly"
           }
         ],
         "steps": [
@@ -4653,6 +5179,16 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.browser.test.tsx",
             "name": "leaves the listener, timer, frame and tween ledger clean after every ending"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
+            "name": "cancels the drag when the zoom changes under it",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.browser.test.tsx",
+            "name": "settles with no stuck transform, timer or frame when a %s lands mid-reflow",
+            "requiresBrowserHost": true
           }
         ],
         "steps": [
@@ -4821,6 +5357,11 @@
           {
             "file": "apps/studio/app/stacks/studio/visual-studio-probe.browser.test.tsx",
             "name": "stays within the committed probe-render ceiling for every item kind"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-reflow.browser.test.tsx",
+            "name": "M10 E8 sends no request while a step is dragged, dropped or cancelled",
+            "requiresBrowserHost": true
           }
         ],
         "steps": [
@@ -4937,10 +5478,34 @@
           {
             "file": "packages/rondo-orchestrator/src/flow-canvas-drag-landings.browser.test.tsx",
             "name": "reaches end of True lane and before the next root sibling as separate pointer moves"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
+            "name": "commits the target chosen at the grabbed point at %i percent zoom",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
+            "name": "drops into another branch from a scrolled stage at %i percent zoom",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
+            "name": "zooms with Alt and the wheel around the pointer, inside 40% to 150%",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-drag-zoom.browser.test.tsx",
+            "name": "keeps the card height when the steps change while the canvas is zoomed",
+            "requiresBrowserHost": true
           }
         ],
         "steps": [
           "unit-tests"
+        ],
+        "tier0Kernels": [
+          "rondo-orchestrator:flow-layout",
+          "rondo-ui:drag-choice"
         ]
       },
       "gaps": []
@@ -4985,6 +5550,18 @@
           {
             "file": "packages/jde-wire/src/operation.test.ts",
             "name": "settles {} and any mutation response-side schema or async error as uncertain, never rejected"
+          },
+          {
+            "file": "packages/jde-wire/src/redact.test.ts",
+            "name": "redacts Bearer, Basic, JWT, PS_TOKEN, PEM keys, URL creds, query secrets, and provider tokens"
+          },
+          {
+            "file": "packages/jde-wire/src/redact.test.ts",
+            "name": "scans 250 KiB of unmatched PEM starts in under 250 ms and still scrubs complete keys"
+          },
+          {
+            "file": "packages/jde-wire/src/redact.test.ts",
+            "name": "satisfies value-independence (noninterference) and idempotence under fast-check"
           }
         ],
         "steps": [
@@ -4996,7 +5573,8 @@
         "tier0Kernels": [
           "jde-wire:reply",
           "jde-wire:reply-scan",
-          "jde-wire:grid"
+          "jde-wire:grid",
+          "jde-wire:servlet-evidence"
         ]
       },
       "gaps": []
@@ -5097,6 +5675,32 @@
           {
             "file": "scripts/architecture.test.ts",
             "name": "enforces R6.4d-3 single-authority journal transitions, zero direct rondo-stacks JournalStore mutations, and retained aggregate RMW locks"
+          },
+          {
+            "file": "packages/durable-effects/src/node-sqlite.test.ts",
+            "name": "never reissues a revision for A -> B -> restart -> A, or after delete -> restart -> A, under a frozen clock"
+          },
+          {
+            "file": "packages/durable-effects/src/node-sqlite.test.ts",
+            "name": "migrates a table created without write_seq and never reissues its pre-migration revisions"
+          },
+          {
+            "file": "packages/durable-effects/src/expo-sqlite.test.ts",
+            "name": "never reissues a revision for A -> B -> restart -> A, or after delete -> restart -> A, under a frozen clock"
+          },
+          {
+            "file": "packages/durable-effects/src/expo-sqlite.test.ts",
+            "name": "migrates a table created without write_seq and never reissues its pre-migration revisions"
+          },
+          {
+            "file": "packages/durable-effects/src/indexeddb-conformance.browser.test.ts",
+            "name": "exposes dispatch ownership to another handle only while the Web Lock is held",
+            "requiresBrowserHost": true
+          },
+          {
+            "file": "packages/durable-effects/src/indexeddb-conformance.browser.test.ts",
+            "name": "preserves the pending checkpoint after an aborted settlement and blocks replay on reopen",
+            "requiresBrowserHost": true
           }
         ],
         "steps": [
@@ -5106,7 +5710,8 @@
           "package-api-gate"
         ],
         "tier0Kernels": [
-          "durable-effects:internal-utils"
+          "durable-effects:internal-utils",
+          "durable-effects:canonical-json"
         ]
       },
       "gaps": [
@@ -5225,6 +5830,10 @@
           "ecosystem-api",
           "ecosystem-verify-tarballs",
           "package-api-gate"
+        ],
+        "tier0Kernels": [
+          "jde-orchestrator:scenario-count",
+          "jde-orchestrator:step-kinds"
         ]
       },
       "gaps": []
@@ -5261,6 +5870,26 @@
           {
             "file": "packages/floor-io/src/zpl.test.ts",
             "name": "requires printZpl drivers to resolve a LabelPrintReceipt"
+          },
+          {
+            "file": "packages/floor-io/src/zpl.test.ts",
+            "name": "refuses hex decoding even with a custom marker or a command assembled by substitution"
+          },
+          {
+            "file": "packages/floor-io/src/zpl.test.ts",
+            "name": "removes DEL and every C1 control from field values and labels"
+          },
+          {
+            "file": "packages/floor-io/src/gc8-2-hardening.test.ts",
+            "name": "rejects catastrophic backtracking / ReDoS patterns before compiling RegExp"
+          },
+          {
+            "file": "packages/floor-io/src/gc8-2-hardening.test.ts",
+            "name": "round-trips generated GS1 fields in parenthesized and GS-separated scanner data"
+          },
+          {
+            "file": "packages/floor-io/src/gc8-2-hardening.test.ts",
+            "name": "rejects generated truncated AIs and malformed fields without returning a partial scan"
           }
         ],
         "steps": [
