@@ -438,7 +438,7 @@ export type BulkRecoveryVerdict = 'confirmed' | 'absent' | 'discard-quarantined'
 export interface ResolveBulkLedgerOptions {
   readonly ledger: BulkLedgerRecord
   readonly verdict: BulkRecoveryVerdict
-  readonly currentEnvelope?: SessionExecutionEnvelope | undefined
+  readonly currentEnvelope: SessionExecutionEnvelope
   readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
   readonly message?: string | undefined
   readonly env: StackRuntimeEnv
@@ -455,7 +455,7 @@ function assertReconcileEnvelopesMatch(options: {
   readonly noun: string
 }): void {
   if (options.currentEnvelope === undefined) {
-    return
+    throw new TypeError('A current execution envelope is required for reconciliation.')
   }
   if (options.expectedEnvelope !== undefined) {
     const expectedCheck = verifySessionExecutionEnvelope({
@@ -710,7 +710,7 @@ export async function readBulkLedgerAsync(
 
 /** Extracts the immutable `(scopeKey, attemptId, revision)` claim token from a checkpoint. */
 export function mutationCheckpointTokenOf(
-  checkpoint: MutationCheckpoint,
+  checkpoint: Pick<MutationCheckpoint, 'scopeKey' | 'attemptId' | 'revision'>,
 ): MutationCheckpointToken | undefined {
   const { scopeKey, attemptId, revision } = checkpoint
   if (
@@ -739,7 +739,7 @@ export type MutationReconcileVerdict = 'confirmed' | 'absent' | 'discard-quarant
 export interface ResolveMutationCheckpointOptions {
   readonly checkpoint: MutationCheckpoint
   readonly verdict: MutationReconcileVerdict
-  readonly currentEnvelope?: SessionExecutionEnvelope | undefined
+  readonly currentEnvelope: SessionExecutionEnvelope
   readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
   readonly evidence?: unknown
   readonly message?: string | undefined
@@ -851,13 +851,20 @@ function tagCheckpointPrefix(scope: EffectScopeInput, filter?: CheckpointReadFil
     : effectScopePrefix('tag-write', scope)
 }
 
+function compareCodePoints(left: string, right: string): number {
+  if (left < right) {
+    return -1
+  }
+  return left > right ? 1 : 0
+}
+
 function firstBlockingCheckpoint(
   checkpoints: readonly (MutationCheckpoint | undefined)[],
 ): MutationCheckpoint | undefined {
   return checkpoints
     .filter((item): item is MutationCheckpoint => item !== undefined)
     .sort(
-      (a, b) => a.updatedAt - b.updatedAt || (a.scopeKey ?? '').localeCompare(b.scopeKey ?? ''),
+      (a, b) => a.updatedAt - b.updatedAt || compareCodePoints(a.scopeKey ?? '', b.scopeKey ?? ''),
     )[0]
 }
 
@@ -880,7 +887,7 @@ function inspectTagCheckpointsSync(
   const prefix = tagCheckpointPrefix(scope, filter)
   const matchingKeys = keys
     .filter((candidate: string) => candidate.startsWith(prefix))
-    .sort((a: string, b: string) => a.localeCompare(b))
+    .sort(compareCodePoints)
   const checkpoints: (MutationCheckpoint | undefined)[] = []
   for (const key of matchingKeys) {
     const raw = storage.getItem(key)

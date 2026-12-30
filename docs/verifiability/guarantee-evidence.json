@@ -516,6 +516,30 @@
       "evidence": {
         "tests": [
           {
+            "file": "packages/rondo-stacks/src/r6-4d2-operator-token-envelope-hardening.test.ts",
+            "name": "refuses omitted and stale offline tokens without releasing the live claim"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d2-operator-token-envelope-hardening.test.ts",
+            "name": "refuses stale commands when another operator has already confirmed the displayed claim"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d2-operator-token-envelope-hardening.test.ts",
+            "name": "refuses omitted transaction tokens before discarding or reconciling a blocking step"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d2-operator-token-envelope-hardening.test.ts",
+            "name": "reads and selects tied tag checkpoints in code point order"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d2-operator-token-envelope-hardening.test.ts",
+            "name": "surfaces pre-claim storage failures without persisting tokenless uncertainty"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d2-operator-token-envelope-hardening.test.ts",
+            "name": "retains staged owners after a plan-key conflict when the plan was actually written"
+          },
+          {
             "file": "packages/rondo-stacks/src/gc11-durable-tuf-ifc.test.ts",
             "name": "GC-11.1: serializes concurrent cross-scope admissions in the same Stack scope with zero TOCTOU double-dispatch",
             "entrypoint": "dispatchPreparedMutation",
@@ -1178,6 +1202,18 @@
       "title": "Effects land where the screen says",
       "evidence": {
         "tests": [
+          {
+            "file": "packages/rondo-stacks/src/r6-4d2-operator-token-envelope-hardening.test.ts",
+            "name": "dispatches each rendered operator action with the displayed claim even after storage changes"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d2-operator-token-envelope-hardening.test.ts",
+            "name": "rejects missing current envelopes before checkpoint or bulk attestation"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d2-operator-token-envelope-hardening.test.ts",
+            "name": "rejects missing current envelopes before offline retry or discard can touch storage"
+          },
           {
             "file": "packages/rondo-stacks/src/gc10-ocap-commitment-pep.test.ts",
             "name": "GC-10.2: separates DisplayIdentity from ServerAttestedIdentity and enforces fail-closed PY/PD destination write policy",

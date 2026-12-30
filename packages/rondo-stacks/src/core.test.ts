@@ -732,10 +732,11 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
     await settled
     const ledger = await readBulkLedgerAsync(spec.meta.id, env)
     expect(ledger?.status).toBe('uncertain')
+    const currentEnvelope = session.snapshot.executionEnvelope!
     session.dispose()
     const token = ledger ? bulkLedgerTokenOf(ledger) : undefined
     expect(token).toBeDefined()
-    await resolveBulkLedgerAsync({ ledger: ledger!, verdict: 'absent', env })
+    await resolveBulkLedgerAsync({ currentEnvelope, ledger: ledger!, verdict: 'absent', env })
     expect(await readBulkLedgerAsync(spec.meta.id, env)).toBeUndefined()
   })
 

@@ -14,6 +14,7 @@ import {
   verifyProtocolTraces,
   type RecordedProtocolTrace,
 } from '../../../scripts/protocol-conform.ts'
+import { testSessionEnvelope } from './reconciliation.test-support.ts'
 import {
   mutationCheckpointTokenOf,
   readBulkLedgerAsync,
@@ -237,6 +238,7 @@ async function recordSingleMutationFailedClaim(): Promise<RecordedProtocolTrace>
 
 async function recordSingleMutationLiveReconcileAndLostReply(): Promise<RecordedProtocolTrace> {
   const specId = 'conform-single-live-lost'
+  const currentEnvelope = testSessionEnvelope(specId)
   const scopeKey = mutationCheckpointScopeKey(specId)
   const fakeRemote = createFakeRemote()
   const base = createMemoryJournalStore()
@@ -259,6 +261,7 @@ async function recordSingleMutationLiveReconcileAndLostReply(): Promise<Recorded
   let dispatched = false
 
   const unitA = createPreparedDispatchUnit({
+    executionEnvelope: currentEnvelope,
     specId,
     bindingKey: 'update',
     orchestration: 'ORCH_UPDATE',
@@ -291,6 +294,7 @@ async function recordSingleMutationLiveReconcileAndLostReply(): Promise<Recorded
 
   // Frame B tries competing dispatch -> blocked.
   const unitB = createPreparedDispatchUnit({
+    executionEnvelope: currentEnvelope,
     specId,
     bindingKey: 'update',
     orchestration: 'ORCH_UPDATE',
@@ -312,6 +316,7 @@ async function recordSingleMutationLiveReconcileAndLostReply(): Promise<Recorded
   await expect(
     resolveMutationCheckpointAsync({
       checkpoint: liveCheckpoint!,
+      currentEnvelope,
       verdict: 'confirmed',
       env: envB,
     }),
@@ -335,6 +340,7 @@ async function recordSingleMutationLiveReconcileAndLostReply(): Promise<Recorded
   await expect(
     resolveMutationCheckpointAsync({
       checkpoint: liveCheckpoint!,
+      currentEnvelope,
       verdict: 'confirmed',
       env: envB,
     }),
@@ -351,6 +357,7 @@ async function recordSingleMutationLiveReconcileAndLostReply(): Promise<Recorded
   expect(token).toBeDefined()
   await resolveMutationCheckpointAsync({
     checkpoint: resA.checkpoint,
+    currentEnvelope,
     verdict: 'confirmed',
     env: envB,
   })
@@ -429,7 +436,12 @@ async function recordBulkSettleFailAndCrashRemoteCommit(): Promise<RecordedProto
   const envB = makeEnv('frame-B', storeB)
   const recovered = await readBulkLedgerAsync(CONFORM_STACK.meta.id, envB)
   expect(recovered?.status).toBe('pending')
-  await resolveBulkLedgerAsync({ ledger: recovered!, verdict: 'confirmed', env: envB })
+  await resolveBulkLedgerAsync({
+    ledger: recovered!,
+    currentEnvelope: sessionA.snapshot.executionEnvelope!,
+    verdict: 'confirmed',
+    env: envB,
+  })
   expect(await backing.read(scopeKey)).toBeNull()
 
   // Phase 2: Frame A dispatches bulk row and abruptly unmounts while remote JDE commits.
@@ -464,7 +476,12 @@ async function recordBulkSettleFailAndCrashRemoteCommit(): Promise<RecordedProto
   expect(orphanBulk?.status).toBe('pending')
 
   // Frame B resolves the orphaned bulk ledger as confirmed and clears it.
-  await resolveBulkLedgerAsync({ ledger: orphanBulk!, verdict: 'confirmed', env: reopenedEnvB })
+  await resolveBulkLedgerAsync({
+    ledger: orphanBulk!,
+    currentEnvelope: crashSessionA.snapshot.executionEnvelope!,
+    verdict: 'confirmed',
+    env: reopenedEnvB,
+  })
   expect(await backing.read(scopeKey)).toBeNull()
   await recorder.recordRestart('A')
   return recorder.finalize()
@@ -510,6 +527,7 @@ async function recordQuarantinedCheckpointRecovery(): Promise<RecordedProtocolTr
 
   await resolveMutationCheckpointAsync({
     checkpoint: quarantined!,
+    currentEnvelope: testSessionEnvelope(specId),
     verdict: 'absent',
     env: envB,
   })

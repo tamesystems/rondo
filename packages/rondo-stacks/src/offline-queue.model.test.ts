@@ -3,6 +3,8 @@ import * as fc from 'fast-check-v4'
 import { describe, expect, it } from 'vite-plus/test'
 import { createMachine, types } from 'xstate'
 
+import { mutationCheckpointTokenOf } from './bulk-recovery.ts'
+import { testOfflineEnvelope, testSessionEnvelope } from './reconciliation.test-support.ts'
 import {
   discardOfflineEntryAsync,
   enqueueOfflineMutationAsync,
@@ -186,6 +188,11 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
                 {
                   id,
                   specId,
+                  executionEnvelope: testOfflineEnvelope(
+                    specId,
+                    'postTransfer',
+                    'ORCH_InventoryTransfer',
+                  ),
                   bindingKey: 'postTransfer',
                   orchestration: 'ORCH_InventoryTransfer',
                   label: `Transfer ${id}`,
@@ -237,13 +244,19 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
             REQUEUE_HEAD: async () => {
               const q = await readOfflineQueueAsync(specId, env)
               if (q[0]) {
-                await requeueOfflineEntryAsync(specId, q[0].id, env)
+                await requeueOfflineEntryAsync(specId, q[0].id, env, {
+                  currentEnvelope: testSessionEnvelope(specId),
+                  expectedToken: mutationCheckpointTokenOf(q[0]),
+                })
               }
             },
             DISCARD_HEAD: async () => {
               const q = await readOfflineQueueAsync(specId, env)
               if (q[0]) {
-                await discardOfflineEntryAsync(specId, q[0].id, env)
+                await discardOfflineEntryAsync(specId, q[0].id, env, {
+                  currentEnvelope: testSessionEnvelope(specId),
+                  expectedToken: mutationCheckpointTokenOf(q[0]),
+                })
               }
             },
           },

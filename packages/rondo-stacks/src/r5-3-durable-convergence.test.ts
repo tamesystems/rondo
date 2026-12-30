@@ -7,6 +7,7 @@ import {
 } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { testOfflineEnvelope, testSessionEnvelope } from './reconciliation.test-support.ts'
 import {
   buildTransactionExecutionEnvelope,
   bulkLedgerDestinationScopeKey,
@@ -459,7 +460,12 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     session2.sync(txSpec, e1)
     session2.startCurrentCard()
     await flushTicks()
-    const finished = await session2.resolveUnconfirmedJournalStep(paused!.runId, 'explicit-retry')
+    const finished = await session2.resolveUnconfirmedJournalStep(
+      paused!.runId,
+      'explicit-retry',
+      undefined,
+      { expectedToken: persistedClaim! },
+    )
     expect(finished?.status).toBe('completed')
     expect(calls).toEqual(['L1', 'L2', 'L2'])
     expect(await strictStore.read(unitScope)).toBeNull()
@@ -478,6 +484,7 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     await enqueueOfflineMutationAsync(
       {
         id: 'off-a',
+        executionEnvelope: testOfflineEnvelope('off-spec', 'post', 'ORCH_POST'),
         specId: 'off-spec',
         bindingKey: 'post',
         orchestration: 'ORCH_POST',
@@ -515,7 +522,10 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     expect(claimA?.status).toBe('uncertain')
 
     // Requeuing releases durable claim via reconcileAttempt; definitive failure marks 'rejected'.
-    await requeueOfflineEntryAsync('off-spec', 'off-a', env)
+    await requeueOfflineEntryAsync('off-spec', 'off-a', env, {
+      currentEnvelope: testSessionEnvelope('off-spec'),
+      expectedToken: claimA!,
+    })
     expect(await strictStore.read(offlineEntryScopeKey('off-spec', 'off-a'))).toBeNull()
 
     const second = await flushOfflineQueueAsync('off-spec', env, async () => ({
@@ -523,7 +533,9 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
       message: 'JDE validation error',
     }))
     expect(second.remaining[0]?.status).toBe('rejected')
-    await discardOfflineEntryAsync('off-spec', 'off-a', env)
+    await discardOfflineEntryAsync('off-spec', 'off-a', env, {
+      currentEnvelope: testSessionEnvelope('off-spec'),
+    })
 
     // Corrupt persisted outbox JSON fails closed as 'quarantined' instead of silently returning [].
     strictStore.seedRawData(offlineItemScopeKey('corrupt-spec', 'bad'), '{not-valid-json')

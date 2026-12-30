@@ -11,6 +11,8 @@ import {
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { journalRunTokenOf } from './session-transactions.ts'
+import { testSessionEnvelope } from './reconciliation.test-support.ts'
 import type { StackRuntimeEnv, StackStorage } from './bulk-recovery.ts'
 import type { LabelPrintRequest } from './label-print.ts'
 import {
@@ -167,7 +169,9 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
         if (!discardedMidClaim && req.scopeKey === offlineEntryScopeKey(specId, entryId)) {
           discardedMidClaim = true
           // Simulate concurrent operator discard of the queued item record before dispatch executes.
-          await discardOfflineEntryAsync(specId, 'non-matching-noop', baseEnv)
+          await discardOfflineEntryAsync(specId, 'non-matching-noop', baseEnv, {
+            currentEnvelope: testSessionEnvelope(specId),
+          })
           await baseStore.data.deleteData(offlineItemScopeKey(specId, entryId))
         }
         return claimed
@@ -339,7 +343,12 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
 
     // Operator verifies photo-1 DID arrive in JDE and confirms ONLY photo-1 ->
     // photo-1 bytes are now deleted, AND execution CONTINUES to upload photo-2 (never skipping photo-2!).
-    const run2 = await session.resolveUnconfirmedJournalStep(run1!.runId, 'confirmed-succeeded')
+    const run2 = await session.resolveUnconfirmedJournalStep(
+      run1!.runId,
+      'confirmed-succeeded',
+      undefined,
+      { expectedToken: journalRunTokenOf(run1!) },
+    )
     expect(run2?.status).toBe('completed')
     expect(uploadedFiles).toEqual(['photo-1.jpg', 'photo-2.jpg'])
     expect(await blobStore.get(blob1Id)).toBeUndefined()
@@ -397,7 +406,12 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
 
     // Explicit retry with pre-send not-sent rejection pauses as paused_failed, then succeeds on reconnect.
     printerMode = 'not-sent'
-    const run2 = await session.resolveUnconfirmedJournalStep(run1!.runId, 'explicit-retry')
+    const run2 = await session.resolveUnconfirmedJournalStep(
+      run1!.runId,
+      'explicit-retry',
+      undefined,
+      { expectedToken: journalRunTokenOf(run1!) },
+    )
     expect(run2?.status).toBe('paused_failed')
     expect(printed).toHaveLength(0)
 

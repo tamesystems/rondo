@@ -10,6 +10,7 @@ import {
 import { createMemoryCasKv } from '@tamesystems/durable-effects/testing'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { testOfflineEnvelope, testSessionEnvelope } from './reconciliation.test-support.ts'
 import type { StackRuntimeEnv, StackStorage } from './bulk-recovery.ts'
 import { EXECUTION_ENVELOPE_SCHEMA_VERSION } from './execution-envelope.ts'
 import {
@@ -199,6 +200,7 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
     await enqueueOfflineMutationAsync(
       {
         id: 'oq-1',
+        executionEnvelope: testOfflineEnvelope(specId, 'postOrder', 'ORCH_POST'),
         specId,
         bindingKey: 'postOrder',
         orchestration: 'ORCH_POST',
@@ -222,7 +224,9 @@ describe('R6.4d-3 C1 — rondo-stacks plan/queue data ops & JournalReader narrow
     expect(queued).toHaveLength(1)
     expect(queued[0]?.id).toBe('oq-1')
 
-    const afterDiscard = await discardOfflineEntryAsync(specId, 'oq-1', env)
+    const afterDiscard = await discardOfflineEntryAsync(specId, 'oq-1', env, {
+      currentEnvelope: testSessionEnvelope(specId),
+    })
     expect(afterDiscard).toEqual([])
     expect(casKv.snapshotRaw(`d/${itemKey}`)).toBeNull()
 

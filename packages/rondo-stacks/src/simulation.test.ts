@@ -845,6 +845,7 @@ function triggerLiveInFlightReconcileProbe(
     }
     return resolveMutationCheckpointAsync({
       checkpoint: cp,
+      currentEnvelope: frame.session.snapshot.executionEnvelope!,
       verdict: 'confirmed',
       env: frame.env,
     }).then(

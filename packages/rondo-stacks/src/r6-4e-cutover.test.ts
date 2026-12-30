@@ -10,6 +10,7 @@ import { createMemoryCasKv, createMemoryJournalStore } from '@tamesystems/durabl
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { journalRunTokenOf } from './session-transactions.ts'
 import {
   createMemoryTagBridge,
   StackSession,
@@ -399,6 +400,7 @@ async function verifyAttestNoDepRetainAsync(spec: StackSpec) {
     uncertainRun.runId,
     'confirmed-succeeded',
     undefined,
+    { expectedToken: journalRunTokenOf(uncertainRun) },
   ))!
   expect(afterAttest.status).toBe('paused_failed')
   expect(afterAttest.steps[0]!.status).toBe('confirmed')
@@ -453,6 +455,7 @@ async function verifyOutputRepairRetainAsync(spec: StackSpec) {
     runIdB,
     'confirmed-succeeded',
     undefined,
+    { expectedToken: journalRunTokenOf(pausedHdr) },
   ))!
   expect(missingOut.status).toBe('paused_unconfirmed')
   expect(missingOut.steps[0]!.outputRepairKind).toBe('missing-step-output')
@@ -460,9 +463,14 @@ async function verifyOutputRepairRetainAsync(spec: StackSpec) {
   expect((await store.read(hdrClaimKey))!.status).toBe('confirmed')
 
   // Repair missing-step-output -> persists write-once repair sub-record, retains confirmed receipt, continues to forEach!
-  const pausedPlt = (await sessionB.resolveUnconfirmedJournalStep(runIdB, 'confirmed-succeeded', {
-    docNo: 'DOC-REPAIRED',
-  }))!
+  const pausedPlt = (await sessionB.resolveUnconfirmedJournalStep(
+    runIdB,
+    'confirmed-succeeded',
+    {
+      docNo: 'DOC-REPAIRED',
+    },
+    { expectedToken: journalRunTokenOf(missingOut) },
+  ))!
   expect(pausedPlt.status).toBe('paused_unconfirmed')
   expect(pausedPlt.steps[0]!.status).toBe('confirmed')
   expect(pausedPlt.steps[1]!.outputRepairKind).toBe('missing-server-id')
@@ -482,9 +490,14 @@ async function verifyOutputRepairRetainAsync(spec: StackSpec) {
   expect((await store.read(pltClaimKey))!.status).toBe('confirmed')
 
   // Repair missing-server-id -> finishes finalizeStep without resending header or pallet, and cleans up everything!
-  const finishedB = (await sessionB.resolveUnconfirmedJournalStep(runIdB, 'confirmed-succeeded', {
-    serverId: 'LPN-REPAIRED',
-  }))!
+  const finishedB = (await sessionB.resolveUnconfirmedJournalStep(
+    runIdB,
+    'confirmed-succeeded',
+    {
+      serverId: 'LPN-REPAIRED',
+    },
+    { expectedToken: journalRunTokenOf(pausedPlt) },
+  ))!
   expect(finishedB.status).toBe('completed')
   expect(headerCalls).toHaveLength(1)
   expect(palletCalls).toHaveLength(1)
@@ -544,15 +557,30 @@ async function verifyExplicitRetryRetainAsync(spec: StackSpec) {
   expect(pUnit.status).toBe('paused_unconfirmed')
   expect(pUnit.currentStepIndex).toBe(1)
 
-  const pBlob = (await sessionC.resolveUnconfirmedJournalStep(pUnit.runId, 'explicit-retry'))!
+  const pBlob = (await sessionC.resolveUnconfirmedJournalStep(
+    pUnit.runId,
+    'explicit-retry',
+    undefined,
+    { expectedToken: journalRunTokenOf(pUnit) },
+  ))!
   expect(pBlob.status).toBe('paused_unconfirmed')
   expect(pBlob.currentStepIndex).toBe(2)
 
-  const pPrint = (await sessionC.resolveUnconfirmedJournalStep(pUnit.runId, 'explicit-retry'))!
+  const pPrint = (await sessionC.resolveUnconfirmedJournalStep(
+    pUnit.runId,
+    'explicit-retry',
+    undefined,
+    { expectedToken: journalRunTokenOf(pBlob) },
+  ))!
   expect(pPrint.status).toBe('paused_unconfirmed')
   expect(pPrint.currentStepIndex).toBe(3)
 
-  const doneC = (await sessionC.resolveUnconfirmedJournalStep(pUnit.runId, 'explicit-retry'))!
+  const doneC = (await sessionC.resolveUnconfirmedJournalStep(
+    pUnit.runId,
+    'explicit-retry',
+    undefined,
+    { expectedToken: journalRunTokenOf(pPrint) },
+  ))!
   expect(doneC.status).toBe('completed')
   const planKeyC = runPlanScopeKey(spec.meta.id, pUnit.runId)
   expect(putDataSpyC.mock.calls.filter(([k]) => k === planKeyC)).toHaveLength(1)
@@ -737,6 +765,7 @@ describe('A10-1c: Dekker onClaimed head fence, full-scope halt projection, stric
         paused.runId,
         'confirmed-succeeded',
         undefined,
+        { expectedToken: journalRunTokenOf(paused) },
       )
       expect(res).toBeUndefined()
       expect(session.snapshot.notice?.status).toBe('failure')
@@ -777,6 +806,7 @@ describe('A10-1c: Dekker onClaimed head fence, full-scope halt projection, stric
         paused.runId,
         'confirmed-succeeded',
         undefined,
+        { expectedToken: journalRunTokenOf(paused) },
       )
       expect(res).toBeUndefined()
       expect(session.snapshot.notice?.status).toBe('failure')
@@ -816,6 +846,7 @@ describe('A10-1c: Dekker onClaimed head fence, full-scope halt projection, stric
         paused.runId,
         'confirmed-succeeded',
         undefined,
+        { expectedToken: journalRunTokenOf(paused) },
       )
       expect(res).toBeUndefined()
       expect(session.snapshot.notice?.status).toBe('failure')

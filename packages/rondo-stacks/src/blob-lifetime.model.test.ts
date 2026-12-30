@@ -9,6 +9,7 @@ import {
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
+import { journalRunTokenOf } from './session-transactions.ts'
 import type { StackRuntimeEnv, StackStorage } from './bulk-recovery.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
@@ -428,7 +429,9 @@ async function applyReconcileAction(
   const failuresBefore = failureCount(harness)
   harness.aisMode.value = 'ok'
   try {
-    await harness.session.resolveUnconfirmedJournalStep(target.runId, resolution)
+    await harness.session.resolveUnconfirmedJournalStep(target.runId, resolution, undefined, {
+      expectedToken: journalRunTokenOf(target),
+    })
     count(harness, `reconcile-${resolution}`)
   } catch (error: unknown) {
     if (failureCount(harness) === failuresBefore) {
@@ -443,7 +446,9 @@ async function applyDiscardAction(harness: ModelHarness): Promise<void> {
   if (target === undefined) {
     return
   }
-  const discarded = await harness.session.discardJournalRun(target.runId)
+  const discarded = await harness.session.discardJournalRun(target.runId, {
+    expectedToken: journalRunTokenOf(target),
+  })
   count(harness, discarded ? 'discard' : 'discard-failed')
 }
 

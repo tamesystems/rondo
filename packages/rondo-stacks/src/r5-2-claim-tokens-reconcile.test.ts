@@ -3,6 +3,7 @@ import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { testSessionEnvelope } from './reconciliation.test-support.ts'
 import {
   mutationCheckpointTokenOf,
   readMutationCheckpointAsync,
@@ -168,7 +169,9 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     expect(unit1.unitId).not.toBe(unit2.unitId)
     expect(unit1.unitId).not.toMatch(/^mc-\d+-\d+$/)
 
+    const currentEnvelope = testSessionEnvelope('r5-2-spec')
     const cp1 = await dispatchUncertainCheckpoint(env, {
+      executionEnvelope: currentEnvelope,
       specId: 'r5-2-spec',
       message: 'Timed out',
       now: 1_750_000_000_000,
@@ -180,6 +183,7 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     // Stale revision resolve fails closed with AttemptConflictError and preserves the stored checkpoint.
     await expect(
       resolveMutationCheckpointAsync({
+        currentEnvelope,
         checkpoint: { ...cp1, revision: 'stale-rev' },
         verdict: 'absent',
         env,
@@ -188,10 +192,16 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     expect(await readMutationCheckpointAsync('r5-2-spec', env)).toBeDefined()
 
     // Exact token resolves cleanly, then a second checkpoint at the same frozen timestamp gets distinct IDs.
-    await resolveMutationCheckpointAsync({ checkpoint: cp1, verdict: 'absent', env })
+    await resolveMutationCheckpointAsync({
+      checkpoint: cp1,
+      currentEnvelope,
+      verdict: 'absent',
+      env,
+    })
     expect(await readMutationCheckpointAsync('r5-2-spec', env)).toBeUndefined()
 
     const cp2 = await dispatchUncertainCheckpoint(env, {
+      executionEnvelope: currentEnvelope,
       specId: 'r5-2-spec',
       message: 'Timed out again',
       now: 1_750_000_000_000,
@@ -203,7 +213,7 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
 
     // Resolving cp2 with cp1's stale token rejects with AttemptConflictError.
     await expect(
-      resolveMutationCheckpointAsync({ checkpoint: cp1, verdict: 'absent', env }),
+      resolveMutationCheckpointAsync({ checkpoint: cp1, currentEnvelope, verdict: 'absent', env }),
     ).rejects.toBeInstanceOf(AttemptConflictError)
     expect(await readMutationCheckpointAsync('r5-2-spec', env)).toBeDefined()
   })
@@ -248,7 +258,12 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
 
     // While the mutation is still actively dispatching, reconcileAttempt MUST reject with AttemptConflictError.
     await expect(
-      resolveMutationCheckpointAsync({ checkpoint: livePending!, verdict: 'absent', env }),
+      resolveMutationCheckpointAsync({
+        checkpoint: livePending!,
+        currentEnvelope: session.snapshot.executionEnvelope!,
+        verdict: 'absent',
+        env,
+      }),
     ).rejects.toBeInstanceOf(AttemptConflictError)
     expect((await readMutationCheckpointAsync(spec.meta.id, env))?.status).toBe('pending')
 

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { MEDIA_OBJECT_UPLOAD_SERVICE, type EnterpriseOne } from '@tamesystems/rondo-host'
 
+import { journalRunTokenOf } from './session-transactions.ts'
 import {
   createStackMutationJournalStore,
   lintStackSpec,
@@ -466,7 +467,9 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
 
     // Operator checks JDE, confirms Step 1 posted, then confirms the WYSIWYS re-review prompt
     // (required after a crash/reload for confirmMessage transactions) to advance cleanly to Step 2.
-    await session.resolveUnconfirmedJournalStep('run-crashed', 'confirmed-succeeded')
+    await session.resolveUnconfirmedJournalStep('run-crashed', 'confirmed-succeeded', undefined, {
+      expectedToken: journalRunTokenOf(session.snapshot.journalRuns[0]!),
+    })
     expect(invoked).toEqual([])
     expect(session.snapshot.pendingConfirm).toBeDefined()
     session.snapshot.pendingConfirm?.onConfirm()

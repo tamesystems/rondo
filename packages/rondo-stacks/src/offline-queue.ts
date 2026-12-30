@@ -15,7 +15,11 @@ import {
 } from '@tamesystems/durable-effects'
 import type { OrchestrationPayload } from '@tamesystems/rondo-host'
 
-import { WriterMayBeLiveError, type StackRuntimeEnv } from './bulk-recovery.ts'
+import {
+  mutationCheckpointTokenOf,
+  WriterMayBeLiveError,
+  type StackRuntimeEnv,
+} from './bulk-recovery.ts'
 import { classifyThrown, isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
 import { acquireDurableScopeAdmissionLock } from './durable-domain.ts'
 import { isDurableWriteIntent, type DurableWriteIntent } from './durable-write-capability.ts'
@@ -549,15 +553,9 @@ export async function enqueueOfflineMutationAsync(
 }
 
 export interface OfflineEntryCommandOptions {
-  readonly expectedToken?:
-    | {
-        readonly scopeKey: string
-        readonly attemptId: string
-        readonly revision: string
-      }
-    | undefined
+  readonly expectedToken?: AttemptToken | undefined
   readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
-  readonly currentEnvelope?: SessionExecutionEnvelope | undefined
+  readonly currentEnvelope: SessionExecutionEnvelope
 }
 
 function assertOfflineEntryTokenMatches(
@@ -566,10 +564,16 @@ function assertOfflineEntryTokenMatches(
   token: OfflineEntryCommandOptions['expectedToken'],
   noun: string,
 ): void {
-  if (token === undefined) {
+  if (
+    token === undefined &&
+    (target.status === 'queued' ||
+      target.status === 'rejected' ||
+      mutationCheckpointTokenOf(target) === undefined)
+  ) {
     return
   }
   if (
+    token === undefined ||
     target.scopeKey !== token.scopeKey ||
     target.attemptId !== token.attemptId ||
     target.revision !== token.revision
@@ -579,7 +583,7 @@ function assertOfflineEntryTokenMatches(
       {
         scopeKey,
         existingAttemptId: target.attemptId,
-        expectedRevision: token.revision,
+        expectedRevision: token?.revision,
         actualRevision: target.revision,
       },
     )
@@ -589,14 +593,11 @@ function assertOfflineEntryTokenMatches(
 function assertOfflineEntryCommandAllowed(
   specId: EffectScopeInput,
   target: OfflineQueueEntry,
-  options: OfflineEntryCommandOptions | undefined,
+  options: OfflineEntryCommandOptions,
   noun: string,
 ): void {
   const scopeKey = target.scopeKey ?? offlineEntryScopeKey(specId, target.id)
-  assertOfflineEntryTokenMatches(scopeKey, target, options?.expectedToken, noun)
-  if (options?.currentEnvelope === undefined) {
-    return
-  }
+  assertOfflineEntryTokenMatches(scopeKey, target, options.expectedToken, noun)
   if (options.expectedEnvelope !== undefined) {
     const expectedCheck = verifySessionExecutionEnvelope({
       persisted: options.expectedEnvelope,
@@ -633,13 +634,27 @@ async function prepareOfflineItemForCommand(
   entryId: string,
   store: JournalStore,
   env: StackRuntimeEnv,
+  options: OfflineEntryCommandOptions,
 ): Promise<ProjectedOfflineItem | undefined> {
+  if (options?.currentEnvelope === undefined) {
+    throw new TypeError('A current execution envelope is required for offline reconciliation.')
+  }
   const [item, claim] = await Promise.all([
     getJournalIndexRecord<OfflineQueueEntry>(store, offlineItemScopeKey(scope, entryId)),
     store.read<OfflineQueueEntry>(offlineEntryScopeKey(scope, entryId)),
   ])
   const stackId = resolveEffectScope(scope).stackId
   const res = projectOfflineEntry(stackId, entryId, item, claim, env.now())
+  if (options.expectedToken !== undefined && (res === 'confirmed' || res === undefined)) {
+    throw new AttemptConflictError(
+      'The displayed claim is no longer active. Refresh the offline queue.',
+      {
+        scopeKey: offlineEntryScopeKey(scope, entryId),
+        expectedRevision: options.expectedToken.revision,
+        actualRevision: claim?.revision,
+      },
+    )
+  }
   if (res === 'confirmed' && claim !== null) {
     await finalizeRetainedConfirmedOfflineClaim({ scope, entryId, claim, item, store, env })
   }
@@ -651,10 +666,10 @@ export async function discardOfflineEntryAsync(
   specId: EffectScopeInput,
   entryId: string,
   env: StackRuntimeEnv,
-  options?: OfflineEntryCommandOptions,
+  options: OfflineEntryCommandOptions,
 ): Promise<readonly OfflineQueueEntry[]> {
   const store = createStackMutationJournalStore(env)
-  const target = await prepareOfflineItemForCommand(specId, entryId, store, env)
+  const target = await prepareOfflineItemForCommand(specId, entryId, store, env, options)
   if (target !== undefined) {
     assertOfflineEntryCommandAllowed(specId, target.entry, options, 'discard')
     await releaseEntryJournalClaimAsync(
@@ -681,10 +696,10 @@ export async function requeueOfflineEntryAsync(
   specId: EffectScopeInput,
   entryId: string,
   env: StackRuntimeEnv,
-  options?: OfflineEntryCommandOptions,
+  options: OfflineEntryCommandOptions,
 ): Promise<readonly OfflineQueueEntry[]> {
   const store = createStackMutationJournalStore(env)
-  const target = await prepareOfflineItemForCommand(specId, entryId, store, env)
+  const target = await prepareOfflineItemForCommand(specId, entryId, store, env, options)
   if (target !== undefined) {
     if (target.entry.status === 'quarantined') {
       throw new Error('Quarantined offline entries cannot be requeued; discard after inspection.')
@@ -1179,6 +1194,9 @@ async function settleFlushedEntryResult(options: {
     return { action: 'break', syncedDelta: 0, conflictDelta: 0, remaining }
   }
   if (effectResult.kind === 'error') {
+    if (dispatched.claimedToken === null) {
+      throw effectResult.error
+    }
     const remaining = await settleEntryOutcomeById(
       specId,
       pendingEntry,

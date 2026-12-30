@@ -76,7 +76,7 @@ import {
 import { collectSpecReferencedRoles, loadJdeUserRoles } from './jde-roles.ts'
 import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
 import { formatSnapshotAsOf, type ActiveReadSnapshot } from './read-snapshot-store.ts'
-import type { OfflineQueueEntry } from './offline-queue.ts'
+import { journalRunTokenOf } from './session-transactions.ts'
 import { outcomeHeadline } from './session-helpers.ts'
 import type {
   BindingTouchesSpec,
@@ -603,6 +603,7 @@ function renderJournalOutputRepairForm(options: {
     discardControl,
   } = options
   const expectedEnvelope = session.snapshot.executionEnvelope
+  const expectedToken = journalRunTokenOf(run)
   const repairKind =
     findOutputRepairSubUnit(activeStep)?.outputRepairKind ?? activeStep?.outputRepairKind
   const isMissingId = repairKind === 'missing-server-id'
@@ -637,6 +638,7 @@ function renderJournalOutputRepairForm(options: {
             onRepairErrorChange(run.runId, undefined)
             void session
               .resolveUnconfirmedJournalStep(run.runId, 'confirmed-succeeded', parsed.value, {
+                expectedToken,
                 expectedEnvelope,
               })
               .then((resolved) => {
@@ -772,14 +774,7 @@ function renderJournalRunActions(options: {
   const stepNum = run.currentStepIndex + 1
   const activeStep = run.steps[run.currentStepIndex]
   const isOrphaned = run.transactionId === ORPHANED_TRANSACTION_ID
-  const orphanToken =
-    isOrphaned && activeStep?.scopeKey && activeStep.attemptId && activeStep.revision
-      ? {
-          scopeKey: activeStep.scopeKey,
-          attemptId: activeStep.attemptId,
-          revision: activeStep.revision,
-        }
-      : undefined
+  const expectedToken = journalRunTokenOf(run)
   const needsOutputRepair = stepRequiresOutputRepair(activeStep)
   const discardControl = renderDiscardControl({
     runId: run.runId,
@@ -787,7 +782,7 @@ function renderJournalRunActions(options: {
     onRequestDiscard,
     onConfirmDiscard: () => {
       onRequestDiscard(undefined)
-      void session.discardJournalRun(run.runId, { expectedEnvelope })
+      void session.discardJournalRun(run.runId, { expectedEnvelope, expectedToken })
     },
   })
   if (run.status === 'paused_failed') {
@@ -812,7 +807,7 @@ function renderJournalRunActions(options: {
         run,
         session,
         expectedEnvelope,
-        orphanToken,
+        orphanToken: expectedToken,
         attestedTokenKey: orphanAttestedTokenKey,
         onToggleOrphanAttested,
       })
@@ -839,7 +834,7 @@ function renderJournalRunActions(options: {
               run.runId,
               'confirmed-succeeded',
               undefined,
-              { expectedEnvelope },
+              { expectedEnvelope, expectedToken },
             )
           }}
         >
@@ -850,6 +845,7 @@ function renderJournalRunActions(options: {
           variant="secondary"
           onPress={() => {
             void session.resolveUnconfirmedJournalStep(run.runId, 'explicit-retry', undefined, {
+              expectedToken,
               expectedEnvelope,
             })
           }}
@@ -1626,14 +1622,12 @@ function renderNoticeBanner(options: {
   )
 }
 
-function renderOfflineQueueBanner(options: {
-  readonly entries: readonly OfflineQueueEntry[]
-  readonly busy: boolean
-  readonly onSync: () => void
-  readonly onRetry: (entryId: string) => void
-  readonly onDiscard: (entryId: string) => void
-}): RemixNode {
-  const { entries, busy, onSync, onRetry, onDiscard } = options
+function renderOfflineQueueBanner(
+  session: StackSession,
+  snap: StackSession['snapshot'],
+): RemixNode {
+  const entries = snap.offlineQueue
+  const { busy, executionEnvelope: expectedEnvelope } = snap
   if (entries.length === 0) {
     return null
   }
@@ -1655,33 +1649,41 @@ function renderOfflineQueueBanner(options: {
         guidance={guidance}
         action={
           <div mix={supportRow}>
-            <Button size="sm" variant="primary" disabled={busy} onPress={onSync}>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy}
+              onPress={() => void session.syncOfflineQueue()}
+            >
               Sync queue
             </Button>
-            {entries.slice(0, 3).map((entry) => (
-              <>
-                {entry.status === 'rejected' || entry.status === 'uncertain' ? (
+            {entries.slice(0, 3).map((entry) => {
+              const command = { expectedToken: mutationCheckpointTokenOf(entry), expectedEnvelope }
+              return (
+                <>
+                  {entry.status === 'rejected' || entry.status === 'uncertain' ? (
+                    <Button
+                      key={`retry-${entry.id}`}
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy}
+                      onPress={() => void session.retryOfflineEntry(entry.id, command)}
+                    >
+                      Retry {entry.label}
+                    </Button>
+                  ) : null}
                   <Button
-                    key={`retry-${entry.id}`}
+                    key={`discard-${entry.id}`}
                     size="sm"
-                    variant="secondary"
+                    variant="ghost"
                     disabled={busy}
-                    onPress={() => onRetry(entry.id)}
+                    onPress={() => void session.discardOfflineEntry(entry.id, command)}
                   >
-                    Retry {entry.label}
+                    Discard {entry.label}
                   </Button>
-                ) : null}
-                <Button
-                  key={`discard-${entry.id}`}
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onPress={() => onDiscard(entry.id)}
-                >
-                  Discard {entry.label}
-                </Button>
-              </>
-            ))}
+                </>
+              )
+            })}
           </div>
         }
       />
@@ -1711,15 +1713,7 @@ function renderRuntimeBanners(options: {
       {renderOfflineSnapshotsBanner(snap.activeSnapshots, snap.busy, () =>
         session.refreshOfflineSnapshots(),
       )}
-      {renderOfflineQueueBanner({
-        entries: snap.offlineQueue,
-        busy: snap.busy,
-        onSync: () => void session.syncOfflineQueue(),
-        onRetry: (id) =>
-          void session.retryOfflineEntry(id, { expectedEnvelope: snap.executionEnvelope }),
-        onDiscard: (id) =>
-          void session.discardOfflineEntry(id, { expectedEnvelope: snap.executionEnvelope }),
-      })}
+      {renderOfflineQueueBanner(session, snap)}
       {renderPendingReconcileBanner({
         spec,
         onCopySupportBundle,

@@ -1,5 +1,6 @@
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { expect, it } from 'vite-plus/test'
+import { testOfflineEnvelope, testSessionEnvelope } from './reconciliation.test-support.ts'
 import {
   bulkLedgerScopeKey,
   mutationCheckpointScopeKey,
@@ -13,6 +14,7 @@ import {
 } from './core.ts'
 import { createMemoryStackRuntimeEnv } from './testing.ts'
 
+const currentEnvelope = testSessionEnvelope('s')
 async function fixture(scopeKey: string) {
   const store = createMemoryJournalStore()
   const env = {
@@ -34,7 +36,10 @@ async function fixture(scopeKey: string) {
     createdAt: 100,
   }
   if (scopeKey === offlineEntryScopeKey('s', 'i')) {
-    await enqueueOfflineMutationAsync(item, env)
+    await enqueueOfflineMutationAsync(
+      { ...item, executionEnvelope: testOfflineEnvelope('s', 'post', 'POST') },
+      env,
+    )
   }
   const record = await store.claim({
     ...token,
@@ -53,7 +58,13 @@ it.each(['bulk', 'mutation'])(
     const { env, store, item, record } = await fixture(
       kind === 'bulk' ? bulkLedgerScopeKey('s') : mutationCheckpointScopeKey('s'),
     )
-    const checkpoint = { ...item, status: 'pending' as const, message: '', updatedAt: 100 }
+    const checkpoint = {
+      ...item,
+      executionEnvelope: currentEnvelope,
+      status: 'pending' as const,
+      message: '',
+      updatedAt: 100,
+    }
     const result =
       kind === 'bulk'
         ? await resolveBulkLedgerAsync({
@@ -66,9 +77,15 @@ it.each(['bulk', 'mutation'])(
               failed: 0,
             },
             verdict: 'absent',
+            currentEnvelope,
             env,
           })
-        : await resolveMutationCheckpointAsync({ checkpoint, verdict: 'absent', env })
+        : await resolveMutationCheckpointAsync({
+            checkpoint,
+            verdict: 'absent',
+            currentEnvelope,
+            env,
+          })
     expect(result).toEqual({ resolved: false, retryAfterMs: 60100, record })
     expect(await store.read(record.scopeKey)).toEqual(record)
   },
@@ -80,7 +97,9 @@ it.each([
 ])('keeps the outbox entry and token when $name is deferred', async ({ command }) => {
   const { env, store, record } = await fixture(offlineEntryScopeKey('s', 'i'))
   const before = await readOfflineQueueAsync('s', env)
-  await expect(command('s', 'i', env)).rejects.toMatchObject({ retryAfterMs: 60100 })
+  await expect(
+    command('s', 'i', env, { currentEnvelope, expectedToken: record }),
+  ).rejects.toMatchObject({ retryAfterMs: 60100 })
   expect(await readOfflineQueueAsync('s', env)).toEqual(before)
   expect(await store.read(record.scopeKey)).toEqual(record)
 })

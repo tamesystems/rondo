@@ -333,6 +333,7 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
     // 3. resolveBulkLedgerAsync has NO default 'absent' fallback and rejects unknown verdicts!
     await expect(
       resolveBulkLedgerAsync({
+        currentEnvelope: session.snapshot.executionEnvelope!,
         ledger: recovered,
         verdict: undefined as unknown as BulkRecoveryVerdict,
         env,
@@ -340,6 +341,7 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
     ).rejects.toBeInstanceOf(AttemptConflictError)
     await expect(
       resolveBulkLedgerAsync({
+        currentEnvelope: session.snapshot.executionEnvelope!,
         ledger: recovered,
         verdict: 'unknown-verdict' as unknown as BulkRecoveryVerdict,
         env,

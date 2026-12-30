@@ -1,7 +1,6 @@
 import {
   AttemptConflictError,
   attestAttempt,
-  isAttemptConflictError,
   isBlockingStatus,
   type AttemptConflictErrorOptions,
   type ClaimedAttempt,
@@ -1096,10 +1095,7 @@ const isPlanSafeToRelease = (s: PlanAdoptionState) =>
 
 async function isPlanAbsentAfterWriteError(plan: Plan, env: StackRuntimeEnv, caught: unknown) {
   const k = RP.runPlanScopeKey(scopeOf(plan), plan.runId)
-  if (
-    caught instanceof JournalCorruptionError ||
-    (isAttemptConflictError(caught) && caught.scopeKey === k)
-  ) {
+  if (caught instanceof JournalCorruptionError) {
     return true
   }
   let absent = false
@@ -1724,10 +1720,8 @@ function readSubUnitToken(step: JournalStepRecord): MutationCheckpointToken | un
   return toCheckpointToken(blocking?.scopeKey, blocking?.attemptId, blocking?.revision)
 }
 
-function readTokenFromStepTarget(
-  run: JournalRunRecord,
-  step: JournalStepRecord | undefined,
-): MutationCheckpointToken | undefined {
+export function journalRunTokenOf(run: JournalRunRecord): MutationCheckpointToken | undefined {
+  const step = run.steps[run.currentStepIndex]
   if (step === undefined) {
     return undefined
   }
@@ -1748,14 +1742,14 @@ function readTokenFromStepTarget(
 
 function assertExpectedStepTokenMatches(
   run: JournalRunRecord,
-  step: JournalStepRecord | undefined,
   expectedToken: MutationCheckpointToken | undefined,
 ): void {
-  if (expectedToken === undefined) {
+  const actual = journalRunTokenOf(run)
+  if (expectedToken === actual) {
     return
   }
-  const actual = readTokenFromStepTarget(run, step)
   if (
+    expectedToken === undefined ||
     actual === undefined ||
     actual.scopeKey !== expectedToken.scopeKey ||
     actual.attemptId !== expectedToken.attemptId ||
@@ -1764,9 +1758,9 @@ function assertExpectedStepTokenMatches(
     throw new AttemptConflictError(
       `Cannot reconcile transaction "${run.runId}": displayed claim token does not match the active step receipt.`,
       {
-        scopeKey: actual?.scopeKey ?? expectedToken.scopeKey,
+        scopeKey: (actual ?? expectedToken)?.scopeKey,
         existingAttemptId: actual?.attemptId,
-        expectedRevision: expectedToken.revision,
+        expectedRevision: expectedToken?.revision,
         actualRevision: actual?.revision,
       },
     )
@@ -1795,7 +1789,7 @@ async function repairOutput(run: Run, step: Step, out: unknown, env: StackRuntim
     ? [`unit "${u.unitKey}"`, 'a non-empty JD Edwards serverId', extractRepairedServerId(out)]
     : [`step "${step.label}"`, 'the confirmed step output', undefined]
   must(u ? sid : out !== undefined, `Cannot repair confirmed ${sub}: provide ${want}.`, opt)
-  const token = readTokenFromStepTarget(run, step)
+  const token = journalRunTokenOf(run)
   must(token, `Cannot repair confirmed ${sub} without an immutable receipt token.`, opt)
   const o = u
     ? { kind: 'missing-server-id' as const, unitKey: u.unitKey, repairedServerId: sid }
@@ -1835,8 +1829,9 @@ async function runUnconfirmedResolutionWork(options: {
       : 'Operator confirmed absent in JDE; releasing lock for explicit retry.'
   const expectedToken = commandOptions?.expectedToken
   try {
+    assertExpectedStepTokenMatches(run, expectedToken)
     const [live, { spec, e1 }] = [await projectSnap(run, host.env), ticket]
-    assertExpectedStepTokenMatches(run, activeStep, expectedToken)
+    assertExpectedStepTokenMatches(live.run, expectedToken)
     if (isRepair) {
       const out = await repairOutput(run, activeStep, confirmedOutput, host.env)
       ticket.commit(() => host.setJournalRuns(out.activeRuns))
@@ -2049,8 +2044,11 @@ export async function discardSessionJournalRun(
       return false
     }
     try {
-      const activeStep = run.steps[run.currentStepIndex]
-      assertExpectedStepTokenMatches(run, activeStep, options?.expectedToken)
+      const expectedToken = options?.expectedToken
+      assertExpectedStepTokenMatches(run, expectedToken)
+      const live = await RS.projectLiveRunAsync(scopeOf(run), runId, host.env)
+      must(live, `Transaction run "${runId}" does not exist.`, { scopeKey: runId })
+      assertExpectedStepTokenMatches(live.run, expectedToken)
       for (const step of run.steps) {
         await reconcileStepClaimsAsync(
           run,

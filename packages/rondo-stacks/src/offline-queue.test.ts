@@ -74,13 +74,20 @@ it('persists uncertainty when the dispatch owner throws after sending', async ()
 })
 
 it('blocks retry after an unclassified journal error with no receipt', async () => {
-  const { store, env } = await queuedOrder()
-  vi.spyOn(store, 'read').mockRejectedValueOnce(new Error('journal unavailable'))
+  // The claim committed, then both pending persistence and settlement failed before send.
+  const { store, env } = await queuedOrder(async () => {
+    throw new Error('journal unavailable')
+  })
+  vi.spyOn(store.data, 'putData').mockRejectedValueOnce(new Error('pending unavailable'))
+  vi.spyOn(store, 'settle').mockRejectedValueOnce(new Error('settlement unavailable'))
   const execute = vi.fn()
   const result = await flushOfflineQueueAsync(specId, env, execute)
   expect(result.remaining[0]).toMatchObject({
     status: 'uncertain',
     lastError: 'journal unavailable',
+    scopeKey: claimKey,
+    attemptId: expect.any(String),
+    revision: expect.any(String),
   })
   await flushOfflineQueueAsync(specId, env, execute)
   expect(execute).not.toHaveBeenCalled()

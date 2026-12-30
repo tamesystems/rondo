@@ -2,6 +2,7 @@ import { JdeError } from '@tamesystems/jde-wire'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it } from 'vite-plus/test'
 
+import { journalRunTokenOf } from './session-transactions.ts'
 import { type StackRuntimeEnv } from './bulk-recovery.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
@@ -243,7 +244,12 @@ describe('Wave 2.3: Repeating byte caps, bounded forEach with parent container I
     session.setState('stagedLines', [])
 
     // 2. Explicit retry dispatches ONLY TMP-2; printPalletLabel fails -> pauses at step 2 while ALL JDE steps stay succeeded!
-    const run2 = await session.resolveUnconfirmedJournalStep(run1!.runId, 'explicit-retry')
+    const run2 = await session.resolveUnconfirmedJournalStep(
+      run1!.runId,
+      'explicit-retry',
+      undefined,
+      { expectedToken: journalRunTokenOf(run1!) },
+    )
     expect(run2).toBeDefined()
     expect(run2!.status).toBe('paused_failed')
     expect(run2!.currentStepIndex).toBe(2)

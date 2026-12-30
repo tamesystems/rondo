@@ -11,6 +11,7 @@ import { createMemoryCasKv } from '@tamesystems/durable-effects/testing'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { testOfflineEnvelope, testSessionEnvelope } from './reconciliation.test-support.ts'
 import type { StackLockManager, StackRuntimeEnv, StackStorage } from './bulk-recovery.ts'
 import {
   buildOfflineExecutionEnvelope,
@@ -159,6 +160,7 @@ function makeEntryInput(
     bindingKey: 'postOrder',
     orchestration: 'ORCH_POST_V1',
     label: `Post ${id}`,
+    executionEnvelope: testOfflineEnvelope(specId, 'postOrder', 'ORCH_POST_V1'),
     resolvedInputs: { Order: id },
     payload: { Order: id },
     inputsSummary: `Order=${id}`,
@@ -224,7 +226,9 @@ describe('R6.4e-1 — Per-entry offline FIFO records, CasKv ifMatch CAS, and loc
             req.scopeKey === offlineEntryScopeKey(specId, 'oq-1')
           ) {
             discardedBetweenPeekAndPending = true
-            await discardOfflineEntryAsync(specId, 'oq-1', ctx.env)
+            await discardOfflineEntryAsync(specId, 'oq-1', ctx.env, {
+              currentEnvelope: testSessionEnvelope(specId),
+            })
           }
           return ctx.baseStore.claim<P, O>(req as never)
         },
@@ -302,10 +306,14 @@ describe('R6.4e-1 — Per-entry offline FIFO records, CasKv ifMatch CAS, and loc
       expect(failed.conflicts).toBe(1)
       expect(failed.remaining[0]?.status).toBe('rejected')
 
-      const requeued = await requeueOfflineEntryAsync(specId, 'oq-1', ctx.env)
+      const requeued = await requeueOfflineEntryAsync(specId, 'oq-1', ctx.env, {
+        currentEnvelope: testSessionEnvelope(specId),
+      })
       expect(requeued[0]?.status).toBe('queued')
 
-      const discarded = await discardOfflineEntryAsync(specId, 'oq-1', ctx.env)
+      const discarded = await discardOfflineEntryAsync(specId, 'oq-1', ctx.env, {
+        currentEnvelope: testSessionEnvelope(specId),
+      })
       expect(discarded).toEqual([])
       expect(ctx.rmwLocks()).toEqual([])
     }
@@ -544,10 +552,16 @@ describe('R6.4e-1 — Per-entry offline FIFO records, CasKv ifMatch CAS, and loc
         revision: 'wrong-rev',
       }
       await expect(
-        requeueOfflineEntryAsync(specId, 'oq-head', ctx.env, { expectedToken: wrongToken }),
+        requeueOfflineEntryAsync(specId, 'oq-head', ctx.env, {
+          currentEnvelope: testSessionEnvelope(specId),
+          expectedToken: wrongToken,
+        }),
       ).rejects.toBeInstanceOf(AttemptConflictError)
       await expect(
-        discardOfflineEntryAsync(specId, 'oq-head', ctx.env, { expectedToken: wrongToken }),
+        discardOfflineEntryAsync(specId, 'oq-head', ctx.env, {
+          currentEnvelope: testSessionEnvelope(specId),
+          expectedToken: wrongToken,
+        }),
       ).rejects.toBeInstanceOf(AttemptConflictError)
 
       const exactToken = {
@@ -557,6 +571,7 @@ describe('R6.4e-1 — Per-entry offline FIFO records, CasKv ifMatch CAS, and loc
       }
       if (persistedClaimStatus === 'pending') {
         const afterRequeue = await requeueOfflineEntryAsync(specId, 'oq-head', ctx.env, {
+          currentEnvelope: testSessionEnvelope(specId),
           expectedToken: exactToken,
         })
         expect(afterRequeue[0]?.status).toBe('queued')
@@ -572,6 +587,7 @@ describe('R6.4e-1 — Per-entry offline FIFO records, CasKv ifMatch CAS, and loc
         expect(synced.remaining).toEqual([])
       } else {
         const afterDiscard = await discardOfflineEntryAsync(specId, 'oq-head', ctx.env, {
+          currentEnvelope: testSessionEnvelope(specId),
           expectedToken: exactToken,
         })
         expect(afterDiscard.map((e) => e.id)).toEqual(['oq-tail'])
@@ -989,7 +1005,12 @@ describe('A10-5 — Two-tab flusher race, drain lease, retained-rejected retry, 
         },
       }
       await expect(
-        discardOfflineEntryAsync(specId, 'oq-d1', { ...ctx.env, journalStore: racingStore }),
+        discardOfflineEntryAsync(
+          specId,
+          'oq-d1',
+          { ...ctx.env, journalStore: racingStore },
+          { currentEnvelope: testSessionEnvelope(specId) },
+        ),
       ).rejects.toBeInstanceOf(AttemptConflictError)
 
       const remaining = await readOfflineQueueAsync(specId, ctx.env)
@@ -1028,7 +1049,12 @@ describe('A10-5 — Two-tab flusher race, drain lease, retained-rejected retry, 
         },
       }
       await expect(
-        requeueOfflineEntryAsync(specId, 'oq-r1', { ...ctx.env, journalStore: racingStore }),
+        requeueOfflineEntryAsync(
+          specId,
+          'oq-r1',
+          { ...ctx.env, journalStore: racingStore },
+          { currentEnvelope: testSessionEnvelope(specId) },
+        ),
       ).rejects.toBeInstanceOf(AttemptConflictError)
 
       const remaining = await readOfflineQueueAsync(specId, ctx.env)
