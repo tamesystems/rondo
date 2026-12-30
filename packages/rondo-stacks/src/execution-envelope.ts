@@ -7,84 +7,47 @@ import {
   extractTemplateRefs as tRef,
   type TemplateTokenRef,
 } from './binding-refs.ts'
+import {
+  DEFAULT_ROLE,
+  DEFAULT_TARGET_IDENTITY,
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
+  collectSharedContextMismatches,
+  missingEnvelopeFailure,
+  readOptionalTrimmedString,
+  type ExecutionEnvelopeVerification,
+  type OfflineExecutionEnvelope,
+  type SessionExecutionEnvelope,
+  type TransactionExecutionEnvelope,
+} from './execution-envelope-verify.ts'
 import { resolveStackScope } from './scope-key.ts'
 import type {
   BindingExpr,
   OrchestrationBinding,
-  OrchestrationMode,
   StackSpec,
   TagBindingSpec,
   TransactionSpec,
   TransactionStepSpec,
 } from './spec.ts'
 
+export {
+  DEFAULT_TARGET_IDENTITY,
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
+  isOfflineExecutionEnvelope,
+  isSessionExecutionEnvelope,
+  isTransactionExecutionEnvelope,
+  verifySessionExecutionEnvelope,
+  type ExecutionEnvelopeVerification,
+  type OfflineExecutionEnvelope,
+  type SessionContextEnvelopeLike,
+  type SessionExecutionEnvelope,
+  type TransactionExecutionEnvelope,
+} from './execution-envelope-verify.ts'
+
 // Unified immutable execution envelopes built once on `SessionWorkTicket` (R6.2a / R6.4b).
 // Binds user, environment, branch/plant, host-provided target identity (e.g., Ignition connection
 // profile or AIS server target), stack ID, spec version, and contract hashes so deferred/resumed
 // work is NEVER replayed across users, environments, branches, target profiles, spec versions,
 // remapped bindings, or altered transaction plans.
-
-export const EXECUTION_ENVELOPE_SCHEMA_VERSION = 2 as const
-export const DEFAULT_TARGET_IDENTITY = 'default'
-const DEFAULT_ROLE = '*ALL'
-
-/** Canonical session execution context built once on `SessionWorkTicket` before the first `await`. */
-export interface SessionExecutionEnvelope {
-  readonly schemaVersion: typeof EXECUTION_ENVELOPE_SCHEMA_VERSION
-  readonly environment: string
-  readonly userId: string
-  readonly role?: string | undefined
-  readonly branchPlant: string
-  readonly targetIdentity: string
-  readonly specId: string
-  readonly specVersion: string
-}
-
-export interface OfflineExecutionEnvelope {
-  readonly kind: 'offline-command'
-  readonly schemaVersion: typeof EXECUTION_ENVELOPE_SCHEMA_VERSION
-  readonly environment: string
-  readonly userId: string
-  readonly role?: string | undefined
-  readonly branchPlant: string
-  readonly targetIdentity?: string | undefined
-  readonly specId: string
-  readonly specVersion: string
-  readonly bindingKey: string
-  readonly bindingHash: string
-  readonly orchestration: string
-  readonly mode: OrchestrationMode
-}
-
-export interface TransactionExecutionEnvelope {
-  readonly kind: 'transaction'
-  readonly schemaVersion: typeof EXECUTION_ENVELOPE_SCHEMA_VERSION
-  readonly environment: string
-  readonly userId: string
-  readonly role?: string | undefined
-  readonly branchPlant: string
-  readonly targetIdentity?: string | undefined
-  readonly specId: string
-  readonly specVersion: string
-  readonly transactionId: string
-  readonly planHash: string
-}
-
-export type ExecutionEnvelopeVerification =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly reasons: readonly string[]; readonly message: string }
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function readOptionalTrimmedString(value: unknown): string | undefined {
-  if (typeof value !== 'string') {
-    return undefined
-  }
-  const trimmed = value.trim()
-  return trimmed !== '' ? trimmed : undefined
-}
 
 /**
  * Resolves a deterministic host target identity binding (such as an Ignition connection profile
@@ -461,154 +424,6 @@ export function buildTransactionExecutionEnvelope(
     transactionId: options.transactionId,
     planHash: computeTransactionPlanHash(options.spec, options.transactionId, options.transaction),
   })
-}
-
-function hasNonEmptyStringFields(raw: Record<string, unknown>, keys: readonly string[]): boolean {
-  return keys.every((key) => typeof raw[key] === 'string' && raw[key].trim() !== '')
-}
-
-function hasValidOptionalString(raw: Record<string, unknown>, key: string): boolean {
-  return raw[key] === undefined || (typeof raw[key] === 'string' && raw[key].trim() !== '')
-}
-
-const SESSION_ENVELOPE_STRING_FIELDS: readonly string[] = [
-  'environment',
-  'userId',
-  'branchPlant',
-  'targetIdentity',
-  'specId',
-  'specVersion',
-]
-
-const OFFLINE_ENVELOPE_STRING_FIELDS: readonly string[] = [
-  'environment',
-  'userId',
-  'branchPlant',
-  'specId',
-  'specVersion',
-  'bindingKey',
-  'bindingHash',
-  'orchestration',
-]
-
-const TX_ENVELOPE_STRING_FIELDS: readonly string[] = [
-  'environment',
-  'userId',
-  'branchPlant',
-  'specId',
-  'specVersion',
-  'transactionId',
-  'planHash',
-]
-
-/** Validates a deserialized `SessionExecutionEnvelope` shape. */
-export function isSessionExecutionEnvelope(raw: unknown): raw is SessionExecutionEnvelope {
-  if (!isPlainRecord(raw)) {
-    return false
-  }
-  return (
-    raw['schemaVersion'] === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
-    hasNonEmptyStringFields(raw, SESSION_ENVELOPE_STRING_FIELDS) &&
-    hasValidOptionalString(raw, 'role')
-  )
-}
-
-/** Validates a deserialized `OfflineExecutionEnvelope` shape. */
-export function isOfflineExecutionEnvelope(raw: unknown): raw is OfflineExecutionEnvelope {
-  if (!isPlainRecord(raw)) {
-    return false
-  }
-  return (
-    raw['kind'] === 'offline-command' &&
-    raw['schemaVersion'] === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
-    hasNonEmptyStringFields(raw, OFFLINE_ENVELOPE_STRING_FIELDS) &&
-    hasValidOptionalString(raw, 'targetIdentity') &&
-    hasValidOptionalString(raw, 'role') &&
-    (raw['mode'] === 'mutation' || raw['mode'] === 'query')
-  )
-}
-
-/** Validates a deserialized `TransactionExecutionEnvelope` shape. */
-export function isTransactionExecutionEnvelope(raw: unknown): raw is TransactionExecutionEnvelope {
-  if (!isPlainRecord(raw)) {
-    return false
-  }
-  return (
-    raw['kind'] === 'transaction' &&
-    raw['schemaVersion'] === EXECUTION_ENVELOPE_SCHEMA_VERSION &&
-    hasNonEmptyStringFields(raw, TX_ENVELOPE_STRING_FIELDS) &&
-    hasValidOptionalString(raw, 'targetIdentity') &&
-    hasValidOptionalString(raw, 'role')
-  )
-}
-
-export type SessionContextEnvelopeLike = Pick<
-  SessionExecutionEnvelope,
-  'environment' | 'userId' | 'branchPlant' | 'specId' | 'specVersion'
-> & { readonly targetIdentity?: string | undefined; readonly role?: string | undefined }
-
-function collectSharedContextMismatches(
-  persisted: SessionContextEnvelopeLike,
-  expected: SessionExecutionEnvelope,
-): string[] {
-  const reasons: string[] = []
-  if (persisted.environment !== expected.environment) {
-    reasons.push(`environment (${persisted.environment} != ${expected.environment})`)
-  }
-  if (persisted.userId !== expected.userId) {
-    reasons.push(`user (${persisted.userId} != ${expected.userId})`)
-  }
-  const persistedRole = readOptionalTrimmedString(persisted.role) ?? DEFAULT_ROLE
-  const expectedRole = readOptionalTrimmedString(expected.role) ?? DEFAULT_ROLE
-  if (persistedRole !== expectedRole) {
-    reasons.push(`role (${persistedRole} != ${expectedRole})`)
-  }
-  if (persisted.branchPlant !== expected.branchPlant) {
-    reasons.push(`branch (${persisted.branchPlant} != ${expected.branchPlant})`)
-  }
-  const persistedTarget = persisted.targetIdentity ?? DEFAULT_TARGET_IDENTITY
-  if (persistedTarget !== expected.targetIdentity) {
-    reasons.push(`target (${persistedTarget} != ${expected.targetIdentity})`)
-  }
-  if (persisted.specId !== expected.specId) {
-    reasons.push(`stack (${persisted.specId} != ${expected.specId})`)
-  }
-  if (persisted.specVersion !== expected.specVersion) {
-    reasons.push(`spec version (${persisted.specVersion} != ${expected.specVersion})`)
-  }
-  return reasons
-}
-
-function missingEnvelopeFailure(noun: string): ExecutionEnvelopeVerification {
-  return {
-    ok: false,
-    reasons: ['missing execution envelope'],
-    message: `Paused ${noun} (not-sent): missing persisted execution envelope. Verify in JD Edwards before discarding or re-entering.`,
-  }
-}
-
-/**
- * Verifies that a persisted session execution envelope (on a single-mutation checkpoint,
- * bulk ledger, transaction run, or offline command) matches the live `SessionWorkTicket.envelope`.
- */
-export function verifySessionExecutionEnvelope(options: {
-  readonly persisted: SessionContextEnvelopeLike | undefined
-  readonly currentEnvelope: SessionExecutionEnvelope
-  readonly noun?: string | undefined
-}): ExecutionEnvelopeVerification {
-  const noun = options.noun ?? 'record'
-  if (options.persisted === undefined) {
-    return missingEnvelopeFailure(noun)
-  }
-  const reasons = collectSharedContextMismatches(options.persisted, options.currentEnvelope)
-  if (reasons.length > 0) {
-    return {
-      ok: false,
-      reasons,
-      message: `Paused ${noun} (not-sent): execution context mismatch (${reasons.join(', ')}).`,
-    }
-  }
-  return { ok: true }
 }
 
 /**

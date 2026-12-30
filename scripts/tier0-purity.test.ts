@@ -109,7 +109,7 @@ describe('Tier-0 purity escape hatches fail closed', () => {
   })
 
   it('passes every currently pinned Tier-0 kernel cleanly', () => {
-    expect(loadTier0Manifest().kernels).toHaveLength(23)
+    expect(loadTier0Manifest().kernels).toHaveLength(24)
     expect(checkTier0Purity()).toEqual([])
   })
 })

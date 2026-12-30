@@ -1442,7 +1442,57 @@ const COLLECTIONS_DECISION_SAMPLES: Readonly<Record<string, SamplePair>> = {
   ],
 }
 
+const SESSION_EXECUTION_ENVELOPE = {
+  schemaVersion: 2,
+  environment: 'PROD',
+  userId: 'operator',
+  role: 'SHIPPING',
+  branchPlant: '30',
+  targetIdentity: 'ais-east',
+  specId: 'shipping',
+  specVersion: '4',
+}
+
+const EXECUTION_ENVELOPE_VERIFY_SAMPLES: Readonly<Record<string, SamplePair>> = {
+  readOptionalTrimmedString: [[' SHIPPING '], [42]],
+  isSessionExecutionEnvelope: [[SESSION_EXECUTION_ENVELOPE], [{ schemaVersion: 1 }]],
+  isOfflineExecutionEnvelope: [
+    [
+      {
+        ...SESSION_EXECUTION_ENVELOPE,
+        kind: 'offline-command',
+        bindingKey: 'ship',
+        bindingHash: 'binding-hash',
+        orchestration: 'ShipOrder',
+        mode: 'mutation',
+      },
+    ],
+    [{ ...SESSION_EXECUTION_ENVELOPE, kind: 'offline-command' }],
+  ],
+  isTransactionExecutionEnvelope: [
+    [
+      {
+        ...SESSION_EXECUTION_ENVELOPE,
+        kind: 'transaction',
+        transactionId: 'ship',
+        planHash: 'plan',
+      },
+    ],
+    [{ ...SESSION_EXECUTION_ENVELOPE, kind: 'transaction', planHash: '' }],
+  ],
+  collectSharedContextMismatches: [
+    [{ ...SESSION_EXECUTION_ENVELOPE }, SESSION_EXECUTION_ENVELOPE],
+    [{ ...SESSION_EXECUTION_ENVELOPE, branchPlant: '40' }, SESSION_EXECUTION_ENVELOPE],
+  ],
+  missingEnvelopeFailure: [['record'], ['transaction']],
+  verifySessionExecutionEnvelope: [
+    [{ persisted: { ...SESSION_EXECUTION_ENVELOPE }, currentEnvelope: SESSION_EXECUTION_ENVELOPE }],
+    [{ persisted: undefined, currentEnvelope: SESSION_EXECUTION_ENVELOPE }],
+  ],
+}
+
 const TIER0_PURITY_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePair>>>> = {
+  'rondo-stacks:execution-envelope-verify': EXECUTION_ENVELOPE_VERIFY_SAMPLES,
   'jde-wire:servlet-evidence': SERVLET_EVIDENCE_SAMPLES,
   'durable-effects:canonical-json': CANONICAL_JSON_SAMPLES,
   'rondo-stacks:collections-decision': COLLECTIONS_DECISION_SAMPLES,

@@ -421,7 +421,7 @@ describe('confidence report (R8-P5)', () => {
     expect(reportA.journeys.items.map((item) => item.id)).toEqual([...REQUIRED_JOURNEY_IDS])
 
     expect(reportA.tier0.status).toBe('passed')
-    expect(reportA.tier0.kernelCount).toBe(23)
+    expect(reportA.tier0.kernelCount).toBe(24)
     expect(reportA.tier0.survived).toBe(0)
     expect(reportA.tier0.caughtPct).toBe(100)
     expect(reportA.tier0.z3Status).toBe('retired')

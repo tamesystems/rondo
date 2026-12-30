@@ -207,6 +207,14 @@
       "guarantee": "safe-effects"
     },
     {
+      "id": "rondo-stacks:execution-envelope-verify",
+      "file": "packages/rondo-stacks/src/execution-envelope-verify.ts",
+      "owner": "rondo-stacks",
+      "tests": ["packages/rondo-stacks/src/execution-envelope-verify.test.ts"],
+      "tier": 0,
+      "guarantee": "safe-effects"
+    },
+    {
       "id": "jde-orchestrator:scenario-count",
       "file": "packages/jde-orchestrator/src/scenario-count.ts",
       "owner": "jde-orchestrator",
