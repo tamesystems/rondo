@@ -628,7 +628,7 @@ export function buildCheckweigherSpcMonitorStack(existingIds: ReadonlySet<string
       },
     },
     initialState: {
-      branchPlant: '00030',
+      branchPlant: '30',
       workCenter: 'LINE-02',
       lineWeightStream: '',
       dockPortalEpc: '',

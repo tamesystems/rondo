@@ -424,7 +424,7 @@ export function buildCustomerOnboardingStack(existingIds: ReadonlySet<string>): 
       alphaName: '',
       taxId: '',
       searchType: 'C',
-      branchPlant: '00030',
+      branchPlant: '30',
       creditLimit: 25000,
       creditMessage: '1',
       paymentTerms: 'N30',
@@ -1301,9 +1301,9 @@ function buildCycleCountDetailCard(): StackCard {
           {
             id: 'f-adj-reason',
             kind: 'select',
-            label: 'Adjustment Reason Code (41/RC)',
+            label: 'Adjustment Reason Code (42/RC)',
             stateKey: 'reasonCode',
-            udc: { sy: '41', rt: 'RC' },
+            udc: { sy: '42', rt: 'RC' },
             options: [
               { value: 'CC', label: 'CC — Cycle Count Variance' },
               { value: 'DM', label: 'DM — Damaged Stock' },
@@ -1497,7 +1497,7 @@ export function buildCycleCountApprovalStack(existingIds: ReadonlySet<string>): 
       },
     },
     initialState: {
-      branchPlant: '00030',
+      branchPlant: '30',
       cycleCategory: 'A-MOVERS',
       varianceRows: [],
       selectedVariance: {},

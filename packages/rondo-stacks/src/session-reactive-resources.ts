@@ -796,6 +796,14 @@ function trackMetadataHydration(
   )
 }
 
+function formatUdcOptionLabel(code: string, description: string): string {
+  if (code.trim() === '') {
+    const cleanDesc = description.trim()
+    return cleanDesc === '' || cleanDesc === '.' ? '(Blank)' : `Blank — ${cleanDesc}`
+  }
+  return description === code ? code : `${code} — ${description}`
+}
+
 export function hydrateSessionCardServices(
   port: SessionReactiveResourcesPort,
   spec: StackSpec,
@@ -834,7 +842,7 @@ export function hydrateSessionCardServices(
         const opts = await fetchUdcOptions(e1.client, udc.sy, udc.rt)
         return opts.map((opt) => ({
           value: opt.code,
-          label: opt.description === opt.code ? opt.code : `${opt.code} — ${opt.description}`,
+          label: formatUdcOptionLabel(opt.code, opt.description),
         }))
       }),
       { valueKey, errorKey, errorPrefix: udcLabel, headline: udcLabel },

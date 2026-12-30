@@ -1271,7 +1271,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     category: 'Ignition HMI',
     icon: 'alert',
     description:
-      'Gloved-hand HMI scrap entry with live JDE F0005 UDC 41/RC reason codes, zero-allowed quantity stepper, and PLC line context.',
+      'Gloved-hand HMI scrap entry with live JDE F0005 UDC 42/RC reason codes, zero-allowed quantity stepper, and PLC line context.',
     build: buildIgnitionScrapReportingStack,
   },
   {

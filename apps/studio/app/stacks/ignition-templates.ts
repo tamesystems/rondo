@@ -184,7 +184,7 @@ export function buildIgnitionWoCompletionStack(existingIds: ReadonlySet<string>)
 
 /**
  * MES Template 2: Production Scrap & Reason Reporting.
- * Uses live JDE `F0005` UDC reason codes (`41/RC`), allows quantity `0`, and reads PLC shift/line context.
+ * Uses live JDE `F0005` UDC reason codes (`42/RC`), allows quantity `0`, and reads PLC shift/line context.
  */
 export function buildIgnitionScrapReportingStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
@@ -194,7 +194,7 @@ export function buildIgnitionScrapReportingStack(existingIds: ReadonlySet<string
       title: 'Production Scrap & Reason Reporting',
       subtitle: 'Report floor scrap with live JDE F0005 UDC reason codes and line context',
       description:
-        'Gloved-hand Ignition HMI scrap entry where 0 is a valid count, reason codes come live from JDE UDC 41/RC, and line status is read from PLC tags.',
+        'Gloved-hand Ignition HMI scrap entry where 0 is a valid count, reason codes come live from JDE UDC 42/RC, and line status is read from PLC tags.',
       targets: ['ignition'],
     },
     tags: {
@@ -275,10 +275,10 @@ export function buildIgnitionScrapReportingStack(existingIds: ReadonlySet<string
               {
                 id: 'f-reason',
                 kind: 'select',
-                label: 'Scrap Reason Code (UDC 41/RC)',
+                label: 'Scrap Reason Code (UDC 42/RC)',
                 stateKey: 'reasonCode',
                 required: true,
-                udc: { sy: '41', rt: 'RC' },
+                udc: { sy: '42', rt: 'RC' },
                 options: [
                   { value: 'DMG', label: 'DMG — Surface Damage' },
                   { value: 'DIM', label: 'DIM — Out of Tolerance' },

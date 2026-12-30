@@ -48,8 +48,8 @@ Feature: Cycle Count Launch, Floor Entry, and Electronic Variance Approval
   So that we eliminate multi-screen JDE navigation and hand-carried adjustment forms.
 
   Background:
-    Given the user is signed in with branch plant "00030"
-    And live JDE UDCs are loaded for reason codes "41/RC"
+    Given the user is signed in with branch plant "30"
+    And live JDE UDCs are loaded for reason codes "42/RC"
 
   @supported @template:ba-cycle-count-approval
   Scenario: Planner launches a new cycle count in one click
@@ -94,7 +94,7 @@ Feature: Cycle Count Launch, Floor Entry, and Electronic Variance Approval
 
 - **Reference Persona:** Mid-size chemical or industrial distributor onboarding new customers and items with a lean ERP administration team.
 - **Target Operational Outcome:** Manual customer or supplier setup requires navigating 4–6 JDE applications (`P01012` Address Book, `P03013` Customer Master, Billing Instructions, Credit Limits, Category Codes) with frequent copy/paste errors. Guided front-end forms backed by Orchestrator standardize duplicate checks, enforce UDC/Tax ID rules, and let sales ops submit clean account requests without emailing spreadsheets.
-- **JDE Footprint:** `P01012` / `F0101` (Address Book), `P03013` / `F03012` (Customer Master), `P0401` (Supplier Master), `P4101` / `P41026` (Item Master), `F0005` (UDCs: `01/ST`, `00/CR`, `01/01`).
+- **JDE Footprint:** `P01012` / `F0101` (Address Book), `P03013` / `F03012` (Customer Master), `P0401` (Supplier Master), `P4101` / `P41026` (Item Master), `F0005` (UDCs: `01/ST`, `00/CM`, `01/01`).
 - **Rondo Template:** `ba-customer-onboarding` (*Customer Onboarding Wizard*) in [`lighthouse-templates.ts`](../apps/studio/app/stacks/lighthouse-templates.ts)
 
 ```gherkin
@@ -106,7 +106,7 @@ Feature: Guided Customer Onboarding Wizard (P01012 + P03013)
 
   Background:
     Given the steward opens the "Customer Onboarding Wizard" inside an E1 Classic Page
-    And live JDE UDCs are populated for Search Type "01/ST", Credit Message "00/CR", and Payment Terms
+    And live JDE UDCs are populated for Search Type "01/ST", Credit Message "00/CM", and Payment Terms
 
   @supported @template:ba-customer-onboarding
   Scenario: Duplicate Tax ID and Alpha Name check before creation
@@ -119,7 +119,7 @@ Feature: Guided Customer Onboarding Wizard (P01012 + P03013)
 
   @supported @template:ba-customer-onboarding
   Scenario: Validated Address Book + Customer Master submission with reconciliation and welcome email
-    Given the steward completes required fields on Step 2 (Alpha Name, Search Type "C", Credit Limit, Currency "USD", Branch Plant "00030")
+    Given the steward completes required fields on Step 2 (Alpha Name, Search Type "C", Credit Limit, Currency "USD", Branch Plant "30")
     And form validation rules confirm Credit Limit is non-negative and Tax ID is present
     When the steward advances to Step 3 "Review & Create" and confirms "Create Customer in JDE"
     Then Rondo checkpoints the request and calls "ORCH_CREATE_CUSTOMER" (P01012 + P03013)
@@ -364,7 +364,7 @@ Feature: Proactive Lot Expiration and Quality Hold Management (P4108)
 
   @supported
   Scenario: Filter expiring lots and apply a Quality Quarantine lot status code
-    Given the QA specialist opens the Lot Expiration Workbench filtered to Branch Plant "00030"
+    Given the QA specialist opens the Lot Expiration Workbench filtered to Branch Plant "30"
     And rows within 14 days of expiration are highlighted in warning/danger tones via rowRules
     When the specialist selects lot "LOT-2026-081A", chooses Lot Status "Q" (Quarantine, UDC 41/L),
     adds a Media Object audit note, and confirms "Update Lot Status"

@@ -40,7 +40,7 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
       },
     },
     initialState: {
-      branchPlant: '00030',
+      branchPlant: '30',
       orderNumber: '45001',
       orderType: 'OP',
       lineNumber: '1.000',
@@ -161,7 +161,7 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
       },
     },
     initialState: {
-      branchPlant: '00030',
+      branchPlant: '30',
       orderNumber: '88201',
       orderType: 'SO',
       lineNumber: '1.000',
@@ -553,7 +553,7 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
       },
     },
     initialState: {
-      branchPlant: '00030',
+      branchPlant: '30',
       approverRemark: '',
       pendingApprovals: [],
     },
@@ -646,7 +646,7 @@ export const CORE_JDE_WORKFLOW_TEMPLATES: readonly StackSpec[] = [
       },
     },
     initialState: {
-      branchPlant: '00030',
+      branchPlant: '30',
       itemNumber: 'PUMP-400',
       location: 'A-01-01',
       quantityDelta: '-2',

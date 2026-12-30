@@ -204,6 +204,82 @@ describe('metadata hydration diagnostics & TableBlock localePrefs exports', () =
     }
   })
 
+  it('formats JDE blank UDC sentinel rows cleanly while preserving meaningful blank labels', async () => {
+    const call = vi.fn().mockResolvedValue({
+      fs_DATABROWSE_F0005: {
+        data: {
+          gridData: {
+            rowset: [
+              { F0005_KY: ' ', F0005_DL01: '                             .' },
+              { F0005_KY: '        1', F0005_DL01: 'Over Credit Limit' },
+            ],
+          },
+        },
+      },
+    })
+    const cmKey = uiStateKey.udc('00', 'CM')
+    const session = startMetadataSession(
+      {
+        kind: 'form',
+        id: 'credit',
+        fields: [
+          {
+            id: 'cm',
+            kind: 'select',
+            label: 'Credit Message',
+            stateKey: 'cm',
+            udc: { sy: '00', rt: 'CM' },
+          },
+        ],
+        actions: [],
+      },
+      call,
+    )
+    try {
+      await flushAsync()
+      expect(session.snapshot.state[cmKey]).toEqual([
+        { value: ' ', label: '(Blank)' },
+        { value: '1', label: '1 — Over Credit Limit' },
+      ])
+    } finally {
+      session.dispose()
+    }
+
+    const lotCall = vi.fn().mockResolvedValue({
+      fs_DATABROWSE_F0005: {
+        data: {
+          gridData: {
+            rowset: [{ F0005_KY: ' ', F0005_DL01: 'Released' }],
+          },
+        },
+      },
+    })
+    const lotKey = uiStateKey.udc('41', 'L')
+    const lotSession = startMetadataSession(
+      {
+        kind: 'form',
+        id: 'lot',
+        fields: [
+          {
+            id: 'lots',
+            kind: 'select',
+            label: 'Lot Status',
+            stateKey: 'lots',
+            udc: { sy: '41', rt: 'L' },
+          },
+        ],
+        actions: [],
+      },
+      lotCall,
+    )
+    try {
+      await flushAsync()
+      expect(lotSession.snapshot.state[lotKey]).toEqual([{ value: ' ', label: 'Blank — Released' }])
+    } finally {
+      lotSession.dispose()
+    }
+  })
+
   it('clears stale widget values on malformed replies and accepts a genuine zero', async () => {
     let reply: unknown = { value: 23 }
     const valueKey = uiStateKey.widget('open')
