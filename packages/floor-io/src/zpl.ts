@@ -142,9 +142,7 @@ export function sanitizeZplValue(raw: unknown): string {
 function sanitizeFieldText(value: string): string {
   return value
     .replaceAll(/[\r\n\t]+/g, ' ')
-    .replaceAll(/\p{Cc}/gu, (char) => (char.charCodeAt(0) < 32 ? '' : char))
-    .replaceAll('^', '')
-    .replaceAll('~', '')
+    .replaceAll(/[\p{Cc}^~]/gu, '')
     .trim()
 }
 
@@ -217,6 +215,11 @@ export function prepareZplLabel(
   )
   if (error !== undefined) {
     return { error }
+  }
+  // Check the assembled job: a token can complete the command or supply a custom hex marker.
+  // Without ^FH, underscores in identifiers such as LOT_5E are literal.
+  if (/\^FH/i.test(interpolated)) {
+    return { error: 'Remove ^FH from the label template to print field data literally.' }
   }
   let copies = requested
   for (const quantity of interpolated.matchAll(/\^PQ(-?\d+)/g)) {

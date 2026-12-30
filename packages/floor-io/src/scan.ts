@@ -36,10 +36,49 @@ export function evaluateScanSubmission(rawText: string, accumulateSuffix?: strin
 
 const SCAN_INPUT_MAX_CHARS = 4096
 
-// Conservative static ReDoS detector: rejects nested quantifiers (e.g. `(a+)+`, `(.*)*`,
-// `([a-z]+){2,}`), backreferences (`\1`), and lookarounds that can trigger exponential backtracking.
-const NESTED_QUANTIFIER_RE = /\([^()]*[+*][^()]*\)\s*[+*{]|\([^()]*\{[0-9]+,\}[^()]*\)\s*[+*{]/
 const BACKREFERENCE_OR_LOOKAROUND_RE = /\\[1-9]|\(\?[=!<]/
+
+function startsChoice(pattern: string, index: number): boolean {
+  const char = pattern[index]
+  return (
+    char === '|' ||
+    char === '?' ||
+    char === '+' ||
+    char === '*' ||
+    (char === '{' && /^\{\d+,/.test(pattern.slice(index)))
+  )
+}
+
+// A repeated group can backtrack through choices made anywhere inside it, even in a
+// nested group. Treat escaped characters, character classes and the ?: opener as literals.
+function hasRepeatedChoice(pattern: string): boolean {
+  const groups: number[] = []
+  let lastChoice = -1
+  let inClass = false
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i]
+    if (char === '\\') {
+      i++
+    } else if (inClass) {
+      inClass = char !== ']'
+    } else if (char === '[') {
+      inClass = true
+    } else if (char === '(') {
+      groups.push(i)
+      if (pattern.startsWith('?:', i + 1)) {
+        i += 2
+      }
+    } else if (char === ')') {
+      const start = groups.pop()
+      if (start !== undefined && lastChoice > start && /^[+*{]/.test(pattern.slice(i + 1))) {
+        return true
+      }
+    } else if (startsChoice(pattern, i)) {
+      lastChoice = i
+    }
+  }
+  return false
+}
 
 /**
  * Validates a declarative scan rule regular expression pattern before linting or matching.
@@ -51,8 +90,8 @@ export function validateScanRulePattern(pattern: string): string | undefined {
   if (pattern.length > SCAN_PATTERN_MAX_CHARS) {
     return `Scan rule regex exceeds ${SCAN_PATTERN_MAX_CHARS} characters.`
   }
-  if (NESTED_QUANTIFIER_RE.test(pattern)) {
-    return 'Scan rule regex contains nested quantifiers that risk catastrophic backtracking.'
+  if (hasRepeatedChoice(pattern)) {
+    return 'Remove nested quantifiers or alternatives from repeated scan rule groups.'
   }
   if (BACKREFERENCE_OR_LOOKAROUND_RE.test(pattern)) {
     return 'Scan rule regex may not use backreferences or lookarounds.'

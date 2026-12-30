@@ -43,6 +43,12 @@ const zpl = renderZplLabel(
 
 Use `prepareZplLabel(template, values, copies)` to get the rendered ZPL and effective copy count together. A literal `^PQ` quantity takes precedence and must be from 1 through 50. Without a literal quantity, requested numeric copies are rounded down and clamped to that range. Preparation returns an `error` for an out-of-range literal or unsupported input. The string-only `renderZplLabel` helper throws a RangeError for these preparation errors.
 
-Record lookup uses own properties and canonical array indices such as `items.0.name`. Missing paths, empty segments, inherited properties, and noncanonical array indices such as `01` render as an empty string. Printable Unicode is preserved. Runs of carriage returns, line feeds, and tabs become a space. All other C0 controls, including the barcode group separator, are removed along with ZPL command prefixes.
+Record lookup uses own properties and canonical array indices such as `items.0.name`. Missing paths, empty segments, inherited properties, and noncanonical array indices such as `01` render as an empty string. Printable Unicode is preserved. Runs of carriage returns, line feeds, and tabs become a space. Substitutions remove all remaining Unicode control characters, including the barcode group separator, DEL and C1 controls, along with the ZPL command prefixes `^` and `~`.
+
+Use trusted templates with the standard ZPL command prefixes and place placeholders in plain field data. Preparation rejects `^FH` anywhere in the assembled label, including forms with a custom hex marker. This keeps values such as `LOT_5E` literal. Standalone `sanitizeZplValue` also preserves those underscores, so use it only with hex decoding off.
 
 Null and undefined fields render as blank. Strings, numbers, booleans and JSON-serializable records and arrays are supported. Standalone `sanitizeZplValue` returns an empty string for unsupported values, including BigInt, symbols and cyclic data. Standalone `clampLabelCopies` returns one for unsupported copy inputs.
+
+## Scan rule patterns
+
+`validateScanRulePattern` rejects repeated groups containing alternation or variable-length quantifiers, even through nested groups. Use a character class for single-character alternatives or separate scan rules for different formats. Classification skips rejected patterns before matching a scan.

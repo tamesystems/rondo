@@ -1,3 +1,4 @@
+import * as fc from 'fast-check'
 import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
 
 import {
@@ -63,6 +64,52 @@ describe('Zebra ZPL rendering and sanitization', () => {
       const expected = [9, 10, 13].includes(code) ? 'é 碼' : 'é碼'
       expect(sanitizeZplValue('é' + String.fromCharCode(code) + '碼')).toBe(expected)
     }
+  })
+
+  it('removes DEL and every C1 control from field values and labels', () => {
+    for (let code = 0x7f; code <= 0x9f; code++) {
+      const lot = 'é' + String.fromCharCode(code) + '碼'
+      expect(sanitizeZplValue(lot), code.toString(16)).toBe('é碼')
+      expect(renderZplLabel('^FD{{lot}}^FS', { lot })).toBe('^FDé碼^FS')
+    }
+  })
+
+  it('refuses hex decoding even with a custom marker or a command assembled by substitution', () => {
+    const error = 'Remove ^FH from the label template to print field data literally.'
+    const fields = { command: 'F~H', data: '_5EFS_7eJR_0A_00!5EFS' }
+    for (const template of [
+      '^XA^FH^FD{{data}}^FS^XZ',
+      '^FH!^FD{{data}}^FS',
+      '^{{command}}_^FD{{data}}^FS',
+      '^FH^FD_5EFS^FS',
+    ]) {
+      expect(prepareZplLabel(template, fields)).toEqual({ error })
+      expect(() => renderZplLabel(template, fields)).toThrow(error)
+    }
+    expect(renderZplLabel('^FD{{data}}^FS', { data: '^FHLOT_5E' })).toBe('^FDFHLOT_5E^FS')
+  })
+
+  it('keeps generated field data literal, control-free and idempotent in both label builders', async () => {
+    const fragment = fc.oneof(
+      fc.string({ unit: 'binary', maxLength: 12 }),
+      fc.integer({ min: 0, max: 31 }).map((code) => String.fromCharCode(code)),
+      fc.integer({ min: 127, max: 159 }).map((code) => String.fromCharCode(code)),
+      fc.constantFrom('^', '~', '^FH', '碼', '', '\r\n\t'),
+      fc.integer({ min: 0, max: 255 }).map((byte) => '_' + byte.toString(16).padStart(2, '0')),
+    )
+    await fc.assert(
+      fc.property(fc.array(fragment), (parts) => {
+        const value = parts.join('')
+        const clean = sanitizeZplValue(value)
+        expect(clean).not.toMatch(/[\p{Cc}^~]/u)
+        expect(sanitizeZplValue(clean)).toBe(clean)
+        const template = '^XA^FD{{value}}^FS^XZ'
+        const zpl = `^XA^FD${clean}^FS^XZ`
+        expect(renderZplLabel(template, { value })).toBe(zpl)
+        expect(prepareZplLabel(template, () => value)).toEqual({ zpl, copies: 1 })
+      }),
+      { numRuns: 300 },
+    )
   })
 
   it('renders a blank for empty, noncanonical and inherited array-index segments', () => {
