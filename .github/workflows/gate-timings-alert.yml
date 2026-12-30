@@ -1,0 +1,84 @@
+name: Slow gate alert
+
+# R11.5: when a gate is over its docs/verifiability/gate-budgets.json limit for consecutive windows,
+# this keeps one open issue that names it. It never runs on a pull request, so it can't fail one.
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: gate-timings-alert
+
+jobs:
+  alert:
+    name: Report slow gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
+        with:
+          node-version: 24.22.1
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
+      # ci.yml saves these. The key never matches exactly, so each restores the newest on main.
+      - name: Restore Linux gate timings
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .verifiability-cache/timings-history
+          key: gate-timings-Linux-newest
+          restore-keys: gate-timings-Linux-
+          enableCrossOsArchive: true
+      - name: Restore Windows gate timings
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .verifiability-cache/timings-history
+          key: gate-timings-Windows-newest
+          restore-keys: gate-timings-Windows-
+          enableCrossOsArchive: true
+      - name: Compare timings with their budgets
+        run: |
+          node scripts/check-timings.ts --alert-only --json \
+            --dir=.verifiability-cache/timings-history > "$RUNNER_TEMP/timings.json"
+      - name: Open or update the slow gate issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > "$RUNNER_TEMP/report.mjs" <<'NODE'
+          import { execFileSync } from 'node:child_process'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const title = 'Slow gate alert: verification gates over budget'
+          const temp = process.env.RUNNER_TEMP
+          const repo = ['--repo', process.env.GITHUB_REPOSITORY]
+          const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8' })
+          const report = JSON.parse(readFileSync(join(temp, 'timings.json'), 'utf8'))
+          if (report.recordCount === 0) {
+            console.log('::warning title=Slow gate alert::No gate timings were found, so nothing was checked.')
+          }
+          if (report.alerts.length === 0) {
+            console.log(`No gate is over budget in ${report.recordCount} timing records.`)
+            process.exit(0)
+          }
+          const lines = report.alerts.map((alert) => `- \`${alert.dedupeKey}\`: ${alert.summary}`)
+          const bodyFile = join(temp, 'issue.md')
+          writeFileSync(
+            bodyFile,
+            `These gates were over budget for ${report.consecutiveWindows} windows of ${report.windowSize} runs in a row:\n\n${lines.join('\n')}\n\nClose this with a linked speedup or a lead-approved change to docs/verifiability/gate-budgets.json. Dropping evidence isn't a speedup.\n`,
+          )
+          const open = JSON.parse(
+            gh('issue', 'list', ...repo, '--state', 'open', '--limit', '1000', '--json', 'number,title'),
+          ).find((issue) => issue.title === title)
+          if (open === undefined) {
+            gh('issue', 'create', ...repo, '--title', title, '--body-file', bodyFile)
+          } else {
+            gh('issue', 'edit', String(open.number), ...repo, '--body-file', bodyFile)
+          }
+          NODE
+          node "$RUNNER_TEMP/report.mjs"

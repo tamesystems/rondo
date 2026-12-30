@@ -114,6 +114,8 @@ jobs:
           }
           writeFileSync(resolve(outDir, 'SHA256SUMS'), `${checksumLines.join('\n')}\n`)
           NODE
+      - name: Add a CycloneDX SBOM to the release artifacts
+        run: node scripts/generate-sbom.ts --out=release-artifacts/sbom.cdx.json
       - name: Upload signed release artifact with SHA-256
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

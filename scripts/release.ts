@@ -51,6 +51,8 @@ export interface Request {
 
 const RELEASE_BRANCH = 'main'
 export const COPY_SETTING = 'E1_PAGES_RELEASE_COPY_DIR'
+/** Files built elsewhere that this release also delivers, such as an EAS `.apk` or package `.tgz`. */
+const ARTIFACTS_SETTING = 'E1_RELEASE_ARTIFACTS'
 const BUMPS: readonly Bump[] = ['patch', 'minor', 'major']
 const USAGE = `Usage: pnpm release [patch|minor|major] [--rc] [--dry-run] [--no-copy]
        pnpm release finish [--no-copy]
@@ -62,6 +64,8 @@ const USAGE = `Usage: pnpm release [patch|minor|major] [--rc] [--dry-run] [--no-
   --dry-run  run the checks and show the release; nothing is tagged, built, packaged, or copied
   --no-copy  release without the backed-up copy that ${COPY_SETTING} names
   finish     complete a release that stopped after its tag: build, package, and copy it
+
+Set ${ARTIFACTS_SETTING} to the comma-separated paths of other files this release delivers (.apk, .aab, .tgz, .modl, .zip). The release stops if one is missing.
 
 With no arguments, shows where things stand and what each choice would make.`
 
@@ -620,7 +624,25 @@ function classifyReleaseArtifact(filePath: string): ReleaseEvidenceArtifact['kin
   return 'other'
 }
 
-/** Builds a verifiable artifact-SHA256 → M1–M11 evidence manifest for a release (R13.C1). */
+/** The files `ARTIFACTS_SETTING` names, as absolute paths; each must exist and be deliverable. */
+function declaredArtifacts(tools: Tools): readonly string[] {
+  const names = (tools.env[ARTIFACTS_SETTING] ?? '').split(',').map((name) => name.trim())
+  return names.filter(Boolean).map((name) => {
+    const path = resolve(tools.root, name)
+    if (!existsSync(path)) {
+      throw new Error(`${name}, which ${ARTIFACTS_SETTING} says this release delivers, is missing.`)
+    }
+    if (!statSync(path).isFile() || classifyReleaseArtifact(path) === 'other') {
+      throw new Error(`${name}, named by ${ARTIFACTS_SETTING}, is not a release artifact.`)
+    }
+    return path
+  })
+}
+
+/**
+ * Builds a verifiable artifact-SHA256 → M1–M11 evidence manifest for a release (R13.C1). Every path
+ * must exist: an artifact left out silently would ship without evidence.
+ */
 export function buildReleaseEvidenceManifest(options: {
   readonly root: string
   readonly version: string
@@ -628,14 +650,20 @@ export function buildReleaseEvidenceManifest(options: {
   readonly artifactPaths: readonly string[]
   readonly generatedAt?: string | undefined
 }): ReleaseEvidenceManifest {
-  const artifacts: ReleaseEvidenceArtifact[] = options.artifactPaths
-    .filter((p) => existsSync(p))
-    .map((p) => ({
+  if (options.artifactPaths.length === 0) {
+    throw new Error(`Release ${options.version} has no artifacts to list in its evidence manifest.`)
+  }
+  const artifacts = options.artifactPaths.map((p): ReleaseEvidenceArtifact => {
+    if (!existsSync(p)) {
+      throw new Error(`Release artifact ${relative(options.root, p)} is missing.`)
+    }
+    return {
       path: relative(options.root, p).replaceAll('\\', '/'),
       kind: classifyReleaseArtifact(p),
       sha256: sha256(p),
       bytes: statSync(p).size,
-    }))
+    }
+  })
   const evidencePath = join(options.root, 'docs', 'verifiability', 'guarantee-evidence.json')
   let guaranteesCovered: string[] = []
   let guaranteeEvidenceSha256: string | undefined
@@ -715,6 +743,7 @@ function saveQualifiedArtifactReceipt(
   commit: string,
   version: string,
   zip: string,
+  declared: readonly string[],
   modlPath?: string,
   requireModl = false,
 ): void {
@@ -741,6 +770,10 @@ function saveQualifiedArtifactReceipt(
         ...(modlPath !== undefined
           ? { modlName: basename(modlPath), modlSha256: sha256(modlPath) }
           : {}),
+        declaredArtifacts: declared.map((artifact) => ({
+          path: relative(root, artifact).replaceAll('\\', '/'),
+          sha256: sha256(artifact),
+        })),
       },
       null,
       2,
@@ -775,6 +808,55 @@ function readQualifiedModlPath(root: string, commit: string, version: string): s
     )
   }
   return modlPath
+}
+
+/** The declared artifacts this release was qualified with, refused if any is missing or changed. */
+function readQualifiedArtifacts(root: string, commit: string, version: string): readonly string[] {
+  const parsed = JSON.parse(readFileSync(qualifiedArtifactFilePath(root, commit), 'utf8')) as {
+    readonly commit?: unknown
+    readonly version?: unknown
+    readonly declaredArtifacts?: unknown
+  }
+  const entries = parsed.declaredArtifacts
+  if (parsed.commit !== commit || parsed.version !== version || !Array.isArray(entries)) {
+    throw new Error(`The qualified artifact receipt doesn't describe ${version} at this commit.`)
+  }
+  return entries.map((entry: { readonly path?: unknown; readonly sha256?: unknown } | null) => {
+    if (typeof entry?.path !== 'string' || typeof entry.sha256 !== 'string') {
+      throw new Error(`The qualified artifact receipt for ${version} is malformed.`)
+    }
+    const path = resolve(root, entry.path)
+    if (!existsSync(path) || sha256(path) !== entry.sha256) {
+      throw new Error(`Release artifact ${entry.path} is missing or changed since qualification.`)
+    }
+    return path
+  })
+}
+
+/** Everything a release delivers: its zip, its Ignition module, then the declared artifacts. */
+function deliveredArtifacts(
+  tools: Tools,
+  version: string,
+  commit: string,
+  zip: string,
+): { readonly paths: readonly string[]; readonly hasModl: boolean } {
+  const modlPath = readQualifiedModlPath(tools.root, commit, version)
+  if (tools.env['E1_RELEASE_WITH_IGNITION'] === '1' && modlPath === undefined) {
+    throw new Error(
+      `Release qualification admission failed: E1_RELEASE_WITH_IGNITION=1 requires a qualified Ignition .modl artifact receipt for ${version}.`,
+    )
+  }
+  const qualified = readQualifiedArtifacts(tools.root, commit, version)
+  const unqualified = declaredArtifacts(tools).find((path) => !qualified.includes(path))
+  if (unqualified !== undefined) {
+    throw new Error(
+      `${relative(tools.root, unqualified)} was not qualified with ${version}. Release a new version to deliver it.`,
+    )
+  }
+  return {
+    paths: [zip, ...(modlPath === undefined ? [] : [modlPath]), ...qualified],
+    hasModl: modlPath !== undefined,
+  }
 }
 
 function verifyPreExistingReleaseZip(
@@ -831,7 +913,8 @@ function writeAndAdmitQualificationStatement(options: {
   readonly tools: Tools
   readonly version: string
   readonly commit: string
-  readonly zip: string
+  readonly artifactPaths: readonly string[]
+  readonly hasModl: boolean
   readonly gateReceipts: readonly QualificationGateReceipt[]
 }): void {
   const evidencePath = join(options.tools.root, 'docs', 'verifiability', 'guarantee-evidence.json')
@@ -841,28 +924,15 @@ function writeAndAdmitQualificationStatement(options: {
     )
   }
   const checkSteps = steps(options.tools.root).checks
-  const artifactPaths = [options.zip]
-  const ignitionRequired = options.tools.env['E1_RELEASE_WITH_IGNITION'] === '1'
-  const qualifiedModlPath = readQualifiedModlPath(
-    options.tools.root,
-    options.commit,
-    options.version,
-  )
-  if (ignitionRequired && qualifiedModlPath === undefined) {
-    throw new Error(
-      `Release qualification admission failed: E1_RELEASE_WITH_IGNITION=1 requires a qualified Ignition .modl artifact receipt for ${options.version}.`,
-    )
-  }
   const requiredGateIds = checkSteps.map((step) => step.id)
-  if (qualifiedModlPath !== undefined) {
-    artifactPaths.push(qualifiedModlPath)
+  if (options.hasModl) {
     requiredGateIds.push('ignition-modl-build')
   }
   const statement = buildQualificationStatement({
     root: options.tools.root,
     version: options.version,
     commit: options.commit,
-    artifactPaths,
+    artifactPaths: options.artifactPaths,
     gateReceipts: options.gateReceipts,
   })
   const signing = readReleaseSigningEnv(options.tools.env)
@@ -903,17 +973,26 @@ function writeReleaseManifestAndAdmit(options: {
   readonly zip: string
   readonly gateReceipts: readonly QualificationGateReceipt[]
 }): void {
+  const { tools, version, commit, zip, gateReceipts } = options
+  const { paths: artifactPaths, hasModl } = deliveredArtifacts(tools, version, commit, zip)
   const manifest = buildReleaseEvidenceManifest({
-    root: options.tools.root,
-    version: options.version,
-    commit: options.commit,
-    artifactPaths: [options.zip],
+    root: tools.root,
+    version,
+    commit,
+    artifactPaths,
   })
   writeReleaseEvidenceManifest(
     manifest,
-    join(options.tools.root, 'release', 'release-evidence-manifest.json'),
+    join(tools.root, 'release', 'release-evidence-manifest.json'),
   )
-  writeAndAdmitQualificationStatement(options)
+  writeAndAdmitQualificationStatement({
+    tools,
+    version,
+    commit,
+    artifactPaths,
+    hasModl,
+    gateReceipts,
+  })
 }
 
 function copyAndAdvise(
@@ -1091,7 +1170,7 @@ function canStandAfterPublishFailure(options: {
 }
 
 function persistReleaseReceipts(options: {
-  readonly root: string
+  readonly tools: Tools
   readonly commit: string
   readonly version: string
   readonly zip: string
@@ -1104,12 +1183,13 @@ function persistReleaseReceipts(options: {
     options.modlPath,
     options.commit,
   )
-  saveGateReceipts(options.root, options.commit, finalReceipts)
+  saveGateReceipts(options.tools.root, options.commit, finalReceipts)
   saveQualifiedArtifactReceipt(
-    options.root,
+    options.tools.root,
     options.commit,
     options.version,
     options.zip,
+    declaredArtifacts(options.tools),
     options.modlPath,
     options.ignitionRequired,
   )
@@ -1144,7 +1224,7 @@ function publishTaggedRelease(options: {
     })
     publishCompleted = true
     const finalReceipts = persistReleaseReceipts({
-      root: tools.root,
+      tools,
       commit,
       version,
       zip: published.zip,
@@ -1175,7 +1255,7 @@ function publishTaggedRelease(options: {
     if (canStand) {
       try {
         persistReleaseReceipts({
-          root: tools.root,
+          tools,
           commit,
           version,
           zip: savedZip,
@@ -1198,6 +1278,8 @@ function publishTaggedRelease(options: {
 
 function makeRelease(tools: Tools, request: Request, bump: Bump): number {
   const directory = copyTarget(tools, request)
+  // Checked again when the release is qualified; this stops a wrong path before the long checks.
+  declaredArtifacts(tools)
   const repository = readRepository(tools)
   const version = nextVersion(repository.versions, bump, request.candidate)
   const taken = alreadyReleased(repository.atHead, version)
@@ -1285,7 +1367,15 @@ function verifyIgnitionFinishQualification(options: {
     const built = publish(tools, version, commit)
     zip = built.zip
     gateReceipts = appendModlBuildReceipt(gateReceipts, built.modlPath, commit)
-    saveQualifiedArtifactReceipt(tools.root, commit, version, zip, built.modlPath, ignitionRequired)
+    saveQualifiedArtifactReceipt(
+      tools.root,
+      commit,
+      version,
+      zip,
+      declaredArtifacts(tools),
+      built.modlPath,
+      ignitionRequired,
+    )
   }
   if (savedReceipts === undefined || gateReceipts !== savedReceipts) {
     saveGateReceipts(tools.root, commit, gateReceipts)

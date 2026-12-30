@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
@@ -9,8 +9,9 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test'
+import { delimiter, join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import { parse } from 'yaml'
 
 import {
   BUILD_RECEIPT_ENV_VAR,
@@ -110,6 +111,14 @@ describe('unified executable check registry', () => {
     expect(releaseCheckIds).toContain('ignition-cas-conformance')
     expect(releaseCheckIds).toContain('mutation-changed')
     expect(releaseCheckIds).toContain('tier0-ast-mutation-changed')
+    expect(releaseCheckIds).toContain('ignition-gateway-tests')
+    // browser-ltl verifies the Studio receipt and Player dist that the e2e step builds.
+    expect(releaseCheckIds).toContain('browser-ltl')
+    expect(releaseCheckIds.indexOf('e2e')).toBeLessThan(releaseCheckIds.indexOf('browser-ltl'))
+    expect(release.checks.find((step) => step.id === 'browser-ltl')?.args).toEqual([
+      join(root, 'scripts', 'browser-ltl.ts'),
+      '--verify-digest',
+    ])
     expect(release.build.map((s) => s.id)).toEqual([
       'build-studio',
       'smoke-stacks',
@@ -138,6 +147,7 @@ describe('unified executable check registry', () => {
     expect(ciIds).toContain('mutation-changed')
     expect(ciIds).toContain('tier0-ast-mutation-changed')
     expect(ciIds).toContain('ecosystem-verify-tarballs')
+    expect(ciIds).toContain('ignition-gateway-tests')
     const ciWindowsIds = getProfileSteps('ci-windows', root).map((s) => s.id)
     expect(ciWindowsIds).toContain('browser-tests')
     expect(ciWindowsIds.indexOf('browser-tests')).toBe(ciWindowsIds.indexOf('unit-tests') + 1)
@@ -187,6 +197,16 @@ describe('unified executable check registry', () => {
       ],
     })
     expect(ciWindowsIds).toContain('ignition-cas-conformance')
+    // Windows runs every Linux step except the Ignition ones, which need Gradle or its bundle.
+    const linuxOnly = ['ignition-gateway-tests', 'build-ignition-web', 'smoke-ignition']
+    expect(ciWindowsIds).toEqual(ciIds.filter((id) => !linuxOnly.includes(id)))
+    for (const id of [
+      'ecosystem-verify-tarballs',
+      'mutation-changed',
+      'tier0-ast-mutation-changed',
+    ]) {
+      expect(ciWindowsIds).toContain(id)
+    }
     expect(ciIds.filter((id) => id === 'build-ignition-web')).toHaveLength(1)
     expect(ciIds).toContain('smoke-ignition')
     expect(ciWindowsIds).not.toContain('smoke-ignition')
@@ -524,8 +544,361 @@ describe('immutable dist/ digest provenance', () => {
   })
 })
 
+const OVERLAPPED_IDS: readonly string[] = [
+  'theme-check',
+  'jde-drift',
+  'statecharts',
+  'effect-gateway',
+]
+
+function readOnlyTimingRecord(root: string): TimingRecord {
+  const timingsDir = join(root, '.verifiability-cache', 'timings')
+  const files = readdirSync(timingsDir)
+  expect(files).toHaveLength(1)
+  return JSON.parse(readFileSync(join(timingsDir, files[0] ?? ''), 'utf8')) as TimingRecord
+}
+
+describe('overlapped read-only steps (R11.15)', () => {
+  it('starts all four before any ends, keeps every other step alone, and records the same steps in order', async () => {
+    const root = makeTempDir()
+    const running = new Set<string>()
+    const alongside = new Map<string, readonly string[]>()
+    const record = await executeProfile('verify', root, {
+      env: {},
+      runStep: async (step) => {
+        running.add(step.id)
+        await new Promise((resolveTick) => {
+          setImmediate(resolveTick)
+        })
+        alongside.set(step.id, [...running].sort())
+        await new Promise((resolveTick) => {
+          setImmediate(resolveTick)
+        })
+        running.delete(step.id)
+      },
+    })
+    const ids = getProfileSteps('verify', root, {}).map((step) => step.id)
+    expect(record.steps.map((step) => step.id)).toEqual(ids)
+    expect(record.steps.every((step) => step.status === 'passed')).toBe(true)
+    expect([...alongside.keys()].sort()).toEqual([...ids].sort())
+    for (const id of ids) {
+      expect(alongside.get(id)).toEqual(
+        OVERLAPPED_IDS.includes(id) ? [...OVERLAPPED_IDS].sort() : [id],
+      )
+    }
+  })
+
+  it('lets the whole group finish, then fails with the first failure in step order', async () => {
+    const root = makeTempDir()
+    const finished: string[] = []
+    await expect(
+      executeProfile('verify', root, {
+        env: {},
+        runStep: async (step) => {
+          if (step.id === 'effect-gateway') {
+            throw new StepExecutionError('gateway failed first in time', 3)
+          }
+          await new Promise((resolveTick) => {
+            setImmediate(resolveTick)
+          })
+          if (step.id === 'jde-drift') {
+            throw new StepExecutionError('drift failed first in step order', 4)
+          }
+          finished.push(step.id)
+        },
+      }),
+    ).rejects.toThrow('drift failed first in step order')
+    expect(finished).toEqual(['vp-check', 'theme-check', 'statecharts'])
+    const record = readOnlyTimingRecord(root)
+    expect(record.steps.slice(0, 5).map((step) => [step.id, step.status, step.exitStatus])).toEqual(
+      [
+        ['vp-check', 'passed', 0],
+        ['theme-check', 'passed', 0],
+        ['jde-drift', 'failed', 4],
+        ['statecharts', 'passed', 0],
+        ['effect-gateway', 'failed', 3],
+      ],
+    )
+    expect(record.steps.slice(5).every((step) => step.status === 'not-reached')).toBe(true)
+  })
+
+  it('runs real child processes together, prints their output in step order, and stops on a non-zero exit', async () => {
+    const root = makeTempDir()
+    const script = (relPath: string, body: string) => {
+      const path = join(root, relPath)
+      mkdirSync(join(path, '..'), { recursive: true })
+      writeFileSync(path, body)
+    }
+    // Each child waits until all four have started, so running them one by one would time out.
+    const child = (name: string, delayMs: number, exitCode: number) => `
+      const fs = require('node:fs')
+      fs.writeFileSync('started-${name}', '')
+      const deadline = Date.now() + 20000
+      const poll = () => {
+        if (fs.readdirSync('.').filter((file) => file.startsWith('started-')).length < 4) {
+          if (Date.now() > deadline) {
+            process.exit(99)
+          }
+          setTimeout(poll, 10)
+          return
+        }
+        setTimeout(() => {
+          console.log('out ${name}')
+          console.error('err ${name}')
+          process.exitCode = ${exitCode}
+        }, ${delayMs})
+      }
+      poll()
+    `
+    writeFileSync(join(root, 'package.json'), '{"type":"commonjs"}')
+    script('node_modules/vite-plus/bin/vp', 'process.exitCode = 0\n')
+    script('scripts/check-registry.ts', child('theme', 300, 0))
+    script('scripts/check-jde-drift.ts', child('drift', 150, 0))
+    script('scripts/check-statecharts.ts', child('statecharts', 0, 5))
+    script('scripts/effect-gateway.ts', child('gateway', 0, 0))
+
+    const written: string[] = []
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      written.push(String(chunk))
+      return true
+    })
+    try {
+      await expect(executeProfile('verify', root, { env: {} })).rejects.toMatchObject({
+        name: 'StepExecutionError',
+        exitStatus: 5,
+      })
+    } finally {
+      stdout.mockRestore()
+    }
+    const output = written.join('')
+    const order = [
+      '==> [vp-check]',
+      '==> [theme-check]',
+      'out theme',
+      '==> [jde-drift]',
+      'out drift',
+      '==> [statecharts]',
+      'out statecharts',
+      '==> [effect-gateway]',
+      'out gateway',
+    ].map((text) => output.indexOf(text))
+    expect(order).not.toContain(-1)
+    expect(order).toEqual(order.toSorted((a, b) => a - b))
+    expect(output).toContain('err statecharts')
+    expect(output).not.toContain('==> [ecosystem-build]')
+    const record = readOnlyTimingRecord(root)
+    expect(record.steps.slice(0, 6).map((step) => step.status)).toEqual([
+      'passed',
+      'passed',
+      'passed',
+      'failed',
+      'passed',
+      'not-reached',
+    ])
+  })
+})
+
+interface WorkflowStep {
+  readonly name?: string
+  readonly uses?: string
+  readonly run?: string
+  readonly if?: string
+  readonly env?: Record<string, string>
+  readonly with?: Record<string, unknown>
+}
+
+interface Workflow {
+  readonly on: Record<string, unknown>
+  readonly permissions: Record<string, string>
+  readonly jobs: Record<string, { readonly steps: readonly WorkflowStep[] }>
+}
+
+function readWorkflow(name: string): Workflow {
+  return parse(readFileSync(join('.github', 'workflows', name), 'utf8')) as Workflow
+}
+
+function workflowSteps(workflow: Workflow): readonly WorkflowStep[] {
+  return Object.values(workflow.jobs).flatMap((job) => job.steps)
+}
+
+describe('CI lanes and scheduled workflows', () => {
+  const ciSteps = () => readWorkflow('ci.yml').jobs['verify']?.steps ?? []
+
+  it('sets up Java 17 and Gradle on Linux before the registry runs, and gives both lanes the push range', () => {
+    const steps = ciSteps()
+    const java = steps.find((step) => step.uses?.startsWith('actions/setup-java@'))
+    expect(java?.if).toBe("runner.os == 'Linux'")
+    expect(java?.with).toEqual({ distribution: 'temurin', 'java-version': 17 })
+    const gradle = steps.find((step) => step.uses?.startsWith('gradle/actions/setup-gradle@'))
+    expect(gradle?.if).toBe("runner.os == 'Linux'")
+    expect(gradle?.with).toEqual({ 'gradle-version': '9.9.3' })
+    for (const lane of ['ci-linux', 'ci-windows']) {
+      const run = steps.find((step) => step.run?.includes(`--profile=${lane}`))
+      expect(run?.env).toEqual({ GITHUB_EVENT_BEFORE: '${{ github.event.before }}' })
+      expect(steps.indexOf(run!)).toBeGreaterThan(steps.indexOf(gradle!))
+    }
+  })
+
+  it('runs full qualification and a Kotlin compile every night, with read-only permissions', () => {
+    const workflow = readWorkflow('qualify-nightly.yml')
+    expect(workflow.on).toHaveProperty('schedule')
+    expect(workflow.permissions).toEqual({ contents: 'read' })
+    const scripts = workflowSteps(workflow).flatMap((step) => step.run ?? [])
+    const qualify = scripts.find((run) => run.includes('--full'))
+    const script = /node (scripts\/\S+\.ts) --full/.exec(qualify ?? '')?.[1] ?? ''
+    expect(existsSync(script)).toBe(true)
+    expect(scripts.some((run) => /gradlew .*:app:compile\w+Kotlin/.test(run))).toBe(true)
+  })
+
+  it('attaches a CycloneDX SBOM to the ecosystem and native release artifacts', () => {
+    for (const [name, directory] of [
+      ['ecosystem-release.yml', 'release/packages/'],
+      ['native-release.yml', 'release-artifacts/'],
+    ] as const) {
+      const job = Object.values(readWorkflow(name).jobs).find((each) =>
+        each.steps.some((step) =>
+          step.run?.includes(`scripts/generate-sbom.ts --out=${directory}sbom.cdx.json`),
+        ),
+      )
+      const steps = job?.steps ?? []
+      const sbom = steps.findIndex((step) => step.run?.includes('generate-sbom.ts'))
+      const upload = steps.findIndex(
+        (step) =>
+          step.uses?.startsWith('actions/upload-artifact@') === true &&
+          step.with?.['path'] === directory,
+      )
+      expect(sbom).toBeGreaterThan(-1)
+      expect(upload).toBeGreaterThan(sbom)
+    }
+  })
+
+  it('asks every pull request for the defect class and its mechanical guard (R10.6)', () => {
+    const template = readFileSync('.github/PULL_REQUEST_TEMPLATE.md', 'utf8')
+    expect(template).toMatch(/- \[ \] .*defect class/i)
+    expect(template).toMatch(/- \[ \] .*guard/i)
+  })
+})
+
+describe('slow-gate alert workflow (R11.5)', () => {
+  const workflow = () => readWorkflow('gate-timings-alert.yml')
+
+  it('runs on a schedule only, so it can never fail a pull request, and reads the timings CI saves', () => {
+    expect(Object.keys(workflow().on).sort()).toEqual(['schedule', 'workflow_dispatch'])
+    expect(workflow().permissions).toEqual({ contents: 'read', issues: 'write' })
+    const saved = workflowSteps(readWorkflow('ci.yml')).find(
+      (step) => step.with?.['path'] === '.verifiability-cache/timings-history',
+    )
+    const restores = workflowSteps(workflow()).filter((step) =>
+      step.uses?.startsWith('actions/cache/restore@'),
+    )
+    expect(restores.map((step) => step.with?.['restore-keys'])).toEqual([
+      'gate-timings-Linux-',
+      'gate-timings-Windows-',
+    ])
+    expect(saved?.with?.['key']).toMatch(/^gate-timings-\$\{\{ runner\.os \}\}-/)
+    for (const restore of restores) {
+      expect(restore.with?.['path']).toBe(saved?.with?.['path'])
+      expect(restore.with?.['enableCrossOsArchive']).toBe(saved?.with?.['enableCrossOsArchive'])
+    }
+  })
+
+  /** Runs the workflow's own shell steps against `count` timing records and a recording `gh`. */
+  function runAlert(count: number, durationMs: number, openIssues: readonly unknown[]) {
+    const dir = makeTempDir()
+    const history = join(dir, 'history')
+    const bin = join(dir, 'bin')
+    mkdirSync(history)
+    mkdirSync(bin)
+    for (let index = 0; index < count; index += 1) {
+      const startedAtMs = 1_700_000_000_000 + index * 60_000
+      writeFileSync(
+        join(history, `ci-linux-${String(index).padStart(3, '0')}.json`),
+        JSON.stringify({
+          version: 1,
+          profile: 'ci-linux',
+          gitSha: 'sha',
+          startedAtMs,
+          endedAtMs: startedAtMs + durationMs,
+          durationMs,
+          runner: { os: 'linux', arch: 'x64', cpuCount: 4, ci: true, nodeVersion: 'v24' },
+          steps: [],
+        }),
+      )
+    }
+    const log = join(dir, 'gh.log')
+    writeFileSync(
+      join(bin, 'gh'),
+      `#!/usr/bin/env node
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+fs.appendFileSync(process.env.GH_LOG, JSON.stringify(args) + '\\n')
+if (args[1] === 'list') {
+  process.stdout.write(process.env.GH_OPEN_ISSUES)
+}
+const file = args.indexOf('--body-file')
+if (file !== -1) {
+  fs.writeFileSync(process.env.GH_LOG + '.body', fs.readFileSync(args[file + 1], 'utf8'))
+}
+`,
+      { mode: 0o755 },
+    )
+    const steps = workflowSteps(workflow()).filter((step) => step.run !== undefined)
+    let stdout = ''
+    for (const step of steps) {
+      const script = (step.run ?? '').replaceAll('.verifiability-cache/timings-history', '$HISTORY')
+      const run = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${bin}${delimiter}${process.env['PATH'] ?? ''}`,
+          HISTORY: history,
+          RUNNER_TEMP: dir,
+          GITHUB_REPOSITORY: 'example/repo',
+          GH_LOG: log,
+          GH_OPEN_ISSUES: JSON.stringify(openIssues),
+        },
+      })
+      expect(run.status, run.stderr).toBe(0)
+      stdout += run.stdout
+    }
+    const calls = existsSync(log)
+      ? readFileSync(log, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => (JSON.parse(line) as string[]).slice(0, 3))
+      : []
+    const body = existsSync(`${log}.body`) ? readFileSync(`${log}.body`, 'utf8') : ''
+    return { calls, body, stdout }
+  }
+
+  const SLOW_MS = 200_000
+  const TITLE = 'Slow gate alert: verification gates over budget'
+
+  it('stays silent within budget and after one slow window, and warns when there are no records', () => {
+    expect(runAlert(60, 1_000, []).calls).toEqual([])
+    expect(runAlert(30, SLOW_MS, []).calls).toEqual([])
+    const empty = runAlert(0, 0, [])
+    expect(empty.calls).toEqual([])
+    expect(empty.stdout).toContain('::warning')
+  })
+
+  it('opens one issue after two slow windows, then updates that issue instead of opening another', () => {
+    const first = runAlert(60, SLOW_MS, [{ number: 4, title: `${TITLE} (unrelated)` }])
+    expect(first.calls.map((call) => call[1])).toEqual(['list', 'create'])
+    expect(first.body).toContain('linux-x64:profile:ci-linux')
+    expect(first.body).toContain('window 2')
+
+    const second = runAlert(60, SLOW_MS, [{ number: 12, title: TITLE }])
+    expect(second.calls.map((call) => call.slice(1))).toEqual([
+      ['list', expect.any(String)],
+      ['edit', '12'],
+    ])
+    expect(second.body).toContain('linux-x64:profile:ci-linux')
+  })
+})
+
 describe('profile timing records', () => {
-  it('writes a machine-readable timing record for every profile run', () => {
+  it('writes a machine-readable timing record for every profile run', async () => {
     const root = makeTempDir()
     const cacheDir = join(root, '.verifiability-cache')
     mkdirSync(cacheDir, { recursive: true })
@@ -538,7 +911,7 @@ describe('profile timing records', () => {
       return clock
     }
     const env = { CI: 'true', RONDO_TEST_SEED: '7' }
-    const record = executeProfile('verify', root, { env, now, runStep: () => {} })
+    const record = await executeProfile('verify', root, { env, now, runStep: () => {} })
     const expectedSteps = getProfileSteps('verify', root, env)
 
     expect(record.version).toBe(1)
@@ -573,7 +946,8 @@ describe('profile timing records', () => {
       expect(step.exitStatus).toBe(0)
       expect(step.startedAtMs).toEqual(expect.any(Number))
       expect(step.endedAtMs).toEqual(expect.any(Number))
-      expect(step.durationMs).toBe(10)
+      // The four overlapped steps all start before the first one ends, four clock ticks later.
+      expect(step.durationMs).toBe(OVERLAPPED_IDS.includes(step.id) ? 40 : 10)
       expect(step.durationMs).toBeGreaterThanOrEqual(0)
       expect((step.endedAtMs ?? Number.NaN) - (step.startedAtMs ?? Number.NaN)).toBe(
         step.durationMs,
@@ -585,7 +959,7 @@ describe('profile timing records', () => {
     expect(JSON.parse(readFileSync(path, 'utf8')) as TimingRecord).toEqual(record)
   })
 
-  it('records a failed step with its exit status and marks later steps not reached', () => {
+  it('records a failed step with its exit status and marks later steps not reached', async () => {
     const root = makeTempDir()
     let clock = 1_700_000_000_000
     const now = () => {
@@ -594,19 +968,19 @@ describe('profile timing records', () => {
     }
     const env = {}
     let calls = 0
-    expect(() =>
+    await expect(
       executeProfile('verify', root, {
         env,
         now,
         runStep: (step) => {
           calls += 1
-          if (step.id === 'theme-check') {
-            throw new StepExecutionError('theme failed', 7)
+          if (step.id === 'ecosystem-build') {
+            throw new StepExecutionError('ecosystem build failed', 7)
           }
         },
       }),
-    ).toThrow(/theme failed/)
-    expect(calls).toBe(2)
+    ).rejects.toThrow(/ecosystem build failed/)
+    expect(calls).toBe(6)
 
     const timingsDir = join(root, '.verifiability-cache', 'timings')
     const files = readdirSync(timingsDir)
@@ -616,13 +990,13 @@ describe('profile timing records', () => {
     ) as TimingRecord
     expect(record.profile).toBe('verify')
     expect(record.steps[0]).toMatchObject({ id: 'vp-check', status: 'passed', exitStatus: 0 })
-    expect(record.steps[1]).toMatchObject({
-      id: 'theme-check',
+    expect(record.steps[5]).toMatchObject({
+      id: 'ecosystem-build',
       status: 'failed',
       exitStatus: 7,
     })
-    expect(record.steps[1]?.durationMs).toBeGreaterThanOrEqual(0)
-    for (const step of record.steps.slice(2)) {
+    expect(record.steps[5]?.durationMs).toBeGreaterThanOrEqual(0)
+    for (const step of record.steps.slice(6)) {
       expect(step).toMatchObject({
         status: 'not-reached',
         startedAtMs: null,
@@ -633,14 +1007,14 @@ describe('profile timing records', () => {
     }
   })
 
-  it('keeps durations non-negative and resolves unit-test worker counts', () => {
+  it('keeps durations non-negative and resolves unit-test worker counts', async () => {
     const root = makeTempDir()
     const ticks = [
       1000, 950, 900, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300,
       1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300, 1300,
     ]
     const now = () => ticks.shift() ?? 1300
-    const record = executeProfile('verify', root, { env: {}, now, runStep: () => {} })
+    const record = await executeProfile('verify', root, { env: {}, now, runStep: () => {} })
     expect(record.steps[0]?.durationMs).toBe(0)
     for (const step of record.steps) {
       expect(step.durationMs).toBeGreaterThanOrEqual(0)

@@ -63,6 +63,8 @@ jobs:
         run: pnpm run ecosystem:gate3
       - name: Pack release tarballs & SHA-256 manifest
         run: pnpm run ecosystem:pack
+      - name: Add a CycloneDX SBOM to the release artifacts
+        run: node scripts/generate-sbom.ts --out=release/packages/sbom.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ecosystem-packages-tarballs

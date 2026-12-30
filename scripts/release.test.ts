@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import {
   cpSync,
   existsSync,
@@ -23,10 +23,12 @@ import {
 } from '../packages/rondo-packager/src/index.ts'
 import {
   verifyQualificationStatementSignature,
+  type InTotoQualificationStatement,
   type SignedQualificationEnvelope,
 } from './release-admission.ts'
 import {
   alreadyReleased,
+  buildReleaseEvidenceManifest,
   copyDirectory,
   ignitionModlFilename,
   ignitionModlVersion,
@@ -37,6 +39,7 @@ import {
   placeCopy,
   releaseNotes,
   runRelease,
+  type ReleaseEvidenceManifest,
   type Tools,
 } from './release.ts'
 
@@ -388,6 +391,8 @@ describe('a release, against a real repository', () => {
     'Package API inventory completeness gate (packed tarballs)',
     'Guarantee evidence map',
     'Per-lane hermetic confidence report',
+    'Ignition Gateway Java JUnit 5 safety & CAS tests',
+    'Deterministic browser qualification scenarios',
     'Changed safety mutations',
     'Changed Tier-0 AST mutation ratchet',
     'Browser smoke and production config',
@@ -421,6 +426,8 @@ describe('a release, against a real repository', () => {
       'Guarantee evidence map',
       'Per-lane hermetic confidence report',
       'Ignition Gateway strict CAS & fencing conformance',
+      'Ignition Gateway Java JUnit 5 safety & CAS tests',
+      'Deterministic browser qualification scenarios',
       'Changed safety mutations',
       'Changed Tier-0 AST mutation ratchet',
       'Build',
@@ -652,6 +659,179 @@ describe('a release, against a real repository', () => {
     expect(repo.release(['finish'])).toBe(1)
     expect(repo.output.join('')).toMatch(/doesn't match studio-classic-page-0_0_1\.zip\.sha256/)
     expect(readdirSync(repo.share)).toEqual([])
+  })
+
+  describe('the release evidence manifest', () => {
+    const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+    const entry = (path: string, kind: string, text: string) => ({
+      path,
+      kind,
+      sha256: digest(text),
+      bytes: Buffer.byteLength(text),
+    })
+    const APK = 'release/e1-player-android-signed-release.apk'
+    const TGZ = 'release/packages/tamesystems-jde-wire-1.0.0.tgz'
+
+    /** A repository whose release also delivers an APK and a package tarball. */
+    function repositoryWithArtifacts(setup: Setup = {}) {
+      const repo = repository(setup)
+      mkdirSync(join(repo.root, 'release', 'packages'), { recursive: true })
+      writeFileSync(join(repo.root, APK), 'apk bytes')
+      writeFileSync(join(repo.root, TGZ), 'tarball bytes')
+      const tools: Tools = {
+        ...repo.tools,
+        env: { ...repo.tools.env, E1_RELEASE_ARTIFACTS: `${APK}, ${TGZ}` },
+      }
+      const run = (args: string[], withTools = tools) => {
+        const request = parseRequest(args)
+        if (typeof request === 'string') {
+          throw new Error(request)
+        }
+        return runRelease(withTools, request)
+      }
+      return { ...repo, tools, run }
+    }
+
+    const readRelease = <T>(root: string, name: string): T =>
+      JSON.parse(readFileSync(join(root, 'release', name), 'utf8')) as T
+    const manifestOf = (root: string) =>
+      readRelease<ReleaseEvidenceManifest>(root, 'release-evidence-manifest.json')
+    const subjectsOf = (root: string) =>
+      readRelease<InTotoQualificationStatement>(root, 'release-qualification-statement.json')
+        .subject.map((subject) => ({
+          path: subject.name,
+          sha256: subject.digest.sha256,
+          bytes: subject.bytes,
+        }))
+        .toSorted((a, b) => a.path.localeCompare(b.path))
+
+    it('lists the digest of every delivered artifact, and the signed statement covers the same ones', () => {
+      const repo = repositoryWithArtifacts()
+      expect(repo.run(['patch'])).toBe(0)
+      const manifest = manifestOf(repo.root)
+      expect(manifest).toMatchObject({
+        schema: 'rondo-release-evidence-v1',
+        version: '0.0.1',
+        commit: repo.shell(['rev-parse', 'HEAD']),
+      })
+      expect(manifest.artifacts).toEqual([
+        entry(`release/${packageName('0.0.1')}`, 'classic-page-zip', 'zip of 0.0.1'),
+        entry(APK, 'android-apk', 'apk bytes'),
+        entry(TGZ, 'npm-tarball', 'tarball bytes'),
+      ])
+      expect(manifest.releaseChecks).toContain('browser-ltl')
+      expect(manifest.releaseChecks).toContain('ignition-gateway-tests')
+      expect(subjectsOf(repo.root)).toEqual(
+        manifest.artifacts
+          .map(({ path, sha256, bytes }) => ({ path, sha256, bytes }))
+          .toSorted((a, b) => a.path.localeCompare(b.path)),
+      )
+    })
+
+    it('still lists every artifact after finish, even when finish is not told about them', () => {
+      const repo = repositoryWithArtifacts()
+      expect(repo.run(['patch'])).toBe(0)
+      const before = manifestOf(repo.root).artifacts
+      expect(before).toHaveLength(3)
+      rmSync(join(repo.root, 'release', 'release-evidence-manifest.json'))
+      expect(repo.release(['finish'])).toBe(0)
+      expect(manifestOf(repo.root).artifacts).toEqual(before)
+    })
+
+    it('lists the Ignition module a release was qualified with', () => {
+      const repo = repository()
+      expect(repo.release(['patch'])).toBe(0)
+      const commit = repo.shell(['rev-parse', 'HEAD'])
+      const short = commit.slice(0, 12)
+      const name = ignitionModlFilename('0.0.1', true)
+      writeFileSync(join(repo.root, 'release', name), 'modl bytes')
+      const receipt = `.qualified-artifact.${short}.json`
+      writeFileSync(
+        join(repo.root, 'release', receipt),
+        JSON.stringify({
+          ...readRelease<Record<string, unknown>>(repo.root, receipt),
+          modlName: name,
+          modlSha256: digest('modl bytes'),
+        }),
+      )
+      const gates = `.gate-receipts.${short}.json`
+      const saved = readRelease<{ readonly receipts: readonly unknown[] }>(repo.root, gates)
+      writeFileSync(
+        join(repo.root, 'release', gates),
+        JSON.stringify({
+          commit,
+          receipts: [
+            ...saved.receipts,
+            { id: 'ignition-modl-build', status: 'passed', exitCode: 0, inputDigest: commit },
+          ],
+        }),
+      )
+      expect(repo.release(['finish'])).toBe(0)
+      expect(manifestOf(repo.root).artifacts).toEqual([
+        entry(`release/${packageName('0.0.1')}`, 'classic-page-zip', 'zip of 0.0.1'),
+        entry(`release/${name}`, 'ignition-modl', 'modl bytes'),
+      ])
+    })
+
+    it.each([
+      ['a missing file', 'release/missing.apk', /release\/missing\.apk.*missing/],
+      ['a folder', 'release/packages', /release\/packages.*not a release artifact/],
+      ['a file that is no artifact', 'change.txt', /change\.txt.*not a release artifact/],
+    ])('refuses %s before any check runs, and tags nothing', (_, path, reason) => {
+      const repo = repositoryWithArtifacts()
+      const tools: Tools = {
+        ...repo.tools,
+        env: { ...repo.tools.env, E1_RELEASE_ARTIFACTS: path },
+      }
+      expect(() => repo.run(['patch'], tools)).toThrow(reason)
+      expect(repo.ran).toEqual([])
+      expect(repo.tags()).toEqual([])
+    })
+
+    it('removes the tag and writes no manifest when an artifact disappears during the release', () => {
+      const repo = repositoryWithArtifacts({
+        duringBuild: (root) => rmSync(join(root, APK)),
+      })
+      expect(() => repo.run(['patch'])).toThrow(/signed-release\.apk.*missing[\s\S]*was removed/)
+      expect(repo.tags()).toEqual([])
+      expect(existsSync(join(repo.root, 'release', 'release-evidence-manifest.json'))).toBe(false)
+    })
+
+    it.each([
+      ['changed', (path: string) => writeFileSync(path, 'other bytes')],
+      ['missing', (path: string) => rmSync(path)],
+    ])('finish refuses an artifact that is %s since the release was qualified', (_, damage) => {
+      const repo = repositoryWithArtifacts()
+      expect(repo.run(['patch', '--no-copy'])).toBe(0)
+      damage(join(repo.root, TGZ))
+      expect(repo.run(['finish'])).toBe(1)
+      expect(repo.output.join('')).toMatch(/tamesystems-jde-wire-1\.0\.0\.tgz.*missing or changed/)
+      expect(readdirSync(repo.share)).toEqual([])
+    })
+
+    it('finish refuses an artifact the release was not qualified with', () => {
+      const repo = repositoryWithArtifacts()
+      expect(repo.release(['patch', '--no-copy'])).toBe(0)
+      expect(repo.run(['finish'])).toBe(1)
+      expect(repo.output.join('')).toMatch(/signed-release\.apk.*was not qualified with 0\.0\.1/)
+      expect(readdirSync(repo.share)).toEqual([])
+    })
+
+    it('is never built from a missing artifact or from none', () => {
+      const repo = repositoryWithArtifacts()
+      const build = (artifactPaths: string[]) =>
+        buildReleaseEvidenceManifest({
+          root: repo.root,
+          version: '0.0.1',
+          commit: 'abc1234',
+          artifactPaths,
+        })
+      expect(build([join(repo.root, APK)]).artifacts).toHaveLength(1)
+      expect(() => build([join(repo.root, APK), join(repo.root, 'release', 'gone.modl')])).toThrow(
+        /gone\.modl/,
+      )
+      expect(() => build([])).toThrow(/no artifacts/)
+    })
   })
 
   it('a second release in the same clone waits its turn', () => {

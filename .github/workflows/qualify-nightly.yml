@@ -1,0 +1,52 @@
+name: Nightly qualification
+
+# Too slow for every push: a cold Tier-0 mutation sweep with browser qualification, and a compile of
+# the generated Android project's Kotlin, which CI's prebuild check only looks for by file name.
+on:
+  schedule:
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: Full qualification
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
+        with:
+          node-version: 24.22.1
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
+      - run: node scripts/th3-qualify.ts --full
+
+  android-kotlin:
+    name: Android Kotlin compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
+        with:
+          node-version: 24.22.1
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@017a9effdb900e5b5b2fddfb590a105619dca3c3 # v4.4.2
+      - name: Generate the Android project
+        working-directory: apps/player-android
+        run: pnpm exec expo prebuild --platform android --clean --no-install
+      - name: Compile the app's Kotlin and every native module it uses
+        working-directory: apps/player-android/android
+        run: ./gradlew :app:compileDebugKotlin --no-daemon

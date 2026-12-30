@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -91,7 +91,7 @@ export interface ExecuteProfileOptions {
         step: CheckStep,
         root: string,
         extraEnv?: Readonly<Record<string, string | undefined>>,
-      ) => void)
+      ) => void | Promise<void>)
     | undefined
 }
 
@@ -806,6 +806,9 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'guarantee-evidence',
     'confidence-report',
     'ignition-cas-conformance',
+    'ignition-gateway-tests',
+    // Uses the Studio receipt and Player dist that `e2e` builds, so it must come after it.
+    'browser-ltl',
     'mutation-changed',
     'tier0-ast-mutation-changed',
   ],
@@ -827,6 +830,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'guarantee-evidence',
     'confidence-report',
     'ignition-cas-conformance',
+    'ignition-gateway-tests',
     'build-studio',
     'smoke-stacks',
     'package-studio',
@@ -861,12 +865,26 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'build-studio',
     'smoke-stacks',
     'package-studio',
+    'ecosystem-verify-tarballs',
+    'mutation-changed',
+    'tier0-ast-mutation-changed',
     'sim',
     'build-player',
     'smoke-player',
     'browser-ltl-ci',
   ],
 }
+
+/**
+ * Steps that only read the working tree (never `dist/` or build receipts), so neighbours from this
+ * list run at the same time (R11.15). Add a step only if it writes nothing any other one reads.
+ */
+const OVERLAPPED_STEP_IDS: ReadonlySet<string> = new Set([
+  'theme-check',
+  'jde-drift',
+  'statecharts',
+  'effect-gateway',
+])
 
 function requireCatalogStep(catalog: Readonly<Record<string, CheckStep>>, id: string): CheckStep {
   const step = catalog[id]
@@ -954,6 +972,8 @@ export function runIgnitionGatewayTests(root = resolve('.')): void {
       stdio: 'inherit',
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
+      // Node starts `.bat` files only through a shell. Every argument here is a constant.
+      shell: process.platform === 'win32',
     },
   )
   if (run.error !== undefined) {
@@ -1072,6 +1092,38 @@ export function executeCheckStep(
   runNodeChild(step.args, step.cwd ?? root, 'inherit', extraEnv)
 }
 
+/**
+ * Runs an overlapped step without blocking the others, and holds its output until it ends so that
+ * the profile can print whole steps in order.
+ */
+async function runOverlappedStep(
+  step: CheckStep,
+  root: string,
+  extraEnv: Readonly<Record<string, string | undefined>> | undefined,
+  output: string[],
+): Promise<void> {
+  output.push(`\n==> [${step.id}] ${step.label}\n`)
+  const child = spawn(process.execPath, [...step.args], {
+    cwd: step.cwd ?? root,
+    env: buildNodeEnv({ ...process.env, ...extraEnv }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.setEncoding('utf8')
+    stream.on('data', (chunk: string) => output.push(chunk))
+  }
+  const exitStatus = await new Promise<number | null>((settle, reject) => {
+    child.once('error', reject)
+    child.once('close', settle)
+  })
+  if (exitStatus !== 0) {
+    throw new StepExecutionError(
+      `Command failed (${step.args.join(' ')}, exit ${exitStatus})`,
+      exitStatus,
+    )
+  }
+}
+
 function readOptionalText(path: string): string | null {
   return existsSync(path) ? readFileSync(path, 'utf8') : null
 }
@@ -1178,66 +1230,116 @@ function writeTimingRecord(root: string, record: TimingRecord): string {
   return path
 }
 
-type ProfileStepRunner = NonNullable<ExecuteProfileOptions['runStep']>
-
 interface ProfileStepRunResult {
   readonly records: readonly StepTiming[]
   readonly endedAtMs: number
   readonly failure: { readonly error: unknown } | undefined
 }
 
-function runProfileSteps(
-  steps: readonly CheckStep[],
-  root: string,
-  extraEnv: Readonly<Record<string, string | undefined>> | undefined,
-  runStep: ProfileStepRunner,
+interface StepOutcome {
+  readonly timing: StepTiming
+  readonly failure: { readonly error: unknown } | undefined
+}
+
+async function runTimedStep(
+  step: CheckStep,
+  run: () => void | Promise<void>,
   now: () => number,
-): ProfileStepRunResult {
+): Promise<StepOutcome> {
+  const startedAtMs = now()
+  try {
+    await run()
+  } catch (caught: unknown) {
+    return {
+      timing: reachedStepTiming(step, 'failed', startedAtMs, now(), exitStatusFromError(caught)),
+      failure: { error: caught },
+    }
+  }
+  return {
+    timing: reachedStepTiming(step, 'passed', startedAtMs, now(), 0),
+    failure: undefined,
+  }
+}
+
+/** The steps to run next: every consecutive overlapped step from `index`, or that one step. */
+function batchAt(steps: readonly CheckStep[], index: number): readonly CheckStep[] {
+  let end = index
+  while (OVERLAPPED_STEP_IDS.has(steps[end]?.id ?? '')) {
+    end += 1
+  }
+  return steps.slice(index, Math.max(end, index + 1))
+}
+
+/** Prints each step's output in step order. Only one error is thrown, so every failure is named here. */
+function reportBatch(
+  batch: readonly CheckStep[],
+  outputs: readonly (readonly string[])[],
+  outcomes: readonly StepOutcome[],
+): void {
+  batch.forEach((step, offset) => {
+    const error = outcomes[offset]?.failure?.error
+    const reason = error instanceof Error ? error.message : String(error)
+    process.stdout.write((outputs[offset] ?? []).join(''))
+    if (error !== undefined) {
+      process.stdout.write(`[${step.id}] failed: ${reason}\n`)
+    }
+  })
+}
+
+/**
+ * Runs the steps in order, overlapping read-only neighbours. A batch always runs to the end, so
+ * each of its steps has a real verdict; then the first failure in step order stops the profile.
+ */
+async function runProfileSteps(
+  steps: readonly CheckStep[],
+  runStep: (step: CheckStep, output: string[]) => void | Promise<void>,
+  now: () => number,
+): Promise<ProfileStepRunResult> {
   const records = steps.map(unreachedStepTiming)
-  let failure: { readonly error: unknown } | undefined
-  for (let index = 0; index < steps.length; index += 1) {
-    const step = steps[index]
-    if (step === undefined) {
-      continue
+  let failure: StepOutcome['failure']
+  for (let index = 0; index < steps.length && failure === undefined;) {
+    const batch = batchAt(steps, index)
+    const outputs = batch.map((): string[] => [])
+    const outcomes = await Promise.all(
+      batch.map((step, offset) =>
+        runTimedStep(step, () => runStep(step, outputs[offset] ?? []), now),
+      ),
+    )
+    if (batch.length > 1) {
+      reportBatch(batch, outputs, outcomes)
     }
-    const stepStartedAtMs = now()
-    try {
-      runStep(step, root, extraEnv)
-    } catch (caught: unknown) {
-      records[index] = reachedStepTiming(
-        step,
-        'failed',
-        stepStartedAtMs,
-        now(),
-        exitStatusFromError(caught),
-      )
-      failure = { error: caught }
-      break
-    }
-    records[index] = reachedStepTiming(step, 'passed', stepStartedAtMs, now(), 0)
+    records.splice(index, batch.length, ...outcomes.map((outcome) => outcome.timing))
+    failure = outcomes.find((outcome) => outcome.failure !== undefined)?.failure
+    index += batch.length
   }
   return { records, endedAtMs: now(), failure }
 }
 
-export function executeProfile(
+export async function executeProfile(
   profile: CheckProfileName,
   root = resolve('.'),
   options: ExecuteProfileOptions = {},
-): TimingRecord {
+): Promise<TimingRecord> {
   const env = options.env ?? process.env
   const now = options.now ?? (() => Date.now())
-  const runStep: ProfileStepRunner =
-    options.runStep ??
-    ((step, stepRoot, extraEnv) => {
-      executeCheckStep(step, stepRoot, extraEnv)
-    })
   const steps = getProfileSteps(profile, root, env)
   const usesStudioBuild = steps.some((step) => step.id === 'build-studio')
   const receiptPath = usesStudioBuild ? createInvocationReceiptPath(root, 'studio') : undefined
   const receiptBefore = receiptPath === undefined ? null : readOptionalText(receiptPath)
   const extraEnv = receiptPath !== undefined ? { [BUILD_RECEIPT_ENV_VAR]: receiptPath } : undefined
   const startedAtMs = now()
-  const { records, endedAtMs, failure } = runProfileSteps(steps, root, extraEnv, runStep, now)
+  const { records, endedAtMs, failure } = await runProfileSteps(
+    steps,
+    (step, output) => {
+      if (options.runStep !== undefined) {
+        return options.runStep(step, root, extraEnv)
+      }
+      return OVERLAPPED_STEP_IDS.has(step.id)
+        ? runOverlappedStep(step, root, extraEnv, output)
+        : executeCheckStep(step, root, extraEnv)
+    },
+    now,
+  )
   const buildStudioRan = records.some(
     (step) => step.id === 'build-studio' && step.status === 'passed',
   )
@@ -1295,7 +1397,7 @@ function runCompositeStep(stepName: string, root: string): void {
   }
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const root = resolve('.')
   const profileFlag = process.argv.find((arg) => arg.startsWith('--profile='))
   const stepFlag = process.argv.find((arg) => arg.startsWith('--step='))
@@ -1310,7 +1412,7 @@ function main(): void {
         `Unknown check-registry profile "${profile}". Expected one of: ${Object.keys(PROFILE_STEP_IDS).join(', ')}`,
       )
     }
-    executeProfile(profile, root)
+    await executeProfile(profile, root)
     return
   }
   if (process.argv.includes('--list')) {
@@ -1324,7 +1426,7 @@ function main(): void {
 
 if (import.meta.main) {
   try {
-    main()
+    await main()
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? (caught.stack ?? caught.message) : String(caught)
     process.stderr.write(`${detail}\n`)
