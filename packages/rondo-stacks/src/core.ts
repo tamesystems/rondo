@@ -51,6 +51,21 @@ export {
   type JdeApprovalWorkflowBlueprint,
 } from './approvals.ts'
 export {
+  always,
+  alwaysImpliesEventually,
+  alwaysNext,
+  compileStackInvariant,
+  createStackInvariantMonitor,
+  evaluateLtlProperties,
+  evaluateStackInvariants,
+  precedes,
+  type LtlProperty,
+  type LtlVerdict,
+  type StackInvariantMonitor,
+  type StackInvariantVerdict,
+  type StackTraceStep,
+} from './stack-invariants.ts'
+export {
   computeApprovalPayloadHash,
   consumeApprovalGrant,
   createEntitlementSnapshot,
@@ -1067,6 +1082,8 @@ export {
   type StackCard,
   type StackCardGuard,
   type StackDraftSpec,
+  type StackInvariantEvent,
+  type StackInvariantSpec,
   type StackMeta,
   type StackScript,
   type StackSpec,

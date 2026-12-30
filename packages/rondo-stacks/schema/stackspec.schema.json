@@ -757,6 +757,353 @@
         "$ref": "#/$defs/StackCard"
       },
       "minItems": 1
+    },
+    "invariants": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": {
+            "enum": ["always", "alwaysNext", "eventually", "precedes"],
+            "type": "string"
+          }
+        },
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["kind", "holds"],
+            "properties": {
+              "kind": {
+                "const": "always"
+              },
+              "holds": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["mutation"],
+                    "properties": {
+                      "mutation": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["card"],
+                    "properties": {
+                      "card": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["when"],
+                    "properties": {
+                      "when": {
+                        "$ref": "#/$defs/PredicateExpr"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "trigger": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["mutation"],
+                    "properties": {
+                      "mutation": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["card"],
+                    "properties": {
+                      "card": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["when"],
+                    "properties": {
+                      "when": {
+                        "$ref": "#/$defs/PredicateExpr"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["kind", "trigger", "next"],
+            "properties": {
+              "kind": {
+                "const": "alwaysNext"
+              },
+              "trigger": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["mutation"],
+                    "properties": {
+                      "mutation": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["card"],
+                    "properties": {
+                      "card": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["when"],
+                    "properties": {
+                      "when": {
+                        "$ref": "#/$defs/PredicateExpr"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "next": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["mutation"],
+                    "properties": {
+                      "mutation": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["card"],
+                    "properties": {
+                      "card": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["when"],
+                    "properties": {
+                      "when": {
+                        "$ref": "#/$defs/PredicateExpr"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["kind", "trigger", "goal"],
+            "properties": {
+              "kind": {
+                "const": "eventually"
+              },
+              "trigger": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["mutation"],
+                    "properties": {
+                      "mutation": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["card"],
+                    "properties": {
+                      "card": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["when"],
+                    "properties": {
+                      "when": {
+                        "$ref": "#/$defs/PredicateExpr"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "goal": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["mutation"],
+                    "properties": {
+                      "mutation": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["card"],
+                    "properties": {
+                      "card": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["when"],
+                    "properties": {
+                      "when": {
+                        "$ref": "#/$defs/PredicateExpr"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "withinSteps": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["kind", "before", "after"],
+            "properties": {
+              "kind": {
+                "const": "precedes"
+              },
+              "before": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["mutation"],
+                    "properties": {
+                      "mutation": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["card"],
+                    "properties": {
+                      "card": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["when"],
+                    "properties": {
+                      "when": {
+                        "$ref": "#/$defs/PredicateExpr"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "after": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["mutation"],
+                    "properties": {
+                      "mutation": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["card"],
+                    "properties": {
+                      "card": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["when"],
+                    "properties": {
+                      "when": {
+                        "$ref": "#/$defs/PredicateExpr"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      }
     }
   },
   "additionalProperties": false,

@@ -1265,6 +1265,36 @@ export interface ApprovalPolicySpec {
   readonly confirmMessage?: string | undefined
 }
 
+/** One observable fact in an author invariant: a dispatched write, the active card, or a state predicate. */
+export type StackInvariantEvent =
+  | { readonly mutation: string }
+  | { readonly card: string }
+  | { readonly when: PredicateExpr }
+
+/** Temporal invariant checked over simulated (and optionally live) session traces; never vacuous. */
+export type StackInvariantSpec =
+  | {
+      readonly kind: 'always'
+      readonly holds: StackInvariantEvent
+      readonly trigger?: StackInvariantEvent | undefined
+    }
+  | {
+      readonly kind: 'alwaysNext'
+      readonly trigger: StackInvariantEvent
+      readonly next: StackInvariantEvent
+    }
+  | {
+      readonly kind: 'eventually'
+      readonly trigger: StackInvariantEvent
+      readonly goal: StackInvariantEvent
+      readonly withinSteps?: number | undefined
+    }
+  | {
+      readonly kind: 'precedes'
+      readonly before: StackInvariantEvent
+      readonly after: StackInvariantEvent
+    }
+
 export interface StackSpec {
   readonly version: 1
   readonly meta: StackMeta
@@ -1289,6 +1319,8 @@ export interface StackSpec {
   readonly cafeOneParams?: Readonly<Record<string, string>> | undefined
   readonly initialCard: string
   readonly cards: readonly StackCard[]
+  /** Optional author temporal invariants keyed by ID (e.g. approval precedes post). */
+  readonly invariants?: Readonly<Record<string, StackInvariantSpec>> | undefined
 }
 
 const VALID_FORM_SERVICE_ACTIONS: ReadonlySet<string> = new Set(['R', 'C', 'U', 'D'])

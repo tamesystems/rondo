@@ -1514,6 +1514,50 @@ function buildBlockVariants(): readonly {
 
 const stackBlock = discriminated('kind', buildBlockVariants())
 
+const invariantEvent = tagged([
+  { tag: 'mutation', schema: obj({ mutation: nstr }, ['mutation']) },
+  { tag: 'card', schema: obj({ card: nstr }, ['card']) },
+  { tag: 'when', schema: obj({ when: predicateRef }, ['when']) },
+])
+
+const stackInvariant = discriminated('kind', [
+  {
+    values: ['always'],
+    schema: obj({ kind: lit('always'), holds: invariantEvent, trigger: invariantEvent }, [
+      'kind',
+      'holds',
+    ]),
+  },
+  {
+    values: ['alwaysNext'],
+    schema: obj({ kind: lit('alwaysNext'), trigger: invariantEvent, next: invariantEvent }, [
+      'kind',
+      'trigger',
+      'next',
+    ]),
+  },
+  {
+    values: ['eventually'],
+    schema: obj(
+      {
+        kind: lit('eventually'),
+        trigger: invariantEvent,
+        goal: invariantEvent,
+        withinSteps: { kind: 'number', integer: true, minimum: 0 },
+      },
+      ['kind', 'trigger', 'goal'],
+    ),
+  },
+  {
+    values: ['precedes'],
+    schema: obj({ kind: lit('precedes'), before: invariantEvent, after: invariantEvent }, [
+      'kind',
+      'before',
+      'after',
+    ]),
+  },
+])
+
 const stackSpec = obj(
   {
     version: lit(1),
@@ -1531,6 +1575,7 @@ const stackSpec = obj(
     initialState: rec(any),
     initialCard: nstr,
     cards: arr(ref('StackCard'), 1),
+    invariants: rec(stackInvariant),
   },
   ['version', 'meta', 'orchestrations', 'initialState', 'initialCard', 'cards'],
 )
