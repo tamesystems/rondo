@@ -207,6 +207,235 @@ async function timeout(): Promise<never> {
 }
 
 describe('promotion evidence', () => {
+  it('withholds actions and distinguishes denied target reads from timed out source dependencies', async () => {
+    const report = await compareEnvironmentClosure({
+      ...root,
+      sourceClient: { ...env, getDependencies: timeout },
+      targetClient: {
+        ...targetClient,
+        async getSingleUdo() {
+          throw new Error('Private diagnostic', {
+            cause: { response: { status: '403 Forbidden' } },
+          })
+        },
+      },
+    })
+    expect(report.entries).toMatchObject([
+      { status: 'unverified', fieldDiffs: [], name: 'Object A' },
+    ])
+    expect(report.readyToPromote).toBe(false)
+    expect(report.manifest).toMatchObject({
+      status: 'withheld',
+      objectsToPromote: [],
+      rollbackSnapshots: {},
+    })
+    expect(report.hazards.map((h) => h.code)).toEqual([
+      'ENV_DEPENDENCIES_TIMEOUT',
+      'ENV_READ_DENIED',
+    ])
+    expect(report.unresolved).toMatchObject([
+      {
+        environment: 'JDV920',
+        omwObjectName: 'A',
+        udoType: 'ORCH',
+        cause: 'timeout',
+        code: 'ENV_DEPENDENCIES_TIMEOUT',
+      },
+      {
+        environment: 'JPY920',
+        omwObjectName: 'A',
+        udoType: 'ORCH',
+        cause: 'denied',
+        code: 'ENV_READ_DENIED',
+      },
+    ])
+    expect(JSON.stringify(report)).not.toContain('Private diagnostic')
+  })
+
+  it('distinguishes coverage failures, dropped references and object identity mismatches', async () => {
+    for (const [status, skippedCount, kind, cause] of [
+      ['denied', 0, 'DENIED', 'denied'],
+      ['timeout', 0, 'TIMEOUT', 'timeout'],
+      ['unreachable', 0, 'FAILED', 'read_failed'],
+      ['ok', 1, 'INCOMPLETE', 'incomplete_closure'],
+      ['empty', 1, 'INCOMPLETE', 'incomplete_closure'],
+    ] as const) {
+      const report = await compareEnvironmentClosure({
+        ...root,
+        sourceClient: env,
+        targetClient: {
+          ...targetClient,
+          async getDependenciesWithCoverage() {
+            return {
+              items: [],
+              coverage: {
+                scope: 'A',
+                status,
+                skippedCount,
+                direction: 'forward',
+                provenance: 'live',
+                diagnostic: '',
+              },
+            }
+          },
+          async getSingleUdo() {
+            return snapshot('B')
+          },
+        },
+      })
+      expect(report.truncated).toBe(true)
+      expect(report.manifest.status).toBe('withheld')
+      expect(report.unresolved).toMatchObject([
+        { code: 'ENV_DEPENDENCIES_' + kind, cause },
+        { code: 'ENV_IDENTITY_MISMATCH', cause: 'identity_mismatch', omwObjectName: 'A' },
+      ])
+    }
+  })
+
+  it('requires a plain uncontradicted absence error and never reads its stack', async () => {
+    class AccessDeniedError extends Error {}
+    class Forbidden extends Error {
+      get status() {
+        return 403
+      }
+    }
+    const missing = { code: 'UDO_NOT_FOUND', udoType: 'ORCH', omwObjectName: 'A' }
+    const compare = (error: Error) =>
+      compareEnvironmentClosure({
+        ...root,
+        sourceClient: env,
+        targetClient: {
+          ...targetClient,
+          async getSingleUdo() {
+            throw Object.assign(error, missing)
+          },
+        },
+      })
+    for (const error of [
+      new AccessDeniedError(),
+      new Forbidden(),
+      new Error('Access denied'),
+      new Error('Gateway timeout'),
+      ...[
+        'cause',
+        'response',
+        'error',
+        'errors',
+        'originalError',
+        'details',
+        'statusCode',
+        'status',
+      ].map((key) =>
+        Object.assign(new Error('Not found'), { [key]: key === 'details' ? new Map() : 500 }),
+      ),
+      Object.defineProperty(new Error(), 'response', { value: { status: 403 } }),
+      Object.assign(new Error(), { [Symbol('extra')]: 'error' }),
+    ]) {
+      const report = await compare(error)
+      expect(report.entries[0]?.status).toBe('unverified')
+      expect(report.readyToPromote).toBe(false)
+      expect(report.manifest.objectsToPromote).toEqual([])
+    }
+    for (const stack of ['fn@x.ts:403:11', '\n'.repeat(40000)]) {
+      const report = await compare(
+        Object.assign(new Error('Missing'), { stack, statusCode: '404' }),
+      )
+      expect(report.entries[0]?.status).toBe('missing_in_target')
+      expect(report.manifest.status).toBe('ready')
+    }
+  })
+
+  it('classifies nested, cyclic and accessor failures within depth and node bounds', async () => {
+    class Denied extends Error {
+      get statusCode() {
+        return '401 Unauthorized'
+      }
+    }
+    const cycle = new Error('Request timed out')
+    cycle.cause = [cycle, { inner: new Denied() }]
+    const compare = async (error: unknown) =>
+      (
+        await compareEnvironmentClosure({
+          ...root,
+          sourceClient: env,
+          targetClient: {
+            ...targetClient,
+            async getSingleUdo() {
+              throw error
+            },
+          },
+        })
+      ).hazards[0]?.code
+    for (const error of [
+      cycle,
+      { errorCode: 'ACCESS_DENIED' },
+      { accessDenied: true },
+      'insufficient privileges',
+      'not authorized',
+      'EPERM',
+      'EACCES',
+      403,
+    ]) {
+      expect(await compare(error)).toBe('ENV_READ_DENIED')
+    }
+    for (const code of [
+      'ETIMEDOUT',
+      'ENV_READ_TIMEOUT',
+      'UND_ERR_CONNECT_TIMEOUT',
+      'UND_ERR_HEADERS_TIMEOUT',
+      'ECONNABORTED',
+      'ESOCKETTIMEDOUT',
+      'ABORT_ERR',
+      '408 Request',
+      504,
+    ]) {
+      expect(await compare({ response: { errors: [{ code }] } })).toBe('ENV_READ_TIMEOUT')
+    }
+    let deep: unknown = 'Forbidden'
+    for (let i = 0; i < 8; i++) {
+      deep = { cause: deep }
+    }
+    expect(await compare(deep)).toBe('ENV_READ_DENIED')
+    expect(await compare({ cause: deep })).toBe('ENV_READ_FAILED')
+    expect(await compare([...Array.from({ length: 512 }, () => null), 403])).toBe('ENV_READ_FAILED')
+    expect(await compare({ stack: 'fn@x.ts:403:11' })).toBe('ENV_READ_FAILED')
+    expect(
+      await compare({
+        get stack() {
+          throw new Error('Forbidden')
+        },
+      }),
+    ).toBe('ENV_READ_FAILED')
+  })
+
+  it('refuses to infer a complete closure from malformed or unbound steps and tasks', async () => {
+    for (const [rootUdoType, metaData] of [
+      ['ORCH', { orchestrationSteps: [null] }],
+      ['ORCH', { orchestrationSteps: ['x'] }],
+      ['ORCH', { orchestrationSteps: [], steps: [{ type: 'FormRequest' }] }],
+      ['ORCH', { steps: [{ type: 'FormRequest' }] }],
+      ['ORCH', { steps: [{ type: 'Rule', udoName: 'B', trueActions: [null] }] }],
+      ['WORKFLOW', { workflowTasks: [null] }],
+      ['WORKFLOW', { tasks: [{}] }],
+      ['WORKFLOW', { workflowTasks: [{ orchestrationName: '  ' }] }],
+    ] as const) {
+      const client = createMemoryEnvSource(
+        'JDV920',
+        { A: { ...snapshot('A', rootUdoType), metaData } },
+        { A: [{ ...uses('Z'), direction: 'usedBy' }] },
+      )
+      const report = await compareEnvironmentClosure({
+        ...root,
+        rootUdoType,
+        sourceClient: client,
+        targetClient: client,
+      })
+      expect(report.readyToPromote).toBe(false)
+      expect(report.hazards.map((h) => h.code)).toEqual(['ENV_REVERSE_ONLY'])
+      expect(report.unresolved).toMatchObject([{ cause: 'incomplete_closure', omwObjectName: 'A' }])
+    }
+  })
+
   it('blocks a root timeout even with no dependencies', async () => {
     const report = await compareEnvironmentClosure({
       ...root,
@@ -216,7 +445,7 @@ describe('promotion evidence', () => {
     expect(report.readyToPromote).toBe(false)
     expect(report.hazards).toContainEqual({
       severity: 'error',
-      code: 'ENV_READ_FAILED',
+      code: 'ENV_READ_TIMEOUT',
       udoName: 'A',
       message: 'Could not read ORCH:A in JDV920. Check access and try again.',
     })
@@ -252,24 +481,25 @@ describe('promotion evidence', () => {
     })
   })
 
-  it.each(['Request timed out', 'A missing in JPY920', 'Permission denied'])(
-    'never plans a create on target failure (%s)',
-    async (message) => {
-      const report = await compareEnvironmentClosure({
-        ...root,
-        sourceClient: env,
-        targetClient: {
-          ...targetClient,
-          async getSingleUdo() {
-            throw new Error(message)
-          },
+  it.each([
+    ['Request timed out', 'ENV_READ_TIMEOUT'],
+    ['A missing in JPY920', 'ENV_READ_FAILED'],
+    ['Permission denied', 'ENV_READ_DENIED'],
+  ])('never plans a create on target failure (%s)', async (message, code) => {
+    const report = await compareEnvironmentClosure({
+      ...root,
+      sourceClient: env,
+      targetClient: {
+        ...targetClient,
+        async getSingleUdo() {
+          throw new Error(message)
         },
-      })
-      expect(report.readyToPromote).toBe(false)
-      expect(report.hazards.map((h) => h.code)).toEqual(['ENV_READ_FAILED'])
-      expect(report.manifest.objectsToPromote).toEqual([])
-    },
-  )
+      },
+    })
+    expect(report.readyToPromote).toBe(false)
+    expect(report.hazards.map((h) => h.code)).toEqual([code])
+    expect(report.manifest.objectsToPromote).toEqual([])
+  })
 
   it('requires absence evidence for the requested type and ID', async () => {
     for (const other of [snapshot('B'), snapshot('A', 'SREQ')]) {
@@ -298,7 +528,7 @@ describe('promotion evidence', () => {
     expect(report.readyToPromote).toBe(false)
     expect(report.hazards).toContainEqual({
       severity: 'error',
-      code: 'ENV_DEPENDENCIES_FAILED',
+      code: 'ENV_DEPENDENCIES_TIMEOUT',
       udoName: 'A',
       message: 'Could not read dependencies for ORCH:A in JDV920. Check access and try again.',
     })

@@ -412,12 +412,15 @@ export interface EnvComparisonReport {
     readonly truncated: boolean;
     // (undocumented)
     readonly truncationNotices: readonly string[];
+    // (undocumented)
+    readonly unresolved: readonly EnvUnresolvedEvidence[];
 }
 
 // @public
 export interface EnvDependencyRead {
     // (undocumented)
-    readonly coverage: Omit<StudioReadCoverage, "provenance"> & {
+    readonly coverage: Omit<StudioReadCoverage, "provenance" | "status"> & {
+        readonly status: StudioReadCoverage["status"] | "timeout";
         readonly provenance: StudioReadProvenance | "snapshot";
     };
     // (undocumented)
@@ -437,7 +440,24 @@ export interface EnvDriftHazard {
 }
 
 // @public
-export type EnvUdoDiffStatus = "identical" | "modified" | "missing_in_target" | "missing_in_source";
+export type EnvUdoDiffStatus = "identical" | "modified" | "missing_in_target" | "missing_in_source" | "unverified";
+
+// @public (undocumented)
+export type EnvUnresolvedCause = "denied" | "timeout" | "incomplete_closure" | "identity_mismatch" | "read_failed";
+
+// @public (undocumented)
+export interface EnvUnresolvedEvidence {
+    // (undocumented)
+    readonly cause: EnvUnresolvedCause;
+    // (undocumented)
+    readonly code: string;
+    // (undocumented)
+    readonly environment: string;
+    // (undocumented)
+    readonly omwObjectName: string;
+    // (undocumented)
+    readonly udoType: string;
+}
 
 // @public
 export function extractEffectiveOrchestrationOutputs(doc: OrchestrationDocument): readonly OrchestrationOutputSpec[];
@@ -871,6 +891,8 @@ export interface OmwPromotionManifest {
     readonly rootOmwObjectName: string;
     // (undocumented)
     readonly sourceEnv: string;
+    // (undocumented)
+    readonly status: "ready" | "withheld";
     // (undocumented)
     readonly targetEnv: string;
     // (undocumented)

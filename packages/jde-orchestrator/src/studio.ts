@@ -4,7 +4,7 @@ import {
   isOrchestrationTimeoutError,
   isOutcomeUnknownError,
   sendAisJsonRequest,
-  type AisSessionExpiredError,
+  AisSessionExpiredError,
   type AbortControllerLike,
   type AbortSignalLike,
   type AisAuthErrorCode,
@@ -28,11 +28,13 @@ import { parseDiscoverResponse } from '@tamesystems/jde-ais/discover'
 import {
   classifyReply,
   extractJdeGridRows,
+  isInvalidAisTokenReply,
   isJdeConfigurationError,
   parseAisEndpoint,
   type ParseAisEndpointOptions,
 } from '@tamesystems/jde-wire'
 
+import { classifyFailureKind, isConfirmedNotFoundReply } from './env-failure.ts'
 import { STUDIO_CANONICAL_ROUTES } from './studio-routes.ts'
 import { extractUdoInputsFromMetaData, resolveStepUdoType } from './udo-inputs.ts'
 import {
@@ -1157,6 +1159,9 @@ function requireUdoRecord(raw: unknown): Record<string, unknown> {
   if (!isPlainRecord(raw)) {
     throw new Error('Studio did not return a UDO object.')
   }
+  if (['message', 'error', 'detail'].some((key) => UDO_NOT_FOUND_RE.test(readString(raw, key)))) {
+    throw readFailure(raw, 200)
+  }
   // Studio also uses status for lifecycle codes, which AIS classifies as warnings.
   const { status } = classifyReply(raw)
   if (raw['success'] === false || (status !== 'ok' && status !== 'warning')) {
@@ -1224,7 +1229,9 @@ async function dispatchStudioReadJson(
       body: method === 'POST' ? (body ?? {}) : undefined,
       headers: buildStudioReadHeaders(options.session, origin),
     })
-  } catch (error) {
+  } catch (caught) {
+    const error =
+      caught instanceof Error && isAisSessionExpiredError(caught.cause) ? caught.cause : caught
     if (isAisSessionExpiredError(error)) {
       // Preserve the typed error for Studio observers, even if notification fails.
       const notify = async () => options.onSessionExpired?.(error)
@@ -1726,7 +1733,6 @@ export async function probeStudioGatewayStatus(
 
 const UDO_NOT_FOUND_RE =
   /\b(?:not\s+found|does\s+not\s+exist|udo\s+not\s+found|no\s+udo\s+found)\b/i
-const UDO_DENIED_RE = /\b(?:403|forbidden|access\s+denied|not\s+authorized|permission)\b/i
 
 function createUdoNotFoundError(
   udoType: StudioUdoType,
@@ -1740,17 +1746,49 @@ function createUdoNotFoundError(
   })
 }
 
-function isNotFoundSingleUdoReply(raw: unknown): boolean {
-  if (!isPlainRecord(raw)) {
-    return false
+function readFailure(raw: unknown, status: number): Error {
+  const code = `ENV_READ_${classifyFailureKind([status, raw])}`
+  return Object.assign(new Error('Studio could not verify the UDO.'), { code, status })
+}
+
+async function readStudioText(response: FetchResponseLike): Promise<string> {
+  const limit = response.status === 200 ? RESPONSE_CHARS_MAX * 4 : 256 * 1024
+  const reader = response.body?.getReader()
+  if (!reader) {
+    const text = await response.text()
+    if (text.length > limit || encodeURIComponent(text).replace(/%../g, '.').length > limit) {
+      throw readFailure(null, response.status)
+    }
+    return text
   }
-  const msg = [raw['message'], raw['error'], raw['exception'], raw['detail']]
-    .filter((v): v is string => typeof v === 'string')
-    .join(' ')
-  if (msg === '' || UDO_DENIED_RE.test(msg)) {
-    return false
+  const { TextDecoder } = globalThis as unknown as {
+    TextDecoder: new () => { decode(bytes?: Uint8Array, options?: { stream: boolean }): string }
   }
-  return UDO_NOT_FOUND_RE.test(msg)
+  const decoder = new TextDecoder()
+  let text = ''
+  let size = 0
+  try {
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      const { value } = part
+      if (!value || size + value.byteLength > limit) {
+        await reader.cancel?.()
+        throw readFailure(null, response.status)
+      }
+      text += decoder.decode(value, { stream: true })
+      size += value.byteLength
+    }
+  } finally {
+    reader.releaseLock?.()
+  }
+  return text + decoder.decode()
+}
+
+function parseErrorBody(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return text
+  }
 }
 
 function createSingleUdoFetch(
@@ -1763,17 +1801,30 @@ function createSingleUdoFetch(
   }
   return async (url, init) => {
     const response = await transport.call(globalThis, url, init)
-    if (response.status === 404) {
+    const { status, headers } = response
+    if (status === 200 && headers.get('content-type')?.startsWith('text/plain')) {
+      const text = await readStudioText(response)
+      const body = isConfirmedNotFoundReply(text, udoType, omwObjectName)
+        ? JSON.stringify(text)
+        : text
+      return { status, headers, ok: true, text: async () => body }
+    }
+    if (![403, 404, 408, 504].includes(status)) {
+      return response
+    }
+    const text = await readStudioText(response)
+    const raw = parseErrorBody(text)
+    if (isInvalidAisTokenReply(raw) || /\b(?:SESSION_EXPIRED|invalid\s+token)\b/i.test(text)) {
+      throw new AisSessionExpiredError(undefined, status)
+    }
+    if (response.status === 404 && isConfirmedNotFoundReply(raw, udoType, omwObjectName)) {
       throw createUdoNotFoundError(
         udoType,
         omwObjectName,
         `HTTP 404: UDO ${udoType}/${omwObjectName} not found in target environment.`,
       )
     }
-    if (response.status === 403) {
-      throw Object.assign(new Error('HTTP 403'), { code: 'ENV_READ_DENIED', status: 403 })
-    }
-    return response
+    throw readFailure(raw, status)
   }
 }
 
@@ -1781,8 +1832,8 @@ function unwrapStudioSingleError(caught: unknown): Error | undefined {
   let cursor: unknown = caught
   for (let depth = 0; depth < 4 && typeof cursor === 'object' && cursor !== null; depth += 1) {
     const rec = cursor as Readonly<Record<string, unknown>>
-    if (rec['code'] === 'UDO_NOT_FOUND' || rec['code'] === 'ENV_READ_DENIED') {
-      const msg = typeof rec['message'] === 'string' ? rec['message'] : rec['code']
+    if (rec['code'] === 'UDO_NOT_FOUND' || String(rec['code']).startsWith('ENV_READ_')) {
+      const msg = typeof rec['message'] === 'string' ? rec['message'] : String(rec['code'])
       return cursor instanceof Error ? cursor : new Error(msg)
     }
     cursor = rec['cause']
@@ -1815,14 +1866,18 @@ async function fetchSingleUdoWithNotFound(
     }
     throw caught
   }
-  if (isNotFoundSingleUdoReply(raw)) {
+  if (isPlainRecord(raw) && ('metaData' in raw || 'activeObject' in raw)) {
+    return buildSingleUdoResponse(raw, udoType, omwObjectName)
+  }
+  const reply = typeof raw === 'string' ? raw.trim() || null : raw
+  if (isConfirmedNotFoundReply(reply, udoType, omwObjectName)) {
     throw createUdoNotFoundError(
       udoType,
       omwObjectName,
       `UDO ${udoType}/${omwObjectName} was not found in Studio.`,
     )
   }
-  return buildSingleUdoResponse(raw, udoType, omwObjectName)
+  throw readFailure(raw, 200)
 }
 
 /**

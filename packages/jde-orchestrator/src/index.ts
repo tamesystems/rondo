@@ -64,6 +64,8 @@ export type {
   EnvDependencyRead,
   EnvDriftHazard,
   EnvUdoDiffStatus,
+  EnvUnresolvedCause,
+  EnvUnresolvedEvidence,
   OmwPromotionManifest,
   OmwPromotionObject,
   UdoSnapshotRecord,

@@ -318,8 +318,10 @@ describe('GC-12.3: Versioned OverlayPolicy drift classification', () => {
       truncated: false,
       truncationNotices: [],
       hazards: [],
+      unresolved: [],
       readyToPromote: true,
       manifest: {
+        status: 'ready',
         generatedAt: '2026-12-26T00:00:00Z',
         sourceEnv: 'JDV920',
         targetEnv: 'JPY920',

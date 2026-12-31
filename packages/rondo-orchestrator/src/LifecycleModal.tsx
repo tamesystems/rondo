@@ -1158,6 +1158,8 @@ function envStatusBadge(status: EnvUdoDiffStatus, targetEnv: string): Badge {
       return ['success', 'check', 'Identical']
     case 'modified':
       return ['warning', 'pencil', 'Modified']
+    case 'unverified':
+      return ['danger', 'xCircle', 'Unverified']
     case 'missing_in_target':
       return ['info', 'plus', `Not in ${targetEnv} yet`]
     case 'missing_in_source':
@@ -1462,11 +1464,12 @@ function renderCompareEntries(st: ModalState, report: EnvComparisonReport, onRen
   const count = (status: EnvUdoDiffStatus) => entries.filter((e) => e.status === status).length
   const identical = count('identical')
   const onlyTarget = count('missing_in_source')
-  const changed = entries.length - identical - onlyTarget
+  const unverified = count('unverified')
+  const changed = entries.length - identical - onlyTarget - unverified
   return (
     <>
       <div mix={rowBetween}>
-        <strong>{`${sourceEnv} → ${targetEnv} · ${changed} changed · ${identical} identical · ${onlyTarget} only in ${targetEnv}`}</strong>
+        <strong>{`${sourceEnv} → ${targetEnv} · ${changed} changed · ${identical} identical · ${onlyTarget} only in ${targetEnv}${unverified ? ` · ${unverified} unverified` : ''}`}</strong>
         <SwitchField
           label="Show changed only"
           checked={st.changedOnly}
@@ -1520,6 +1523,11 @@ function renderCompareEntries(st: ModalState, report: EnvComparisonReport, onRen
       </ul>
     </>
   )
+}
+
+const manifestLabel = {
+  ready: 'Download promotion manifest + rollback',
+  withheld: 'Promotion manifest withheld',
 }
 
 function renderEnvCompareTab(options: {
@@ -1612,10 +1620,10 @@ function renderEnvCompareTab(options: {
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={sample}
+                disabled={sample || report.manifest.status !== 'ready'}
                 onPress={() => downloadManifestJson(report)}
               >
-                Download promotion manifest + rollback
+                {manifestLabel[report.manifest.status]}
               </Button>
             </div>
           </header>

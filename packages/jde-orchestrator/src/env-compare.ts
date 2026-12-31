@@ -1,4 +1,6 @@
 import { diffComponentDocuments, parseComponentDocument } from './component-codecs.ts'
+import { isPlainRecord } from './contract-sim.ts'
+import { classifyFailureKind, isConfirmedNotFoundError } from './env-failure.ts'
 import { getFamilySchema, type FamilyFieldSpec } from './family-schema.ts'
 import {
   computeSourceFingerprint,
@@ -46,7 +48,8 @@ export interface UdoSnapshotRecord {
  */
 export interface EnvDependencyRead {
   readonly items: readonly UdoDependencyRef[]
-  readonly coverage: Omit<StudioReadCoverage, 'provenance'> & {
+  readonly coverage: Omit<StudioReadCoverage, 'provenance' | 'status'> & {
+    readonly status: StudioReadCoverage['status'] | 'timeout'
     readonly provenance: StudioReadProvenance | 'snapshot'
   }
 }
@@ -77,7 +80,29 @@ export interface EnvCompareSource {
  *
  * @public
  */
-export type EnvUdoDiffStatus = 'identical' | 'modified' | 'missing_in_target' | 'missing_in_source'
+export type EnvUdoDiffStatus =
+  | 'identical'
+  | 'modified'
+  | 'missing_in_target'
+  | 'missing_in_source'
+  | 'unverified'
+
+/** @public */
+export type EnvUnresolvedCause =
+  | 'denied'
+  | 'timeout'
+  | 'incomplete_closure'
+  | 'identity_mismatch'
+  | 'read_failed'
+
+/** @public */
+export interface EnvUnresolvedEvidence {
+  readonly environment: string
+  readonly udoType: string
+  readonly omwObjectName: string
+  readonly code: string
+  readonly cause: EnvUnresolvedCause
+}
 
 /**
  * Promotion hazard detected during environment comparison (e.g., hardcoded DV hosts or unshared UDOs).
@@ -127,6 +152,7 @@ export interface OmwPromotionObject {
  * @public
  */
 export interface OmwPromotionManifest {
+  readonly status: 'ready' | 'withheld'
   readonly generatedAt: string
   readonly sourceEnv: string
   readonly targetEnv: string
@@ -148,6 +174,7 @@ export interface EnvComparisonReport {
   readonly rootOmwObjectName: string
   readonly entries: readonly EnvClosureDiffEntry[]
   readonly hazards: readonly EnvDriftHazard[]
+  readonly unresolved: readonly EnvUnresolvedEvidence[]
   readonly truncated: boolean
   readonly truncationNotices: readonly string[]
   readonly readyToPromote: boolean
@@ -483,22 +510,14 @@ async function readUdo(client: EnvCompareSource, node: Identity): Promise<ReadRe
       ),
     }
   } catch (error) {
-    if (
-      error instanceof Error &&
-      'code' in error &&
-      error.code === 'UDO_NOT_FOUND' &&
-      'udoType' in error &&
-      error.udoType === node.udoType &&
-      'omwObjectName' in error &&
-      error.omwObjectName === node.omwObjectName
-    ) {
+    if (isConfirmedNotFoundError(error, node.udoType, node.omwObjectName)) {
       return { status: 'absent' }
     }
     return {
       status: 'failed',
       hazard: failure(
         node,
-        'ENV_READ_FAILED',
+        `ENV_READ_${classifyFailureKind(error)}`,
         `Could not read ${objectKey(node)} in ${client.environment}. Check access and try again.`,
       ),
     }
@@ -528,8 +547,22 @@ interface Traversal {
   readonly maxDepth: number
   readonly nodes: Map<string, Identity>
   readonly hazards: EnvDriftHazard[]
+  readonly unresolved: EnvUnresolvedEvidence[]
   readonly notices: string[]
   edges: number
+}
+
+const causes: Record<string, EnvUnresolvedCause> = {
+  DENIED: 'denied',
+  TIMEOUT: 'timeout',
+  FAILED: 'read_failed',
+  MISMATCH: 'identity_mismatch',
+}
+
+function unresolved(node: Identity, environment: string, code: string): EnvUnresolvedEvidence {
+  const { udoType, omwObjectName } = node
+  const cause = causes[code.slice(code.lastIndexOf('_') + 1)] ?? 'incomplete_closure'
+  return { udoType, omwObjectName, environment, cause, code }
 }
 
 function reverseOnlyHazard(environment: string, node: Identity): EnvDriftHazard {
@@ -586,13 +619,24 @@ function addForwardEdge(
   })
 }
 
+function validSteps(rows: unknown): rows is unknown[] {
+  return (
+    Array.isArray(rows) &&
+    rows.every(
+      (row: unknown) =>
+        isPlainRecord(row) &&
+        (row.trueActions === undefined || validSteps(row.trueActions)) &&
+        (row.falseActions === undefined || validSteps(row.falseActions)),
+    )
+  )
+}
+
 function deriveOrchestrationForwardDeps(
   record: UdoSnapshotRecord,
 ): readonly UdoDependencyRef[] | undefined {
-  if (
-    !Array.isArray(record.metaData['orchestrationSteps']) &&
-    !Array.isArray(record.metaData['steps'])
-  ) {
+  const { orchestrationSteps, steps } = record.metaData
+  const raw = orchestrationSteps ?? steps
+  if (!validSteps(raw) || (raw.length === 0 && Array.isArray(steps) && steps.length > 0)) {
     return undefined
   }
   const doc = parseOrchestrationMetadata(record.metaData, record)
@@ -604,7 +648,7 @@ function deriveOrchestrationForwardDeps(
       return
     }
     const spec = getStepKindSpec(step.type)
-    if (!spec?.componentId) {
+    if (!spec?.componentId || !step.udoName?.trim()) {
       opaque = true
       return
     }
@@ -636,10 +680,11 @@ function deriveWorkflowForwardDeps(
   const edges: UdoDependencyRef[] = []
   const seen = new Set<string>()
   for (const task of rawTasks) {
-    if (task !== null && typeof task === 'object') {
-      const orch = readOptionalMetaString(task as Record<string, unknown>, ['orchestrationName'])
-      addForwardEdge(edges, seen, orch, 'ORCH')
+    const orch = isPlainRecord(task) && readOptionalMetaString(task, ['orchestrationName'])
+    if (!orch) {
+      return undefined
     }
+    addForwardEdge(edges, seen, orch, 'ORCH')
   }
   return edges
 }
@@ -743,13 +788,16 @@ async function readDependencies(
       return items
     }
     const { items, coverage } = await client.getDependenciesWithCoverage(type, node.omwObjectName)
-    if (coverage.status !== 'ok' && coverage.status !== 'empty') {
+    if ((coverage.status !== 'ok' && coverage.status !== 'empty') || coverage.skippedCount > 0) {
+      const kind = ['denied', 'timeout', 'unreachable'].includes(coverage.status)
+        ? classifyFailureKind(coverage.status)
+        : 'INCOMPLETE'
       const origin = coverage.provenance === 'snapshot' ? ' snapshot' : ''
       incomplete(
         failure(
           node,
-          'ENV_DEPENDENCIES_INCOMPLETE',
-          `Dependency coverage for ${objectKey(node)} in ${client.environment}${origin} is ${coverage.status}. Check the remaining dependencies before promotion.`,
+          `ENV_DEPENDENCIES_${kind}`,
+          `Dependency coverage for ${objectKey(node)} in ${client.environment}${origin} is ${coverage.status} (${coverage.skippedCount} skipped). Check the remaining dependencies before promotion.`,
         ),
       )
       return items
@@ -761,11 +809,11 @@ async function readDependencies(
       return await resolveReverseDependencyFallback(client, node, items, cache, incomplete)
     }
     return items
-  } catch {
+  } catch (error) {
     incomplete(
       failure(
         node,
-        'ENV_DEPENDENCIES_FAILED',
+        `ENV_DEPENDENCIES_${classifyFailureKind(error)}`,
         `Could not read dependencies for ${objectKey(node)} in ${client.environment}. Check access and try again.`,
       ),
     )
@@ -782,7 +830,8 @@ async function collectClosureNodes(
   const { nodes, maxDepth } = traversal
   const visited = new Set([objectKey(root)])
   const queue: (ClosureNode & { readonly depth: number })[] = [{ ...root, depth: 0 }]
-  function incomplete(hazard: EnvDriftHazard): void {
+  function incomplete(node: Identity, hazard: EnvDriftHazard): void {
+    traversal.unresolved.push(unresolved(node, client.environment, hazard.code))
     traversal.hazards.push(hazard)
     traversal.notices.push(
       hazard.code === 'ENV_CLOSURE_LIMIT'
@@ -791,10 +840,10 @@ async function collectClosureNodes(
     )
   }
   for (const node of queue) {
-    const deps = await readDependencies(client, node, cache, incomplete)
+    const deps = await readDependencies(client, node, cache, (h) => incomplete(node, h))
     for (const dep of deps) {
       if (++traversal.edges > MAX_EDGES) {
-        incomplete(limitReached(node, 'dependency'))
+        incomplete(node, limitReached(node, 'dependency'))
         return visited
       }
       if (dep.direction !== 'uses') {
@@ -806,7 +855,7 @@ async function collectClosureNodes(
       }
       if (node.depth >= maxDepth || (!nodes.has(key) && nodes.size >= MAX_NODES)) {
         const limit = node.depth >= maxDepth ? 'depth' : 'object'
-        incomplete(limitReached(node, limit))
+        incomplete(node, limitReached(node, limit))
         return visited
       }
       visited.add(key)
@@ -843,9 +892,11 @@ function checkReads(
   tgt: ReadResult,
   required: boolean,
   options: CompareEnvironmentClosureOptions,
-  hazards: EnvDriftHazard[],
+  traversal: Traversal,
 ): void {
+  const { hazards } = traversal
   if (src.status === 'failed') {
+    traversal.unresolved.push(unresolved(node, options.sourceClient.environment, src.hazard.code))
     hazards.push(src.hazard)
   } else if (src.status === 'absent' && required) {
     hazards.push(
@@ -865,6 +916,7 @@ function checkReads(
     )
   }
   if (tgt.status === 'failed') {
+    traversal.unresolved.push(unresolved(node, options.targetClient.environment, tgt.hazard.code))
     hazards.push(tgt.hazard)
   }
 }
@@ -881,6 +933,8 @@ function applyStrictHazards(
     hazards.push(shouldFailClosed ? { ...hazard, severity: 'error' } : hazard)
   }
 }
+
+const manifestStatus = (ready: boolean) => (ready ? 'ready' : 'withheld')
 
 function buildPromotionObjectsAndRollbacks(entries: readonly EnvClosureDiffEntry[]) {
   const rollbackSnapshots: Record<string, Readonly<Record<string, unknown>>> = {}
@@ -925,6 +979,7 @@ export async function compareEnvironmentClosure(
     edges: 0,
     hazards,
     notices: truncationNotices,
+    unresolved: [],
   }
   const sourceCache = new Map<string, ReadResult>()
   const targetCache = sourceClient === targetClient ? sourceCache : new Map<string, ReadResult>()
@@ -940,7 +995,7 @@ export async function compareEnvironmentClosure(
       readUdoCached(sourceClient, node, sourceCache),
       readUdoCached(targetClient, node, targetCache),
     ])
-    checkReads(node, src, tgt, required.has(objectKey(node)), options, hazards)
+    checkReads(node, src, tgt, required.has(objectKey(node)), options, traversal)
     if (src.status === 'absent' && tgt.status === 'found') {
       entries.push(targetOnlyEntry(tgt.record, targetClient.environment))
     }
@@ -952,6 +1007,16 @@ export async function compareEnvironmentClosure(
     }
     if (tgt.status === 'failed') {
       scanHardcodedEnvHazards(src.record, targetClient.environment, hazards)
+      const { udoType, omwObjectName, name, lifecycle, metaData } = src.record
+      entries.push({
+        udoType,
+        omwObjectName,
+        name,
+        status: 'unverified',
+        fieldDiffs: [],
+        sourceLifecycle: lifecycle,
+        sourceFingerprint: computeSourceFingerprint(metaData),
+      })
       continue
     }
     const compared = compareUdoSnapshotPair(
@@ -963,7 +1028,9 @@ export async function compareEnvironmentClosure(
     applyStrictHazards(compared.hazards, options.strictReadiness, hazards)
   }
 
-  const { rollbackSnapshots, objectsToPromote } = buildPromotionObjectsAndRollbacks(entries)
+  const verified = entries.filter((e) => e.status !== 'unverified')
+  const { rollbackSnapshots, objectsToPromote } = buildPromotionObjectsAndRollbacks(verified)
+  const readyToPromote = hazards.every((h) => h.severity !== 'error')
 
   return {
     sourceEnv: sourceClient.environment,
@@ -973,14 +1040,16 @@ export async function compareEnvironmentClosure(
     hazards,
     truncated: truncationNotices.length > 0,
     truncationNotices,
-    readyToPromote: hazards.every((h) => h.severity !== 'error'),
+    readyToPromote,
+    unresolved: traversal.unresolved,
     manifest: {
+      status: manifestStatus(readyToPromote),
       generatedAt: options.generatedAt ?? new Date().toISOString(),
       sourceEnv: sourceClient.environment,
       targetEnv: targetClient.environment,
       rootOmwObjectName,
       rootName,
-      totalObjects: entries.length,
+      totalObjects: verified.length,
       objectsToPromote,
       rollbackSnapshots,
     },

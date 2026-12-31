@@ -1912,6 +1912,54 @@
           },
           {
             "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "withholds actions and distinguishes denied target reads from timed out source dependencies"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "distinguishes coverage failures, dropped references and object identity mismatches"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "requires a plain uncontradicted absence error and never reads its stack"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "classifies nested, cyclic and accessor failures within depth and node bounds"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "refuses to infer a complete closure from malformed or unbound steps and tasks"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/gc12-live-not-found.test.ts",
+            "name": "rejects ambiguous HTTP 200 and 404 absence claims including returned records"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/gc12-live-not-found.test.ts",
+            "name": "accepts only affirmative absence for matching UDO identifiers even with status-like names"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/gc12-live-not-found.test.ts",
+            "name": "preserves session expiry through nested error responses and notifies once"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/gc12-live-not-found.test.ts",
+            "name": "cancels an oversized 404 stream before a valid absence prefix can be trusted"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/gc12-live-not-found.test.ts",
+            "name": "retains denial and timeout evidence even when the response also says not found"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
+            "name": "rejects withheld or unrecognized manifests before reading rollback snapshots"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/env-compare.test.tsx",
+            "name": "keeps unverified reads visible in the changed filter and withholds the manifest"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
             "name": "reports detached target-only dependencies and still blocks broken source references"
           },
           {

@@ -10,6 +10,7 @@ import {
   createOfflineStudioWriteClient,
   createSnapshotTargetEnvClient,
   createStudioReadClient,
+  formatCncCompareReportMarkdown,
   LifecycleModal,
   openWorkbenchDoc,
   OrchestratorStudio,
@@ -180,6 +181,77 @@ describe('live-env-compare acceptance tests', () => {
     document.body.innerHTML = ''
   })
 
+  it('rejects withheld or unrecognized manifests before reading rollback snapshots', () => {
+    const manifest = { targetEnv: 'JPY920', rollbackSnapshots: {} }
+    for (const status of ['withheld', 'READY', '', 'unknown', null, 0, {}]) {
+      expect(() => createSnapshotTargetEnvClient(JSON.stringify({ ...manifest, status }))).toThrow(
+        'Use a ready promotion manifest.',
+      )
+    }
+    for (const status of [undefined, 'ready']) {
+      expect(createSnapshotTargetEnvClient(JSON.stringify({ ...manifest, status })).format).toBe(
+        'manifest',
+      )
+    }
+  })
+
+  it('keeps unverified reads visible in the changed filter and withholds the manifest', async () => {
+    const sourceClient = makeLiveSourceClient({})
+    const targetClient = {
+      ...sourceClient,
+      environment: 'JPY920',
+      async getSingleUdo(type: Parameters<StudioReadClient['getSingleUdo']>[0], id: string) {
+        if (id === 'ORCH_260101001') {
+          throw new Error('Access denied')
+        }
+        return sourceClient.getSingleUdo(type, id)
+      },
+    }
+    const report = await compareEnvironmentClosure({
+      sourceClient,
+      targetClient,
+      rootUdoType: 'ORCH',
+      rootOmwObjectName: 'ORCH_260101001',
+    })
+    expect(formatCncCompareReportMarkdown(report)).toContain(
+      '| unverified | withheld | Not verified |',
+    )
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(
+      <OrchestratorStudio
+        studioClient={sourceClient}
+        targetEnvClients={{ JPY920: targetClient }}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    clickButton(container, 'Lifecycle and publishing')
+    await flushMicrotasks()
+    clickButton(container, 'Compare environments')
+    await flushMicrotasks()
+    setSelectValue(container, '#lc-compare-injected-target', 'JPY920')
+    await flushMicrotasks()
+    clickButton(container, 'Compare with JPY920')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('0 changed')
+    expect(container.textContent).toContain('1 unverified')
+    const list = container.querySelector('[aria-label="Compared objects"]')!
+    expect(list.textContent).toContain('Identical')
+    const toggle = list.parentElement!.querySelector<HTMLButtonElement>('[role="switch"]')!
+    toggle.click()
+    await flushMicrotasks()
+    root.flush()
+    expect(list.textContent).not.toContain('Identical')
+    expect(list.textContent).toContain('Unverified')
+    expect(clickButton(container, 'Promotion manifest withheld').disabled).toBe(true)
+  })
+
   it('AT1: connects read-only to a live AIS target via createAisTokenAuthClient, diffs real target UDOs, and logs out on disconnect', async () => {
     const sourceClient = makeLiveSourceClient({ environment: 'JDV920' })
     const rootUdo = await sourceClient.getSingleUdo('ORCH', 'ORCH_260101001')
@@ -323,7 +395,13 @@ describe('live-env-compare acceptance tests', () => {
     expect(bundleReport.hazards.some((h) => h.code === 'ENV_MISSING_IN_TARGET')).toBe(true)
 
     // 2. OmwPromotionManifest JSON with rollbackSnapshots (round-tripped from bundleReport.manifest)
-    const manifestClient = createSnapshotTargetEnvClient(JSON.stringify(bundleReport.manifest))
+    expect(bundleReport.manifest.status).toBe('withheld')
+    expect(() => createSnapshotTargetEnvClient(bundleReport.manifest)).toThrow(
+      'Use a ready promotion manifest.',
+    )
+    const manifestClient = createSnapshotTargetEnvClient(
+      JSON.stringify({ ...bundleReport.manifest, status: 'ready' }),
+    )
     const manifestReport = await compareEnvironmentClosure({
       sourceClient,
       targetClient: manifestClient,
@@ -538,6 +616,7 @@ describe('live-env-compare acceptance tests', () => {
     root.flush()
 
     const manifestJson = JSON.stringify({
+      status: 'ready',
       generatedAt: '2026-12-18T00:00:00.000Z',
       sourceEnv: 'JDV920',
       targetEnv: 'JPD920',
@@ -563,7 +642,7 @@ describe('live-env-compare acceptance tests', () => {
     root.flush()
 
     expect(container.textContent).toContain('Snapshot')
-    expect(container.textContent).toContain('Download promotion manifest + rollback')
+    expect(clickButton(container, 'Promotion manifest withheld').disabled).toBe(true)
     expect(container.textContent).toContain('description')
   })
 

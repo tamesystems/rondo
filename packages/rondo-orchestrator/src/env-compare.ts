@@ -124,6 +124,7 @@ function splitRollbackKey(rawKey: string): { explicitType: string; id: string } 
 }
 
 function parseManifest(raw: Record<string, unknown>) {
+  req(raw['status'] === undefined || raw['status'] === 'ready', 'Use a ready promotion manifest.')
   const environment = str(raw['targetEnv'])
   const rollback = raw['rollbackSnapshots']
   req(environment !== '' && isRec(rollback), 'Manifest requires targetEnv and rollbackSnapshots.')
@@ -450,6 +451,9 @@ function formatPairCncMarkdown(report: EnvComparisonReport): string {
     '| OMW ID | Name | Type | Status | OMW Action | Changes |',
     '|---|---|---|---|---|---|',
     ...report.entries.map((e) => {
+      if (e.status === 'unverified') {
+        return `| \`${e.omwObjectName}\` | ${e.name} | ${e.udoType} | unverified | withheld | Not verified |`
+      }
       const action =
         report.manifest.objectsToPromote.find((o) => o.omwObjectName === e.omwObjectName)?.action ??
         'skip'
