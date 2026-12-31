@@ -1319,3 +1319,129 @@ describe('change rows in plain words', () => {
     ])
   })
 })
+
+describe('cross-engine Error metadata keys, non-not-found error messages, and conflicting dual aliases', () => {
+  it('accepts Safari/Firefox/Bun own Error metadata keys on confirmed UDO_NOT_FOUND while still rejecting hidden status or non-Error name', async () => {
+    const engineError = Object.assign(new Error('Not found'), {
+      code: 'UDO_NOT_FOUND',
+      udoType: 'ORCH',
+      omwObjectName: 'A',
+      line: 12,
+      column: 4,
+      sourceURL: 'studio.js',
+      originalLine: 12,
+      originalColumn: 4,
+      fileName: 'studio.js',
+      lineNumber: 12,
+      columnNumber: 4,
+    })
+    const okReport = await compareEnvironmentClosure({
+      sourceClient: env,
+      targetClient: {
+        ...targetClient,
+        async getSingleUdo() {
+          throw engineError
+        },
+      },
+      rootUdoType: 'ORCH',
+      rootOmwObjectName: 'A',
+    })
+    expect(okReport.entries[0]?.status).toBe('missing_in_target')
+    expect(okReport.readyToPromote).toBe(true)
+
+    for (const bad of [
+      Object.assign(new Error('Not found'), {
+        name: 'SessionExpiredError',
+        code: 'UDO_NOT_FOUND',
+        udoType: 'ORCH',
+        omwObjectName: 'A',
+      }),
+      Object.assign(new Error('HTTP 503'), {
+        code: 'UDO_NOT_FOUND',
+        udoType: 'ORCH',
+        omwObjectName: 'A',
+      }),
+      Object.assign(new Error('Session expired'), {
+        code: 'UDO_NOT_FOUND',
+        udoType: 'ORCH',
+        omwObjectName: 'A',
+      }),
+      Object.assign(new Error('fetch failed'), {
+        code: 'UDO_NOT_FOUND',
+        udoType: 'ORCH',
+        omwObjectName: 'A',
+      }),
+    ]) {
+      const badReport = await compareEnvironmentClosure({
+        sourceClient: env,
+        targetClient: {
+          ...targetClient,
+          async getSingleUdo() {
+            throw bad
+          },
+        },
+        rootUdoType: 'ORCH',
+        rootOmwObjectName: 'A',
+      })
+      expect(badReport.entries[0]?.status).toBe('unverified')
+      expect(badReport.readyToPromote).toBe(false)
+    }
+  })
+
+  it('marks conflicting dual step or workflow task aliases as opaque under reverse-only server deps', async () => {
+    const cases: readonly {
+      readonly udoType: 'ORCH' | 'WORKFLOW'
+      readonly metaData: Record<string, unknown>
+    }[] = [
+      {
+        udoType: 'ORCH',
+        metaData: {
+          name: 'A',
+          orchestrationSteps: [{ type: 'Pause', name: 'Wait' }],
+          steps: [{ type: 'FormRequest', omwObjectName: 'B' }],
+        },
+      },
+      {
+        udoType: 'ORCH',
+        metaData: { name: 'A', orchestrationSteps: [], steps: 'x' },
+      },
+      {
+        udoType: 'WORKFLOW',
+        metaData: { name: 'A', workflowTasks: [], tasks: [{ orchestrationName: 'B' }] },
+      },
+    ]
+    for (const c of cases) {
+      const rec = { ...snapshot('A', c.udoType), metaData: c.metaData }
+      const client: EnvCompareSource = {
+        environment: 'JDV920',
+        async getSingleUdo() {
+          return rec
+        },
+        async getDependencies() {
+          return []
+        },
+        async getDependenciesWithCoverage() {
+          return {
+            items: [],
+            coverage: {
+              scope: `${c.udoType}/A`,
+              status: 'empty',
+              provenance: 'live',
+              skippedCount: 0,
+              diagnostic: '',
+              direction: 'reverse',
+            },
+          }
+        },
+      }
+      const report = await compareEnvironmentClosure({
+        sourceClient: client,
+        targetClient: { ...client, environment: 'JPY920' },
+        rootUdoType: c.udoType,
+        rootOmwObjectName: 'A',
+      })
+      expect(report.readyToPromote).toBe(false)
+      expect(report.hazards.map((h) => h.code)).toContain('ENV_REVERSE_ONLY')
+    }
+  })
+})

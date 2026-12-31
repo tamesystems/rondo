@@ -47,17 +47,25 @@ function read(item: object, key: PropertyKey): unknown {
 }
 
 function stripIdentity(text: string, type: string, id: string): string {
-  const escape = (s: string) => s.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&')
-  const identity = `(?:${escape(type)}[:/])?${escape(id)}|${escape(type)}`
-  const pattern = new RegExp(`(?<!\\w)["']?(?:${identity})["']?(?!\\w)`, 'g')
-  return text.replace(pattern, ' ').trim()
+  const esc = (s: string) => s.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&')
+  const idRe = `(?:${esc(type)}[:/])?${esc(id)}|${esc(type)}`
+  return text.replace(new RegExp(`(?<!\\w)["']?(?:${idRe})["']?(?!\\w)`, 'g'), ' ').trim()
 }
 
 const notFound =
   /^(?:HTTP 404[: -]*)?(?:(?:the )?(?:udo|object)? *(?:was )?(?:not found|does not exist)|no udo found) *(?:in (?:studio|target environment))?\.?$/i
+const isoDate = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?)?$/
+const badMsg = /\b(?:50[0-3]|session expired|invalid token|fetch failed)\b/i
 const is404 = (v: unknown) => v === 404 || v === '404'
 const status = (v: unknown) => is404(v) || (typeof v === 'string' && /^not found$/i.test(v))
 const code = (v: unknown) => is404(v) || (typeof v === 'string' && /^(?:udo_)?not_found$/i.test(v))
+const isTs = (v: unknown) =>
+  typeof v === 'number'
+    ? Number.isFinite(v)
+    : typeof v === 'string' && isoDate.test(v) && !Number.isNaN(Date.parse(v))
+const skipRe =
+  /^(?:stack|line|column|sourceURL|original(?:Line|Column)|fileName|lineNumber|columnNumber)$/
+const errRe = /^(?:name|message|code|udoType|omwObjectName|status|statusCode)$/
 
 /** @public */
 export function isConfirmedNotFoundReply(raw: unknown, type: string, id: string): boolean {
@@ -65,11 +73,17 @@ export function isConfirmedNotFoundReply(raw: unknown, type: string, id: string)
   if (typeof raw === 'string') {
     return !raw.trim() || phrase(raw)
   }
-  const message = (v: unknown) => typeof v === 'string' && (!v.trim() || phrase(v))
+  const msg = (v: unknown) => typeof v === 'string' && (!v.trim() || phrase(v))
+  const suffix = `/${encodeURIComponent(type)}/${encodeURIComponent(id)}`
+  const okPath = (v: unknown) =>
+    typeof v === 'string' &&
+    /^\/[^?#\s]*$/.test(v) &&
+    v.endsWith(suffix) &&
+    classifyFailureKind(stripIdentity(v, type, id)) === 'FAILED'
   const allowed: Record<string, (v: unknown) => boolean> = {
-    message,
-    error: message,
-    detail: message,
+    message: msg,
+    error: msg,
+    detail: msg,
     status,
     statusCode: status,
     code,
@@ -78,8 +92,8 @@ export function isConfirmedNotFoundReply(raw: unknown, type: string, id: string)
     omwObjectName: (v) => v === id,
     ok: (v) => v === false,
     success: (v) => v === false,
-    path: (v) => typeof v === 'string',
-    timestamp: (v) => typeof v === 'string' || typeof v === 'number',
+    path: okPath,
+    timestamp: isTs,
   }
   return (
     isPlainRecord(raw) &&
@@ -90,30 +104,34 @@ export function isConfirmedNotFoundReply(raw: unknown, type: string, id: string)
   )
 }
 
-const errorKeys = new Set<PropertyKey>(
-  'name message code udoType omwObjectName status statusCode'.split(' '),
-)
-
 /** @public */
 export function isConfirmedNotFoundError(error: unknown, type: string, id: string): boolean {
   if (!(error instanceof Error) || Object.getPrototypeOf(error) !== Error.prototype) {
     return false
   }
-  const fields = error as Error & Record<string, unknown>
+  const f = error as Error & Record<string, unknown>
+  const stripped = typeof error.message === 'string' ? stripIdentity(error.message, type, id) : ''
   return (
-    Reflect.ownKeys(error).every((key) => {
-      if (key === 'stack') {
+    Reflect.ownKeys(error).every((k) => {
+      if (typeof k === 'string' && skipRe.test(k)) {
         return true
       }
-      const field = Object.getOwnPropertyDescriptor(error, key)
-      const statusKey = key === 'status' || key === 'statusCode'
-      return errorKeys.has(key) && field && 'value' in field && (!statusKey || is404(field.value))
+      const d = Object.getOwnPropertyDescriptor(error, k)
+      return Boolean(
+        typeof k === 'string' &&
+        errRe.test(k) &&
+        d &&
+        'value' in d &&
+        (!k.startsWith('status') || is404(d.value)),
+      )
     }) &&
-    fields.code === 'UDO_NOT_FOUND' &&
-    fields.udoType === type &&
-    fields.omwObjectName === id &&
+    error.name === 'Error' &&
+    f.code === 'UDO_NOT_FOUND' &&
+    f.udoType === type &&
+    f.omwObjectName === id &&
     error.cause === undefined &&
     typeof error.message === 'string' &&
-    classifyFailureKind([error.name, stripIdentity(error.message, type, id)]) === 'FAILED'
+    !badMsg.test(stripped) &&
+    classifyFailureKind(stripped) === 'FAILED'
   )
 }

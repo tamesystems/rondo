@@ -635,8 +635,11 @@ function deriveOrchestrationForwardDeps(
   record: UdoSnapshotRecord,
 ): readonly UdoDependencyRef[] | undefined {
   const { orchestrationSteps, steps } = record.metaData
-  const raw = orchestrationSteps ?? steps
-  if (!validSteps(raw) || (raw.length === 0 && Array.isArray(steps) && steps.length > 0)) {
+  const raw =
+    orchestrationSteps !== undefined && steps !== undefined
+      ? undefined
+      : (orchestrationSteps ?? steps)
+  if (!validSteps(raw)) {
     return undefined
   }
   const doc = parseOrchestrationMetadata(record.metaData, record)
@@ -673,7 +676,9 @@ function readOptionalMetaString(
 function deriveWorkflowForwardDeps(
   meta: Readonly<Record<string, unknown>>,
 ): readonly UdoDependencyRef[] | undefined {
-  const rawTasks = meta['workflowTasks'] ?? meta['tasks']
+  const { workflowTasks, tasks } = meta
+  const rawTasks =
+    workflowTasks !== undefined && tasks !== undefined ? undefined : (workflowTasks ?? tasks)
   if (!Array.isArray(rawTasks)) {
     return undefined
   }
