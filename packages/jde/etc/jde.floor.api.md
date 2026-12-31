@@ -97,6 +97,9 @@ export interface HapticsModuleLike<FeedbackType = unknown> {
 }
 
 // @public
+export function normalizeScannedBarcode(rawValue: string, steps: readonly ScanNormalizationStep[] | undefined): ScanNormalizationResult;
+
+// @public
 export interface OperatorFeedback {
     // (undocumented)
     readonly notify: (kind: OperatorFeedbackKind) => void;
@@ -129,6 +132,9 @@ export function parseGs1Barcode(raw: string): Gs1ParsedBarcode | undefined;
 export function parseQuantity(input: string, precision: number): QuantityResult;
 
 // @public
+export function parseQuantityWithRule(input: string, rule: QuantityRule): QuantityRuleResult;
+
+// @public
 export const positiveQuantityMessage: string;
 
 // @public
@@ -143,11 +149,42 @@ export type QuantityResult = {
 };
 
 // @public
+export interface QuantityRule {
+    // (undocumented)
+    readonly allowZero: boolean;
+    // (undocumented)
+    readonly max?: number | undefined;
+    // (undocumented)
+    readonly min?: number | undefined;
+    readonly precision?: number | undefined;
+    // (undocumented)
+    readonly syntax: "integer" | "decimal";
+}
+
+// @public
+export type QuantityRuleResult = {
+    readonly rawValue: string;
+    readonly normalizedValue: string;
+} & ({
+    readonly kind: "empty";
+} | {
+    readonly kind: "valid";
+    readonly value: number;
+} | {
+    readonly kind: "invalid";
+    readonly reason: "syntax" | "integer-only" | "precision-exceeded" | "zero-not-allowed" | "below-min" | "above-max" | "out-of-range";
+    readonly message: string;
+});
+
+// @public
 export const SCAN_PATTERN_MAX_CHARS: number;
 
 // @public
 export interface ScanClassification<TRule extends ScanRule = ScanRule> {
     // (undocumented)
+    readonly appliedSteps?: readonly ScanNormalizationTrace[] | undefined;
+    // (undocumented)
+    readonly normalizedValue?: string | undefined;
     readonly rawValue: string;
     // (undocumented)
     readonly rule?: TRule | undefined;
@@ -181,11 +218,65 @@ export interface ScannerEvent {
 }
 
 // @public
+export interface ScanNormalizationResult {
+    // (undocumented)
+    readonly appliedSteps: readonly ScanNormalizationTrace[];
+    // (undocumented)
+    readonly changed: boolean;
+    // (undocumented)
+    readonly normalizedValue: string;
+    // (undocumented)
+    readonly rawValue: string;
+}
+
+// @public
+export type ScanNormalizationStep = {
+    readonly whenLength?: number | readonly number[] | undefined;
+    readonly digitsOnly?: boolean | undefined;
+} & ({
+    readonly kind: "trim";
+} | {
+    readonly kind: "stripPrefix";
+    readonly value: string;
+} | {
+    readonly kind: "stripSuffix";
+    readonly value: string;
+} | {
+    readonly kind: "padStart";
+    readonly length: number;
+    readonly fill: string;
+} | {
+    readonly kind: "padEnd";
+    readonly length: number;
+    readonly fill: string;
+} | {
+    readonly kind: "prepend";
+    readonly value: string;
+} | {
+    readonly kind: "append";
+    readonly value: string;
+} | {
+    readonly kind: "case";
+    readonly to: "upper" | "lower";
+});
+
+// @public
+export interface ScanNormalizationTrace {
+    // (undocumented)
+    readonly after: string;
+    // (undocumented)
+    readonly before: string;
+    // (undocumented)
+    readonly kind: ScanNormalizationStep["kind"];
+}
+
+// @public
 export interface ScanRule {
     // (undocumented)
     readonly id: string;
     // (undocumented)
     readonly label: string;
+    readonly normalize?: readonly ScanNormalizationStep[] | undefined;
     readonly pattern?: string | undefined;
     readonly prefix?: string | undefined;
     readonly stripPrefix?: boolean | undefined;

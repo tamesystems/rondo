@@ -3,9 +3,9 @@
   "summary": {
     "packages": 10,
     "entryPoints": 77,
-    "total": 2845,
-    "runtime": 920,
-    "type": 1925
+    "total": 2859,
+    "runtime": 924,
+    "type": 1935
   },
   "packages": [
     "@tamesystems/durable-effects",
@@ -83,8 +83,8 @@
       "typesPath": "./dist/index.d.mts",
       "defaultPath": "./dist/index.mjs",
       "report": "packages/floor-io/etc/floor-io.api.md",
-      "runtimeCount": 12,
-      "typeCount": 18
+      "runtimeCount": 14,
+      "typeCount": 23
     },
     {
       "packageName": "@tamesystems/floor-io",
@@ -710,8 +710,8 @@
       "typesPath": "./dist/floor.d.mts",
       "defaultPath": "./dist/floor.mjs",
       "report": "packages/jde/etc/jde.floor.api.md",
-      "runtimeCount": 12,
-      "typeCount": 18
+      "runtimeCount": 14,
+      "typeCount": 23
     },
     {
       "packageName": "@tamesystems/jde",
@@ -3708,6 +3708,28 @@
       "report": "packages/floor-io/etc/floor-io.api.md"
     },
     {
+      "id": "@tamesystems/floor-io#QuantityRule",
+      "packageName": "@tamesystems/floor-io",
+      "packageDir": "packages/floor-io",
+      "subpath": ".",
+      "specifier": "@tamesystems/floor-io",
+      "name": "QuantityRule",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/floor-io/etc/floor-io.api.md"
+    },
+    {
+      "id": "@tamesystems/floor-io#QuantityRuleResult",
+      "packageName": "@tamesystems/floor-io",
+      "packageDir": "packages/floor-io",
+      "subpath": ".",
+      "specifier": "@tamesystems/floor-io",
+      "name": "QuantityRuleResult",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/floor-io/etc/floor-io.api.md"
+    },
+    {
       "id": "@tamesystems/floor-io#SCAN_PATTERN_MAX_CHARS",
       "packageName": "@tamesystems/floor-io",
       "packageDir": "packages/floor-io",
@@ -3736,6 +3758,39 @@
       "subpath": ".",
       "specifier": "@tamesystems/floor-io",
       "name": "ScanClassification",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/floor-io/etc/floor-io.api.md"
+    },
+    {
+      "id": "@tamesystems/floor-io#ScanNormalizationResult",
+      "packageName": "@tamesystems/floor-io",
+      "packageDir": "packages/floor-io",
+      "subpath": ".",
+      "specifier": "@tamesystems/floor-io",
+      "name": "ScanNormalizationResult",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/floor-io/etc/floor-io.api.md"
+    },
+    {
+      "id": "@tamesystems/floor-io#ScanNormalizationStep",
+      "packageName": "@tamesystems/floor-io",
+      "packageDir": "packages/floor-io",
+      "subpath": ".",
+      "specifier": "@tamesystems/floor-io",
+      "name": "ScanNormalizationStep",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/floor-io/etc/floor-io.api.md"
+    },
+    {
+      "id": "@tamesystems/floor-io#ScanNormalizationTrace",
+      "packageName": "@tamesystems/floor-io",
+      "packageDir": "packages/floor-io",
+      "subpath": ".",
+      "specifier": "@tamesystems/floor-io",
+      "name": "ScanNormalizationTrace",
       "kind": "interface",
       "surface": "type",
       "report": "packages/floor-io/etc/floor-io.api.md"
@@ -3862,6 +3917,17 @@
       "report": "packages/floor-io/etc/floor-io.api.md"
     },
     {
+      "id": "@tamesystems/floor-io#normalizeScannedBarcode",
+      "packageName": "@tamesystems/floor-io",
+      "packageDir": "packages/floor-io",
+      "subpath": ".",
+      "specifier": "@tamesystems/floor-io",
+      "name": "normalizeScannedBarcode",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/floor-io/etc/floor-io.api.md"
+    },
+    {
       "id": "@tamesystems/floor-io#parseGs1Barcode",
       "packageName": "@tamesystems/floor-io",
       "packageDir": "packages/floor-io",
@@ -3879,6 +3945,17 @@
       "subpath": ".",
       "specifier": "@tamesystems/floor-io",
       "name": "parseQuantity",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/floor-io/etc/floor-io.api.md"
+    },
+    {
+      "id": "@tamesystems/floor-io#parseQuantityWithRule",
+      "packageName": "@tamesystems/floor-io",
+      "packageDir": "packages/floor-io",
+      "subpath": ".",
+      "specifier": "@tamesystems/floor-io",
+      "name": "parseQuantityWithRule",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/floor-io/etc/floor-io.api.md"
@@ -25345,6 +25422,28 @@
       "report": "packages/jde/etc/jde.floor.api.md"
     },
     {
+      "id": "@tamesystems/jde/floor#QuantityRule",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./floor",
+      "specifier": "@tamesystems/jde/floor",
+      "name": "QuantityRule",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.floor.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/floor#QuantityRuleResult",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./floor",
+      "specifier": "@tamesystems/jde/floor",
+      "name": "QuantityRuleResult",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.floor.api.md"
+    },
+    {
       "id": "@tamesystems/jde/floor#SCAN_PATTERN_MAX_CHARS",
       "packageName": "@tamesystems/jde",
       "packageDir": "packages/jde",
@@ -25373,6 +25472,39 @@
       "subpath": "./floor",
       "specifier": "@tamesystems/jde/floor",
       "name": "ScanClassification",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.floor.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/floor#ScanNormalizationResult",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./floor",
+      "specifier": "@tamesystems/jde/floor",
+      "name": "ScanNormalizationResult",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.floor.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/floor#ScanNormalizationStep",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./floor",
+      "specifier": "@tamesystems/jde/floor",
+      "name": "ScanNormalizationStep",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.floor.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/floor#ScanNormalizationTrace",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./floor",
+      "specifier": "@tamesystems/jde/floor",
+      "name": "ScanNormalizationTrace",
       "kind": "interface",
       "surface": "type",
       "report": "packages/jde/etc/jde.floor.api.md"
@@ -25499,6 +25631,17 @@
       "report": "packages/jde/etc/jde.floor.api.md"
     },
     {
+      "id": "@tamesystems/jde/floor#normalizeScannedBarcode",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./floor",
+      "specifier": "@tamesystems/jde/floor",
+      "name": "normalizeScannedBarcode",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde/etc/jde.floor.api.md"
+    },
+    {
       "id": "@tamesystems/jde/floor#parseGs1Barcode",
       "packageName": "@tamesystems/jde",
       "packageDir": "packages/jde",
@@ -25516,6 +25659,17 @@
       "subpath": "./floor",
       "specifier": "@tamesystems/jde/floor",
       "name": "parseQuantity",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde/etc/jde.floor.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/floor#parseQuantityWithRule",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./floor",
+      "specifier": "@tamesystems/jde/floor",
+      "name": "parseQuantityWithRule",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde/etc/jde.floor.api.md"

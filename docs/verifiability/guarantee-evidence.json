@@ -5849,6 +5849,34 @@
           },
           {
             "file": "packages/floor-io/src/index.test.ts",
+            "name": "normalizes a routed scan and preserves the exact scanner input"
+          },
+          {
+            "file": "packages/floor-io/src/index.test.ts",
+            "name": "traces only changes in order and applies guards to the current scan"
+          },
+          {
+            "file": "packages/floor-io/src/index.test.ts",
+            "name": "rejects malformed normalization steps even when their guards miss"
+          },
+          {
+            "file": "packages/floor-io/src/index.test.ts",
+            "name": "rejects scan growth beyond 4096 UTF-16 code units and permits oversized no-ops"
+          },
+          {
+            "file": "packages/floor-io/src/index.test.ts",
+            "name": "accepts whole-number counts and enforces the operation zero policy"
+          },
+          {
+            "file": "packages/floor-io/src/index.test.ts",
+            "name": "rejects malformed quantity rules even with empty input"
+          },
+          {
+            "file": "packages/floor-io/src/index.test.ts",
+            "name": "reports decimal syntax, precision and bounds separately and preserves submitted text"
+          },
+          {
+            "file": "packages/floor-io/src/index.test.ts",
             "name": "parses parenthesized human-readable GS1 barcodes with normalized dates"
           },
           {

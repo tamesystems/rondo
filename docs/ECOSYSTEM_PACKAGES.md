@@ -19,7 +19,7 @@ Living specification and execution tracker for extracting reusable, ecosystem-gr
 | **1a** | `@tamesystems/jde-testing` | `[x] Built & Verified` | Universal `.` + Node CLI | `jde-wire`, `jde-ais` | Fakes, optional `./msw`, synthetic-only fixtures, `jde-fixtures` CLI, 19 tests, 3 `.api.md` + tarball smoke green |
 | **1a** | `@tamesystems/jde` *(cohesive umbrella)* | `[x] Built & Verified` | Universal subpaths | Wave 1a + 1b + 2 packages | Remix 3-style single-install umbrella (38 subpaths) + `INDEX.md`, zero DOM at `.`, optional peers only, tarball smoke green |
 | **1a** | **First-Release Proof** | `[x] Verified (Cross-Repo)` | Classic Page + Handheld Android | — | `packages/jde/src/first-release-proof.test.ts` (6/6) + external React Native handheld repo consuming real `.tgz` tarballs (`jde-wire`, `durable-effects`, `floor-io` — static checks, typecheck, and full unit/UI test suites green) |
-| **1b** | `@tamesystems/floor-io` | `[x] Built & Verified` | Browser, Hermes, Node | `0` | Zero-dep scanner/feedback ports & audio/haptic controllers, GS1, quantity, `/zpl`, `/rfid`, `/scale`, `/signature`, `/geo`, **3.91 KB gz** (≤ 5 KB), 29 tests, 6 `.api.md` + tarball smoke green |
+| **1b** | `@tamesystems/floor-io` | `[x] Built & Verified` | Browser, Hermes, Node | `0` | Zero-dep scanner/feedback ports & audio/haptic controllers, GS1, quantity, `/zpl`, `/rfid`, `/scale`, `/signature`, `/geo`, **4,064 B gz** (≤ 5,120 B), 107 tests, 6 `.api.md` + tarball smoke green |
 | **2** | `@tamesystems/jde-orchestrator` | `[x] Gates 1–3 Verified` | Browser, Node | Offline `.` = `0` (`./studio` uses `jde-ais`; `./analyze` optional peers) | 380 randomized `fast-check` round-trip cases across all 19 JDE component families + `./studio` read/write (Gate 3 verified live on EnterpriseOne Tools `9.2.26.2`, zero residue) + `./analyze`, 56 tests, 3 `.api.md` + tarball smoke green |
 | **2** | `@tamesystems/floor-native` | `[ ] Gated (Private Alpha)` | React Native (Android/iOS) | `@tamesystems/floor-io` + RN opt peer | Pre-release `0.1.0-alpha.0` (`"private": true`, `DEVICE_MATRIX.md`); Rondo `apps/player-android` wired; gated on 2nd RN scanner driver consumer + physical Zebra/Honeywell/ZPL device matrix acceptance |
 | **2** | `stackspec.schema.json` *(asset)* | `[x] Exported & Verified` | JSON Schema Draft 2020-12 | — | Exported at `@tamesystems/rondo-stacks/schema/stackspec.schema.json` (`packages/rondo-stacks/schema/stackspec.schema.json`), validated against `SAMPLE_STACKS` and starter stacks |
@@ -171,10 +171,10 @@ These remain product-owned in Rondo or external consumer applications and must n
 #### `@tamesystems/floor-io` (`packages/floor-io`)
 - [x] Extract zero-dependency core ports, codecs, and best-effort feedback controllers (decoupled from `StackSpec`, `EvalContext`, and React Native/Expo):
   - [x] `ScannerDriver` / `ScannerEvent`, `OperatorFeedback` / `DisposableOperatorFeedback`, `createOperatorFeedback`, and `createAudioHapticFeedback` (shared by Rondo's `apps/player-android/src/feedback/operator-feedback.ts` and external handheld apps)
-  - [x] GS1/AI barcode parser & scan-suffix submission (from `packages/rondo-stacks/src/scan.ts`)
-  - [x] Quantity / UoM input model (`parseQuantity`, `formatQuantity`, `positiveQuantityMessage`)
+  - [x] GS1/AI barcode parsing, scan-suffix submission and per-rule scan normalization (`normalizeScannedBarcode`)
+  - [x] Quantity / UoM input model (`parseQuantity`, `parseQuantityWithRule`, `formatQuantity`, `positiveQuantityMessage`)
 - [x] Expose additional pure hardware codecs strictly as isolated zero-dep subpaths: `./zpl` (`label-print.ts`), `./rfid` & `./scale` (`peripherals.ts`), `./signature` (`signature.ts`), `./geo` (`geo.ts`), and re-export under `@tamesystems/jde/floor*`.
-- [x] Verify ≤ 5 KB gz budget (**3,912 B gz**) and zero JDE / React / Remix imports (29 tests, 6 `.api.md` baselines, packed tarball smoke green).
+- [x] Verify ≤ 5,120 B gz budget (**4,064 B gz**) and zero JDE / React / Remix imports (6 `.api.md` baselines, packed tarball smoke green).
 
 ---
 

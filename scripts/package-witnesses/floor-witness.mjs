@@ -1,5 +1,5 @@
 // Packed-tarball consumer witness suite for @tamesystems/floor-io (+ /geo, /rfid, /scale,
-// /signature, /zpl) and @tamesystems/floor-native. Covers all 62 runtime exports.
+// /signature, /zpl) and @tamesystems/floor-native. Covers all 64 runtime exports.
 
 /**
  * @typedef {{
@@ -40,9 +40,11 @@
  *   readonly evaluateScanSubmission: (raw: string, suffix?: string) => unknown
  *   readonly validateScanRulePattern: (pattern: string) => string | undefined
  *   readonly classifyScannedBarcode: (raw: string, rules?: readonly Record<string, unknown>[]) => { readonly value: string; readonly rule?: { readonly id: string } }
+ *   readonly normalizeScannedBarcode: (raw: string, steps: readonly Record<string, unknown>[]) => unknown
  *   readonly parseGs1Barcode: (raw: string) => { readonly gtin?: string; readonly lot?: string; readonly expiryDate?: string; readonly quantity?: string } | undefined
  *   readonly positiveQuantityMessage: string
  *   readonly parseQuantity: (input: string, precision: number) => { readonly kind: string; readonly value?: number }
+ *   readonly parseQuantityWithRule: (input: string, rule: Record<string, unknown>) => unknown
  *   readonly formatQuantity: (val: number | string, unit?: string) => string
  *   readonly DEFAULT_ERROR_VIBRATION_PATTERN: readonly number[]
  *   readonly SILENT_OPERATOR_FEEDBACK: { readonly notify: (kind: 'error' | 'success') => void }
@@ -248,9 +250,11 @@ function makeScanAndQuantityWitness(definePackageWitness) {
       '@tamesystems/floor-io#evaluateScanSubmission',
       '@tamesystems/floor-io#validateScanRulePattern',
       '@tamesystems/floor-io#classifyScannedBarcode',
+      '@tamesystems/floor-io#normalizeScannedBarcode',
       '@tamesystems/floor-io#parseGs1Barcode',
       '@tamesystems/floor-io#positiveQuantityMessage',
       '@tamesystems/floor-io#parseQuantity',
+      '@tamesystems/floor-io#parseQuantityWithRule',
       '@tamesystems/floor-io#formatQuantity',
     ],
     async positive(ctx) {
@@ -269,6 +273,27 @@ function makeScanAndQuantityWitness(definePackageWitness) {
       ctx.assert.equal(classified.value, '42')
       ctx.assert.equal(classified.rule?.id, 'lot')
 
+      const lookupSteps = [
+        { kind: 'padStart', length: 13, fill: '0', whenLength: 12, digitsOnly: true },
+      ]
+      const rawValue = '123456789012'
+      const normalizedValue = '0123456789012'
+      const appliedSteps = [{ kind: 'padStart', before: rawValue, after: normalizedValue }]
+      ctx.assert.deepEqual(floor.normalizeScannedBarcode(rawValue, lookupSteps), {
+        rawValue,
+        normalizedValue,
+        changed: true,
+        appliedSteps,
+      })
+      const lookup = { id: 'lookup', label: 'Lookup', pattern: '^\\d{12}$', normalize: lookupSteps }
+      ctx.assert.deepEqual(floor.classifyScannedBarcode(` ${rawValue} `, [lookup]), {
+        rawValue: ` ${rawValue} `,
+        value: normalizedValue,
+        normalizedValue,
+        appliedSteps,
+        rule: lookup,
+      })
+
       const gs1 = floor.parseGs1Barcode('(01)00012345678905(10)LOT9(17)261231(37)24')
       ctx.assert.equal(gs1?.gtin, '00012345678905')
       ctx.assert.equal(gs1?.lot, 'LOT9')
@@ -278,6 +303,14 @@ function makeScanAndQuantityWitness(definePackageWitness) {
       ctx.assert.equal(typeof floor.positiveQuantityMessage, 'string')
       ctx.assert.ok(floor.positiveQuantityMessage.length > 0)
       ctx.assert.deepEqual(floor.parseQuantity('12.50', 2), { kind: 'valid', value: 12.5 })
+      ctx.assert.deepEqual(
+        floor.parseQuantityWithRule(' 012.50 ', {
+          syntax: 'decimal',
+          precision: 2,
+          allowZero: false,
+        }),
+        { kind: 'valid', rawValue: ' 012.50 ', normalizedValue: '012.50', value: 12.5 },
+      )
       ctx.assert.equal(floor.formatQuantity(24, 'EA'), '24\u00A0EA')
     },
     async negativeControl(ctx) {
@@ -291,6 +324,28 @@ function makeScanAndQuantityWitness(definePackageWitness) {
       ctx.assert.equal(floor.parseGs1Barcode('not-gs1-barcode'), undefined)
       ctx.assert.equal(floor.parseQuantity('1e5', 2).kind, 'invalid')
       ctx.assert.throws(() => floor.parseQuantity('10', 7), RangeError)
+      ctx.assert.throws(
+        () => floor.normalizeScannedBarcode('abc', [{ kind: 'prepend', whenLength: 12 }]),
+        RangeError,
+      )
+      ctx.assert.throws(
+        () => floor.normalizeScannedBarcode('ß'.repeat(4096), [{ kind: 'case', to: 'upper' }]),
+        RangeError,
+      )
+      ctx.assert.deepEqual(
+        floor.parseQuantityWithRule('1.25', { syntax: 'integer', allowZero: true }),
+        {
+          kind: 'invalid',
+          rawValue: '1.25',
+          normalizedValue: '1.25',
+          reason: 'integer-only',
+          message: 'Enter a whole number.',
+        },
+      )
+      ctx.assert.throws(
+        () => floor.parseQuantityWithRule('1', { syntax: 'decimal', allowZero: 'false' }),
+        RangeError,
+      )
       ctx.assert.throws(() => floor.formatQuantity(Number.NaN, 'EA'), RangeError)
     },
   })

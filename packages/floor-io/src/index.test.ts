@@ -4,15 +4,19 @@ import {
   classifyScannedBarcode,
   evaluateScanSubmission,
   formatQuantity,
+  normalizeScannedBarcode,
   parseGs1Barcode,
   parseQuantity,
+  parseQuantityWithRule,
   positiveQuantityMessage,
   SCAN_PATTERN_MAX_CHARS,
   SILENT_OPERATOR_FEEDBACK,
   validateScanRulePattern,
   type OperatorFeedback,
   type OperatorFeedbackKind,
+  type QuantityRule,
   type ScanClassification,
+  type ScanNormalizationStep,
   type ScannerDriver,
   type ScannerEvent,
   type ScanRule,
@@ -74,7 +78,7 @@ describe('Scan submission & declarative classification', () => {
 
     const locMatch = classifyScannedBarcode('  loc-A01-04  ', rules)
     expectTypeOf(locMatch).toEqualTypeOf<ScanClassification<ExtendedRule>>()
-    expect(locMatch.rawValue).toBe('loc-A01-04')
+    expect(locMatch.rawValue).toBe('  loc-A01-04  ')
     expect(locMatch.value).toBe('A01-04')
     expect(locMatch.rule?.id).toBe('loc')
     expect(locMatch.rule?.targetKey).toBe('location')
@@ -83,12 +87,184 @@ describe('Scan submission & declarative classification', () => {
     expect(lotMatch.value).toBe('LOT4201')
     expect(lotMatch.rule?.id).toBe('lot')
 
-    const unmatched = classifyScannedBarcode('ITEM-999', rules)
-    expect(unmatched).toEqual({ rawValue: 'ITEM-999', value: 'ITEM-999' })
+    const unmatched = classifyScannedBarcode('  ITEM-999  ', rules)
+    expect(unmatched).toEqual({ rawValue: '  ITEM-999  ', value: 'ITEM-999' })
     expect(unmatched.rule).toBeUndefined()
 
     const noRules = classifyScannedBarcode('  RAW-1  ', undefined)
-    expect(noRules).toEqual({ rawValue: 'RAW-1', value: 'RAW-1' })
+    expect(noRules).toEqual({ rawValue: '  RAW-1  ', value: 'RAW-1' })
+  })
+
+  it('normalizes a routed scan and preserves the exact scanner input', () => {
+    const code = '123456789012'
+    const rawValue = `  ${code}  `
+    const normalizedValue = '0123456789012'
+    const appliedSteps = [{ kind: 'padStart', before: code, after: normalizedValue }]
+    const normalize = [
+      { kind: 'padStart', length: 13, fill: '0', whenLength: 12, digitsOnly: true },
+    ] as const
+    const rule = { id: 'lookup', label: 'Lookup', pattern: '^\\d{12}$', normalize }
+
+    expect.soft(classifyScannedBarcode(rawValue, [rule])).toEqual({
+      rawValue,
+      value: normalizedValue,
+      normalizedValue,
+      appliedSteps,
+      rule,
+    })
+    expect(normalizeScannedBarcode(code, normalize)).toEqual({
+      rawValue: code,
+      normalizedValue,
+      changed: true,
+      appliedSteps,
+    })
+    expect(normalizeScannedBarcode('ABC456789012', normalize)).toEqual({
+      rawValue: 'ABC456789012',
+      normalizedValue: 'ABC456789012',
+      changed: false,
+      appliedSteps: [],
+    })
+    for (const guardedTrim of [
+      { kind: 'trim', digitsOnly: true },
+      { kind: 'trim', whenLength: 12 },
+    ] as const) {
+      const guardedRule = { ...rule, normalize: [guardedTrim, ...normalize] }
+      expect(classifyScannedBarcode(rawValue, [guardedRule])).toEqual({
+        rawValue,
+        value: normalizedValue,
+        normalizedValue,
+        appliedSteps,
+        rule: guardedRule,
+      })
+    }
+    const prependRule = {
+      id: 'tag',
+      label: 'Tag',
+      pattern: '^[A-Z]{3}$',
+      normalize: [
+        { kind: 'trim', whenLength: 3 },
+        { kind: 'prepend', value: 'X-' },
+      ] as const,
+    }
+    expect(classifyScannedBarcode('  ABC ', [prependRule])).toMatchObject({
+      rawValue: '  ABC ',
+      value: 'X-ABC',
+      normalizedValue: 'X-ABC',
+      appliedSteps: [{ kind: 'prepend', before: 'ABC', after: 'X-ABC' }],
+    })
+  })
+
+  it('traces only changes in order and applies guards to the current scan', () => {
+    const input = '  X-ß!  '
+    const normalize = [
+      { kind: 'trim' },
+      { kind: 'stripPrefix', value: 'X-' },
+      { kind: 'stripSuffix', value: '!' },
+      { kind: 'case', to: 'upper', whenLength: [1, 3] },
+      { kind: 'padEnd', fill: '0', length: 3, digitsOnly: true },
+      { kind: 'padEnd', fill: '0', length: 3 },
+      { kind: 'prepend', value: 'A' },
+      { kind: 'append', value: 'Z' },
+      { kind: 'stripSuffix', value: '' },
+    ] as const
+    const appliedSteps = [
+      { kind: 'trim', before: input, after: 'X-ß!' },
+      { kind: 'stripPrefix', before: 'X-ß!', after: 'ß!' },
+      { kind: 'stripSuffix', before: 'ß!', after: 'ß' },
+      { kind: 'case', before: 'ß', after: 'SS' },
+      { kind: 'padEnd', before: 'SS', after: 'SS0' },
+      { kind: 'prepend', before: 'SS0', after: 'ASS0' },
+      { kind: 'append', before: 'ASS0', after: 'ASS0Z' },
+    ]
+    const rule = { id: 'lookup', label: 'Lookup', prefix: 'x-', normalize }
+    expect(classifyScannedBarcode(input, [rule])).toEqual({
+      rawValue: input,
+      value: 'ASS0Z',
+      normalizedValue: 'ASS0Z',
+      appliedSteps,
+      rule,
+    })
+    const stripRule = { ...rule, stripPrefix: true }
+    expect(classifyScannedBarcode('  X- ß!  ', [stripRule])).toMatchObject({
+      value: 'ASS0Z',
+      appliedSteps: appliedSteps.slice(2),
+    })
+    expect(
+      normalizeScannedBarcode('a', [
+        { kind: 'case', to: 'upper' },
+        { kind: 'case', to: 'lower' },
+      ]),
+    ).toMatchObject({ normalizedValue: 'a', changed: false })
+    expect(classifyScannedBarcode(input, [{ ...rule, normalize: [] }])).toEqual({
+      rawValue: input,
+      value: 'X-ß!',
+      rule: { ...rule, normalize: [] },
+    })
+  })
+
+  it('rejects malformed normalization steps even when their guards miss', () => {
+    const malformedSteps = [
+      null,
+      1,
+      { kind: 'bogus', whenLength: 12 },
+      { kind: 'prepend', whenLength: 12 },
+      { kind: 'append', value: 7, whenLength: 12 },
+      { kind: 'stripPrefix', value: null, whenLength: 12 },
+      { kind: 'stripSuffix', whenLength: 12 },
+      { kind: 'case', to: 'title', whenLength: 12 },
+      { kind: 'padStart', fill: '😀', length: 13, whenLength: 12 },
+      { kind: 'padEnd', fill: '0', length: 4097, whenLength: 12 },
+      { kind: 'padStart', fill: '0', length: 1.5, whenLength: 12 },
+      { kind: 'padEnd', fill: 0, length: 13, whenLength: 12 },
+      { kind: 'padStart', fill: '0', length: -1, whenLength: 12 },
+      { kind: 'trim', whenLength: '3' },
+      { kind: 'trim', whenLength: [-1, 12] },
+      { kind: 'trim', whenLength: Number.MAX_SAFE_INTEGER + 1 },
+      { kind: 'trim', digitsOnly: 'false' },
+    ]
+    for (const step of malformedSteps) {
+      const normalize = [step] as unknown as readonly ScanNormalizationStep[]
+      const rule = { id: 'lookup', label: 'Lookup', normalize }
+      expect(() => classifyScannedBarcode('abc', [rule]), JSON.stringify(step)).toThrow(RangeError)
+      expect(() => normalizeScannedBarcode('abc', normalize), JSON.stringify(step)).toThrow(
+        RangeError,
+      )
+    }
+    expect(() =>
+      normalizeScannedBarcode('abc', null as unknown as readonly ScanNormalizationStep[]),
+    ).toThrow(RangeError)
+  })
+
+  it('rejects scan growth beyond 4096 UTF-16 code units and permits oversized no-ops', () => {
+    const rawValue = 'ß'.repeat(4096)
+    const rule = { id: 'lookup', label: 'Lookup' }
+    for (const step of [
+      { kind: 'prepend', value: 'X' },
+      { kind: 'append', value: 'X' },
+      { kind: 'case', to: 'upper' },
+    ] as const) {
+      expect(() => classifyScannedBarcode(rawValue, [{ ...rule, normalize: [step] }])).toThrow(
+        RangeError,
+      )
+      expect(() => normalizeScannedBarcode(rawValue, [step])).toThrow(RangeError)
+    }
+    for (const kind of ['padStart', 'padEnd'] as const) {
+      expect(
+        normalizeScannedBarcode('X', [{ kind, length: 4096, fill: '0' }]).normalizedValue,
+      ).toHaveLength(4096)
+    }
+    const oversized = '1'.repeat(4097)
+    expect(
+      normalizeScannedBarcode(oversized, [
+        { kind: 'padStart', length: 13, fill: '0', whenLength: 12 },
+        { kind: 'append', value: '' },
+      ]),
+    ).toEqual({
+      rawValue: oversized,
+      normalizedValue: oversized,
+      changed: false,
+      appliedSteps: [],
+    })
   })
 })
 
@@ -224,5 +400,119 @@ describe('Quantity & UoM input model', () => {
     expect(formatQuantity(5, '   ')).toBe('5')
     expect(() => formatQuantity(Number.NaN, 'EA')).toThrow(RangeError)
     expect(() => formatQuantity(Number.POSITIVE_INFINITY, 'EA')).toThrow(RangeError)
+  })
+
+  it('accepts whole-number counts and enforces the operation zero policy', () => {
+    const count = { syntax: 'integer', allowZero: true } as const
+    for (const rawValue of ['0', '42']) {
+      expect(parseQuantityWithRule(rawValue, count)).toEqual({
+        kind: 'valid',
+        rawValue,
+        normalizedValue: rawValue,
+        value: Number(rawValue),
+      })
+    }
+    expect(parseQuantityWithRule('1.25', count)).toMatchObject({
+      kind: 'invalid',
+      reason: 'integer-only',
+      message: 'Enter a whole number.',
+    })
+    expect(parseQuantityWithRule('0', { ...count, allowZero: false })).toMatchObject({
+      kind: 'invalid',
+      reason: 'zero-not-allowed',
+      message: positiveQuantityMessage,
+    })
+  })
+
+  it('rejects malformed quantity rules even with empty input', () => {
+    const rule = { syntax: 'decimal', allowZero: false } as const
+    for (const malformed of [
+      null,
+      { syntax: 'Integer' },
+      { ...rule, syntax: 'mixed' },
+      { ...rule, allowZero: 'false' },
+      { ...rule, syntax: 'integer', precision: 2 },
+      { ...rule, precision: -1 },
+      { ...rule, precision: 1.5 },
+      { ...rule, precision: 7 },
+      { ...rule, precision: null },
+      { ...rule, min: Number.NaN },
+      { ...rule, max: Number.POSITIVE_INFINITY },
+      { ...rule, min: '1' },
+      { ...rule, min: 1, max: 0 },
+    ]) {
+      expect(() => parseQuantityWithRule(' ', malformed as unknown as QuantityRule)).toThrow(
+        RangeError,
+      )
+    }
+  })
+
+  it('reports decimal syntax, precision and bounds separately and preserves submitted text', () => {
+    const issue = {
+      syntax: 'decimal',
+      precision: 2,
+      allowZero: false,
+      min: 0.01,
+      max: 100,
+    } as const
+    expect(parseQuantityWithRule(' 12.50 ', issue)).toEqual({
+      kind: 'valid',
+      rawValue: ' 12.50 ',
+      normalizedValue: '12.50',
+      value: 12.5,
+    })
+    expect(parseQuantityWithRule('0.01', issue)).toEqual({
+      kind: 'valid',
+      rawValue: '0.01',
+      normalizedValue: '0.01',
+      value: 0.01,
+    })
+    expect(parseQuantityWithRule('100', issue)).toEqual({
+      kind: 'valid',
+      rawValue: '100',
+      normalizedValue: '100',
+      value: 100,
+    })
+    expect(parseQuantityWithRule(' 000.10 ', issue).normalizedValue).toBe('000.10')
+    expect(parseQuantityWithRule(' ', issue)).toEqual({
+      kind: 'empty',
+      rawValue: ' ',
+      normalizedValue: '',
+    })
+    for (const [input, reason, message] of [
+      ['1e1', 'syntax', 'Enter a quantity, such as 12 or 12.5.'],
+      ['0', 'zero-not-allowed', positiveQuantityMessage],
+      ['1.234', 'precision-exceeded', 'Enter a quantity with at most 2 decimal places.'],
+      ['100.01', 'above-max', 'Enter a quantity of at most 100.'],
+      [
+        '90071992547409.01',
+        'out-of-range',
+        'Enter a smaller quantity to preserve the decimal places.',
+      ],
+    ]) {
+      expect(parseQuantityWithRule(` ${input} `, issue)).toEqual({
+        kind: 'invalid',
+        rawValue: ` ${input} `,
+        normalizedValue: input,
+        reason,
+        message,
+      })
+    }
+    expect(parseQuantityWithRule('0.01', { ...issue, min: 0.02 })).toMatchObject({
+      reason: 'below-min',
+      message: 'Enter a quantity of at least 0.02.',
+    })
+    expect(parseQuantityWithRule('1.23', { ...issue, precision: 1 })).toMatchObject({
+      reason: 'precision-exceeded',
+      message: 'Enter a quantity with at most 1 decimal place.',
+    })
+    expect(parseQuantityWithRule('1', { ...issue, max: 1e-7, min: undefined })).toMatchObject({
+      reason: 'above-max',
+      message: 'Enter a quantity of at most 0.0000001.',
+    })
+    expect(parseQuantityWithRule('1', { ...issue, min: 1e21, max: undefined })).toMatchObject({
+      reason: 'below-min',
+      message: 'Enter a quantity of at least 1000000000000000000000.',
+    })
   })
 })

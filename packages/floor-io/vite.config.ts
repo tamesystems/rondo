@@ -12,6 +12,8 @@ export default defineConfig({
     },
     format: ['esm'],
     platform: 'neutral',
+    // Keep the root entry within 5,120 B gz and retain source maps and .d.mts.
+    minify: true,
     fixedExtension: true,
     dts: {
       oxc: {},
