@@ -168,6 +168,15 @@ Use `'disambiguate'` only when no other user or process can enter the same value
 
 Return `'unknown'` or `{ matched: 'unknown', ambiguity }` from a custom matcher whenever the rows do not settle the question. The result keeps your `evidence`, `message` and `ambiguity`. A decision that contradicts itself, such as `matched: true` with an `ambiguity`, settles to `unknown`.
 
+## AIS Token Identity Policy (`'standard'` vs `'strict'`)
+
+`createAisTokenAuthClient` and `parseAisTokenSession` accept `identityPolicy?: 'standard' | 'strict'` (default `'standard'`):
+
+- **`'standard'` (default):** Verifies the returned username and any requested environment with Unicode case-insensitive matching, does not require AIS to return an environment when none was requested, and does not enforce role matching on `/v2/tokenrequest` replies.
+- **`'strict'`:** Uses trim + ASCII case-folding (without collapsing internal whitespace) for username, environment, and role comparisons; requires AIS to return a non-blank signed-in `environment` even when none was requested; requires AIS to confirm any configured or requested `role` (for example, `*ALL` does not satisfy a requested `READ_ONLY` role); and rejects blank configured or expected `environment`/`role` values as configuration errors (`dispatch: 'not-sent'`). Blank per-login `credentials.environment` or `credentials.role` values still fall back to client defaults.
+- **Restored sessions (`parseAisTokenSession`):** Trims restored `user.environment` and `user.role`, enforces `expectedEnvironment` and `expectedRole` in both policies, and under `identityPolicy: 'strict'` requires a non-blank `user.environment` even when `expectedEnvironment` is omitted.
+- **Rejected strict login:** If AIS issues a token whose returned identity fails strict verification, `login()` throws `AisAuthError('protocol', ..., { dispatch: 'sent', status })` and does not automatically call `/v2/tokenrequest/logout` for the server-side token.
+
 ## License & Trademarks
 
 MIT © Tame Systems. Oracle, JD Edwards, and EnterpriseOne are registered trademarks of Oracle and/or its affiliates; this project is independent and not affiliated with or endorsed by Oracle.

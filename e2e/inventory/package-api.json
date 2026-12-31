@@ -3,9 +3,9 @@
   "summary": {
     "packages": 10,
     "entryPoints": 79,
-    "total": 3093,
+    "total": 3097,
     "runtime": 976,
-    "type": 2117
+    "type": 2121
   },
   "packages": [
     "@tamesystems/durable-effects",
@@ -194,7 +194,7 @@
       "defaultPath": "./dist/auth.mjs",
       "report": "packages/jde-ais/etc/jde-ais.auth.api.md",
       "runtimeCount": 17,
-      "typeCount": 33
+      "typeCount": 35
     },
     {
       "packageName": "@tamesystems/jde-ais",
@@ -502,7 +502,7 @@
       "defaultPath": "./dist/ais-auth.mjs",
       "report": "packages/jde/etc/jde.ais.auth.api.md",
       "runtimeCount": 17,
-      "typeCount": 33
+      "typeCount": 35
     },
     {
       "packageName": "@tamesystems/jde",
@@ -6722,6 +6722,17 @@
       "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
     },
     {
+      "id": "@tamesystems/jde-ais/auth#AisIdentityPolicy",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./auth",
+      "specifier": "@tamesystems/jde-ais/auth",
+      "name": "AisIdentityPolicy",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
+    },
+    {
       "id": "@tamesystems/jde-ais/auth#AisLoginCredentials",
       "packageName": "@tamesystems/jde-ais",
       "packageDir": "packages/jde-ais",
@@ -6992,6 +7003,17 @@
       "subpath": "./auth",
       "specifier": "@tamesystems/jde-ais/auth",
       "name": "ParseAisEndpointOptions",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-ais/auth#ParseAisTokenSessionOptions",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./auth",
+      "specifier": "@tamesystems/jde-ais/auth",
+      "name": "ParseAisTokenSessionOptions",
       "kind": "interface",
       "surface": "type",
       "report": "packages/jde-ais/etc/jde-ais.auth.api.md"
@@ -19790,6 +19812,17 @@
       "report": "packages/jde/etc/jde.ais.auth.api.md"
     },
     {
+      "id": "@tamesystems/jde/ais/auth#AisIdentityPolicy",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./ais/auth",
+      "specifier": "@tamesystems/jde/ais/auth",
+      "name": "AisIdentityPolicy",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.ais.auth.api.md"
+    },
+    {
       "id": "@tamesystems/jde/ais/auth#AisLoginCredentials",
       "packageName": "@tamesystems/jde",
       "packageDir": "packages/jde",
@@ -20060,6 +20093,17 @@
       "subpath": "./ais/auth",
       "specifier": "@tamesystems/jde/ais/auth",
       "name": "ParseAisEndpointOptions",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.ais.auth.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/ais/auth#ParseAisTokenSessionOptions",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./ais/auth",
+      "specifier": "@tamesystems/jde/ais/auth",
+      "name": "ParseAisTokenSessionOptions",
       "kind": "interface",
       "surface": "type",
       "report": "packages/jde/etc/jde.ais.auth.api.md"

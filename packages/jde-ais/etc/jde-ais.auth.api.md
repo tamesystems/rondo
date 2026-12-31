@@ -65,6 +65,9 @@ export interface AisAuthErrorDetails {
 export type AisDispatchState = "not-sent" | "sent";
 
 // @public
+export type AisIdentityPolicy = "standard" | "strict";
+
+// @public
 export interface AisLoginCredentials {
     // (undocumented)
     readonly environment?: string | undefined;
@@ -103,6 +106,7 @@ export interface AisTokenAuthConfig extends ParseAisEndpointOptions {
     readonly environment?: string | undefined;
     // (undocumented)
     readonly fetch?: FetchLike | undefined;
+    readonly identityPolicy?: AisIdentityPolicy | undefined;
     readonly role?: string | undefined;
     // (undocumented)
     readonly timeoutMs?: number | undefined;
@@ -408,7 +412,14 @@ export interface ParseAisEndpointOptions {
 }
 
 // @public
-export function parseAisTokenSession(raw: unknown, options?: ParseAisEndpointOptions): AisTokenSession;
+export function parseAisTokenSession(raw: unknown, options?: ParseAisTokenSessionOptions): AisTokenSession;
+
+// @public
+export interface ParseAisTokenSessionOptions extends ParseAisEndpointOptions {
+    readonly expectedEnvironment?: string | undefined;
+    readonly expectedRole?: string | undefined;
+    readonly identityPolicy?: AisIdentityPolicy | undefined;
+}
 
 // @public
 export interface ReadableStreamLike {

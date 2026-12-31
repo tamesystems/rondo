@@ -40,6 +40,13 @@ export const AIS_AUTH_REQUEST_BYTES_MAX: number = 16_384
 export const AIS_AUTH_RESPONSE_BYTES_MAX: number = 65_536
 
 /**
+ * Identity verification policy for AIS token login and restored session parsing.
+ *
+ * @public
+ */
+export type AisIdentityPolicy = 'standard' | 'strict'
+
+/**
  * Configuration for `createAisTokenAuthClient`.
  *
  * @public
@@ -51,12 +58,28 @@ export interface AisTokenAuthConfig extends ParseAisEndpointOptions {
   readonly environment?: string | undefined
   /** Optional default JDE role (for example `*ALL`). */
   readonly role?: string | undefined
+  /** Identity verification policy for login responses (`'standard'` by default). */
+  readonly identityPolicy?: AisIdentityPolicy | undefined
   /** Required AIS device identifier (for example `e1-handheld-01`). */
   readonly deviceName: string
   /** Optional application version tag reported to AIS. */
   readonly appVersion?: string | undefined
   readonly timeoutMs?: number | undefined
   readonly fetch?: FetchLike | undefined
+}
+
+/**
+ * Options for `parseAisTokenSession`.
+ *
+ * @public
+ */
+export interface ParseAisTokenSessionOptions extends ParseAisEndpointOptions {
+  /** Identity verification policy for restored sessions (`'standard'` by default). */
+  readonly identityPolicy?: AisIdentityPolicy | undefined
+  /** Optional JDE environment that the restored session must match. */
+  readonly expectedEnvironment?: string | undefined
+  /** Optional JDE role that the restored session must match. */
+  readonly expectedRole?: string | undefined
 }
 
 /**
@@ -216,6 +239,50 @@ function nonblankText(value: unknown): string | undefined {
   return typeof value === 'string' ? value.trim() || undefined : undefined
 }
 
+function configError(message: string): never {
+  throw new AisAuthError('configuration', message, { dispatch: 'not-sent' })
+}
+
+function parseIdentityPolicy(policy: unknown): AisIdentityPolicy {
+  if (policy === undefined || policy === 'standard' || policy === 'strict') {
+    return policy ?? 'standard'
+  }
+  configError('AIS identityPolicy must be "standard" or "strict".')
+}
+
+function parseIdentityField(
+  value: unknown,
+  label: string,
+  rejectBlank: boolean,
+): string | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (typeof value !== 'string') {
+    configError(`${label} must be a string.`)
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') {
+    return rejectBlank ? configError(`${label} must be a non-empty string.`) : undefined
+  }
+  return trimmed
+}
+
+function matchesIdentity(
+  actual: string | undefined,
+  expected: string,
+  policy: AisIdentityPolicy,
+): boolean {
+  if (actual === undefined) {
+    return false
+  }
+  const fold = (text: string) =>
+    policy === 'strict'
+      ? text.trim().replace(/[a-z]/g, (char) => char.toUpperCase())
+      : text.trim().toUpperCase()
+  return fold(actual) === fold(expected)
+}
+
 function firstTextFrom(
   record: Record<string, unknown>,
   keys: readonly string[],
@@ -338,6 +405,17 @@ function parseSavedRoles(raw: unknown): readonly string[] {
   return roles
 }
 
+function trimSavedIdentityFields(user: EnterpriseUser): void {
+  for (const key of ['environment', 'role'] as const) {
+    const trimmed = user[key]?.trim()
+    if (trimmed === '') {
+      delete user[key]
+    } else if (trimmed !== undefined) {
+      user[key] = trimmed
+    }
+  }
+}
+
 function parseSavedUser(raw: unknown): EnterpriseUser {
   if (!isPlainRecord(raw) || raw['displayOnly'] !== undefined) {
     return invalidSavedIdentity()
@@ -353,6 +431,7 @@ function parseSavedUser(raw: unknown): EnterpriseUser {
       OPTIONAL_USER_FIELDS.map(([key]) => key),
     ),
   }
+  trimSavedIdentityFields(user)
   for (const key of ['isRtl', 'accessibilityMode'] as const) {
     const field = raw[key]
     if (field === undefined) {
@@ -375,6 +454,23 @@ function parseSavedUser(raw: unknown): EnterpriseUser {
   return user
 }
 
+function assertSavedSessionIdentity(
+  user: EnterpriseUser,
+  expectedEnv: string | undefined,
+  expectedRole: string | undefined,
+  policy: AisIdentityPolicy,
+): void {
+  if (policy === 'strict' && user.environment === undefined) {
+    configError('Saved EnterpriseOne session is missing its signed-in environment.')
+  }
+  if (expectedEnv !== undefined && !matchesIdentity(user.environment, expectedEnv, policy)) {
+    configError(`Saved EnterpriseOne session does not match expected environment ${expectedEnv}.`)
+  }
+  if (expectedRole !== undefined && !matchesIdentity(user.role, expectedRole, policy)) {
+    configError(`Saved EnterpriseOne session does not match expected role ${expectedRole}.`)
+  }
+}
+
 /**
  * Validates and freezes a restored serialized `AisTokenSession`.
  *
@@ -382,8 +478,16 @@ function parseSavedUser(raw: unknown): EnterpriseUser {
  */
 export function parseAisTokenSession(
   raw: unknown,
-  options?: ParseAisEndpointOptions,
+  options?: ParseAisTokenSessionOptions,
 ): AisTokenSession {
+  const policy = parseIdentityPolicy(options?.identityPolicy)
+  const strict = policy === 'strict'
+  const expectedEnv = parseIdentityField(
+    options?.expectedEnvironment,
+    'Expected environment',
+    strict,
+  )
+  const expectedRole = parseIdentityField(options?.expectedRole, 'Expected role', strict)
   if (!isPlainRecord(raw) || raw['version'] !== 1) {
     throw new AisAuthError('configuration', 'Saved EnterpriseOne session is invalid.', {
       dispatch: 'not-sent',
@@ -398,13 +502,15 @@ export function parseAisTokenSession(
     })
   }
   const endpoint = parseSessionEndpoint(endpointRaw, options)
+  const user = parseSavedUser(raw['user'])
+  assertSavedSessionIdentity(user, expectedEnv, expectedRole, policy)
   const notice = nonblankText(raw['passwordExpiryNotice'])
   return Object.freeze({
     version: 1,
     endpoint,
     deviceName,
     token,
-    user: parseSavedUser(raw['user']),
+    user,
     ...(notice !== undefined ? { passwordExpiryNotice: notice } : {}),
   })
 }
@@ -427,29 +533,51 @@ function assertLoginHttpSuccess(reply: BoundedJsonReply): Record<string, unknown
   return reply.body
 }
 
+function protocolError(message: string, status: number): never {
+  throw new AisAuthError('protocol', message, { dispatch: 'sent', status })
+}
+
+function assertLoginEnvAndRole(
+  body: Record<string, unknown>,
+  expectedEnv: string | undefined,
+  expectedRole: string | undefined,
+  policy: AisIdentityPolicy,
+  status: number,
+): void {
+  const returnedEnv = nonblankText(body['environment'])
+  if (policy === 'strict' && returnedEnv === undefined) {
+    protocolError('EnterpriseOne did not return the signed-in environment.', status)
+  }
+  if (expectedEnv && !matchesIdentity(returnedEnv, expectedEnv, policy)) {
+    protocolError(`EnterpriseOne did not confirm the requested environment ${expectedEnv}.`, status)
+  }
+  if (
+    policy === 'strict' &&
+    expectedRole &&
+    !matchesIdentity(nonblankText(body['role']), expectedRole, policy)
+  ) {
+    protocolError(`EnterpriseOne did not confirm the requested role ${expectedRole}.`, status)
+  }
+}
+
 function assertLoginIdentityMatch(
   body: Record<string, unknown>,
   username: string,
   expectedEnv: string | undefined,
+  expectedRole: string | undefined,
+  policy: AisIdentityPolicy,
   status: number,
 ): { token: string; userId: string } {
   const info = isPlainRecord(body['userInfo']) ? body['userInfo'] : undefined
   const token = nonblankText(info?.['token'])
   const returnedUser = nonblankText(body['username'])
-  if (!token || !returnedUser || returnedUser.toUpperCase() !== username.toUpperCase()) {
+  if (!token || !returnedUser || !matchesIdentity(returnedUser, username, policy)) {
     throw new AisAuthError('protocol', 'EnterpriseOne returned an invalid authentication reply.', {
       dispatch: 'sent',
       status,
     })
   }
-  const returnedEnv = nonblankText(body['environment'])
-  if (expectedEnv && returnedEnv?.toUpperCase() !== expectedEnv.toUpperCase()) {
-    throw new AisAuthError(
-      'protocol',
-      `EnterpriseOne did not confirm the requested environment ${expectedEnv}.`,
-      { dispatch: 'sent', status },
-    )
-  }
+  assertLoginEnvAndRole(body, expectedEnv, expectedRole, policy, status)
   return { token, userId: returnedUser }
 }
 
@@ -457,11 +585,20 @@ function parseLoginResponse(
   reply: BoundedJsonReply,
   username: string,
   expectedEnv: string | undefined,
+  expectedRole: string | undefined,
+  policy: AisIdentityPolicy,
   endpoint: string,
   deviceName: string,
 ): AisTokenSession {
   const body = assertLoginHttpSuccess(reply)
-  const { token, userId } = assertLoginIdentityMatch(body, username, expectedEnv, reply.status)
+  const { token, userId } = assertLoginIdentityMatch(
+    body,
+    username,
+    expectedEnv,
+    expectedRole,
+    policy,
+    reply.status,
+  )
   const passwordExpiryNotice = extractPasswordExpiryNotice(body)
   return Object.freeze({
     version: 1,
@@ -485,6 +622,10 @@ export function createAisTokenAuthClient(config: AisTokenAuthConfig): AisTokenAu
       dispatch: 'not-sent',
     })
   }
+  const policy = parseIdentityPolicy(config.identityPolicy)
+  const strict = policy === 'strict'
+  const defaultEnv = parseIdentityField(config.environment, 'AIS environment', strict)
+  const defaultRole = parseIdentityField(config.role, 'AIS role', strict)
   let endpoint: string
   try {
     endpoint = normalizeJderestBase(config.baseUrl, config)
@@ -508,8 +649,9 @@ export function createAisTokenAuthClient(config: AisTokenAuthConfig): AisTokenAu
           dispatch: 'not-sent',
         })
       }
-      const environment = credentials.environment?.trim() || config.environment?.trim()
-      const role = credentials.role?.trim() || config.role?.trim()
+      const environment =
+        parseIdentityField(credentials.environment, 'AIS environment', false) ?? defaultEnv
+      const role = parseIdentityField(credentials.role, 'AIS role', false) ?? defaultRole
       const payload: Record<string, string> = {
         deviceName,
         username,
@@ -525,7 +667,7 @@ export function createAisTokenAuthClient(config: AisTokenAuthConfig): AisTokenAu
         timeoutMs,
         signal,
       )
-      return parseLoginResponse(reply, username, environment, endpoint, deviceName)
+      return parseLoginResponse(reply, username, environment, role, policy, endpoint, deviceName)
     },
 
     async validate(session, signal) {

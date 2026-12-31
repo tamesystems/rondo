@@ -6,10 +6,12 @@ export {
   parseAisTokenSession,
 } from './ais-auth.ts'
 export type {
+  AisIdentityPolicy,
   AisLoginCredentials,
   AisTokenAuthClient,
   AisTokenAuthConfig,
   AisTokenSession,
+  ParseAisTokenSessionOptions,
 } from './ais-auth.ts'
 export {
   AisAuthError,
