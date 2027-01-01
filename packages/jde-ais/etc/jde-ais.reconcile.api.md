@@ -70,7 +70,21 @@ export interface BinaryFileLike {
 }
 
 // @public
+export interface CorrelationRowMatcherOptions<Payload = unknown> {
+    readonly correlationField: string;
+    readonly correlationKey: (payload: Payload) => string | number;
+    readonly correlationPolicy: "strict" | "disambiguate";
+    readonly matchesTuple: (row: unknown, payload: Payload) => boolean | "unknown";
+}
+
+// @public
+export function createCorrelationRowMatcher<Payload = unknown>(options: CorrelationRowMatcherOptions<Payload>): (rows: readonly unknown[], payload: Payload) => RecoveryGridMatchResult<never>;
+
+// @public
 export function createRecoveryGridReconciler<Payload = unknown, Evidence = unknown>(options: RecoveryGridReconcilerOptions<Payload, Evidence>): RecoveryGridReconciler<Payload, Evidence>;
+
+// @public
+export function createStrictRecoveryGridReconciler<Payload = unknown, Evidence = unknown>(options: RecoveryGridReconcilerOptions<Payload, Evidence>): RecoveryGridReconciler<Payload, Evidence>;
 
 // @public
 export interface DiscoveredInput {
@@ -232,6 +246,8 @@ export interface ReconcileRecordLike<Payload = unknown> {
 // @public
 export interface ReconcileResult<Evidence = unknown> {
     // (undocumented)
+    readonly ambiguity?: RecoveryGridAmbiguity | undefined;
+    // (undocumented)
     readonly evidence?: Evidence | undefined;
     // (undocumented)
     readonly message?: string | undefined;
@@ -243,11 +259,21 @@ export interface ReconcileResult<Evidence = unknown> {
 export type ReconcileVerdict = "confirmed" | "absent" | "unknown";
 
 // @public
+export interface RecoveryGridAmbiguity {
+    // (undocumented)
+    readonly candidateCount?: number | undefined;
+    // (undocumented)
+    readonly kind: "multiple-matches" | "duplicate-correlation-key" | "missing-correlation-key" | "missing-fields";
+}
+
+// @public
 export interface RecoveryGridMatchResult<Evidence = unknown> {
+    // (undocumented)
+    readonly ambiguity?: RecoveryGridAmbiguity | undefined;
     // (undocumented)
     readonly evidence?: Evidence | undefined;
     // (undocumented)
-    readonly matched: boolean | "inconclusive";
+    readonly matched: boolean | "unknown" | "inconclusive";
     // (undocumented)
     readonly message?: string | undefined;
 }
@@ -273,7 +299,8 @@ export type RecoveryGridReconcilerOptions<Payload = unknown, Evidence = unknown>
     readonly operation?: Pick<JdeOperation<unknown, unknown>, "recoveryGrids"> | undefined;
     readonly recoveryGrids?: readonly JdeBrowseGrid[] | undefined;
     readonly maxRows?: number | undefined;
-    readonly match: (rows: readonly unknown[], payload: Payload) => boolean | RecoveryGridMatchResult<Evidence>;
+    readonly completenessPolicy?: "strict" | "default" | undefined;
+    readonly match: (rows: readonly unknown[], payload: Payload) => boolean | "unknown" | RecoveryGridMatchResult<Evidence> | ReconcileResult<Evidence>;
 };
 
 // @public

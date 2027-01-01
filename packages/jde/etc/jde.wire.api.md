@@ -118,6 +118,8 @@ export interface ExtractJdeGridOptions {
     // (undocumented)
     readonly allowMoreRecords?: boolean | undefined;
     // (undocumented)
+    readonly completeness?: "strict" | "permissive" | undefined;
+    // (undocumented)
     readonly matchRecords?: boolean | undefined;
     // (undocumented)
     readonly maxRows?: number | undefined;

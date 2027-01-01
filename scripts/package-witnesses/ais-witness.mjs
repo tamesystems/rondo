@@ -1741,6 +1741,16 @@ function handleConformanceRoute(scenario, _req) {
   return { status: 200, body: { jde__status: 'SUCCESS', rows: [] } }
 }
 
+/** @param {AisReconcileModule} reconcile */
+function makeItemKeyMatcher(reconcile) {
+  return reconcile.createCorrelationRowMatcher({
+    correlationPolicy: 'strict',
+    correlationField: 'F41021_ITM',
+    correlationKey: (/** @type {{ readonly item: string }} */ p) => p.item,
+    matchesTuple: (row, p) => isRecord(row) && row['F41021_ITM'] === p.item,
+  })
+}
+
 /**
  * @param {DefinePackageWitness} definePackageWitness
  * @returns {PackageWitnessDefinition}
@@ -1749,7 +1759,9 @@ function witnessReconcileAndTestingSubpaths(definePackageWitness) {
   return definePackageWitness({
     id: 'jde-ais-reconcile-testing',
     symbols: [
+      '@tamesystems/jde-ais/reconcile#createCorrelationRowMatcher',
       '@tamesystems/jde-ais/reconcile#createRecoveryGridReconciler',
+      '@tamesystems/jde-ais/reconcile#createStrictRecoveryGridReconciler',
       '@tamesystems/jde-ais/testing#getTransportConformanceCases',
       '@tamesystems/jde-ais/testing#runTransportConformance',
     ],
@@ -1785,6 +1797,18 @@ function witnessReconcileAndTestingSubpaths(definePackageWitness) {
       const absent = await reconciler({ payload: { item: 'ITEM-MISSING' } })
       ctx.assert.equal(confirmed.verdict, 'confirmed')
       ctx.assert.equal(absent.verdict, 'absent')
+
+      const strictReconciler = reconcile.createStrictRecoveryGridReconciler({
+        recoveryGrids: [{ form: 'fs_DATABROWSE_F41021', services: [1] }],
+        client,
+        orchestration: 'ORCH_RECON',
+        buildPayload: () => ({}),
+        match: makeItemKeyMatcher(reconcile),
+      })
+      const strictConfirmed = await strictReconciler({ payload: { item: 'ITEM-1' } })
+      const strictAbsent = await strictReconciler({ payload: { item: 'ITEM-MISSING' } })
+      ctx.assert.equal(strictConfirmed.verdict, 'confirmed')
+      ctx.assert.equal(strictAbsent.verdict, 'absent')
 
       const factory = buildConformanceFactory(ctx, ais)
       const cases = testing.getTransportConformanceCases(factory)
@@ -1823,6 +1847,19 @@ function witnessReconcileAndTestingSubpaths(definePackageWitness) {
       })
       const truncatedResult = await truncatedReconciler({ payload: { item: 'X' } })
       ctx.assert.equal(truncatedResult.verdict, 'unknown')
+
+      const unmarkedReconciler = reconcile.createStrictRecoveryGridReconciler({
+        recoveryGrids: [{ form: 'fs_DATABROWSE_F41021', services: [1] }],
+        query: async () => ({ fs_DATABROWSE_F41021: { rowset: [] } }),
+        match: () => false,
+      })
+      const unmarkedResult = await unmarkedReconciler({ payload: { item: 'X' } })
+      ctx.assert.equal(unmarkedResult.verdict, 'unknown')
+
+      const row = { F41021_ITM: 'X' }
+      const duplicated = makeItemKeyMatcher(reconcile)([row, row], { item: 'X' })
+      ctx.assert.equal(duplicated.matched, 'unknown')
+      ctx.assert.equal(duplicated.ambiguity?.kind, 'duplicate-correlation-key')
 
       /** @type {TransportConformanceFactory} */
       const brokenFactory = () => ({

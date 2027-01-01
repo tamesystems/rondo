@@ -32,6 +32,7 @@ export interface ExtractJdeGridOptions {
   readonly maxRows?: number | undefined
   readonly allowMoreRecords?: boolean | undefined
   readonly matchRecords?: boolean | undefined
+  readonly completeness?: 'strict' | 'permissive' | undefined
 }
 
 /**
@@ -134,7 +135,207 @@ function resolveRowset(form: unknown, grid: unknown, maxRows: number): readonly 
   return rows
 }
 
-function assertValidGridBounds(gridPath: readonly string[], maxRows: number): void {
+const STRICT_CURSOR_KEYS: ReadonlySet<string> = new Set([
+  'next',
+  'nextPageLink',
+  'nextPage',
+  'nextLink',
+  'nextCursor',
+  'nextToken',
+  'cursor',
+  'continuationToken',
+  'prev',
+  'prevPageLink',
+  'previousPageLink',
+])
+
+const STRICT_FALSE_FLAG_KEYS: ReadonlySet<string> = new Set([
+  'moreRecords',
+  'hasMore',
+  'hasNext',
+  'truncated',
+  'partial',
+  'partialContent',
+  'incomplete',
+])
+
+const STRICT_ONE_PAGE_KEYS: ReadonlySet<string> = new Set(['page', 'pageNumber', 'totalPages'])
+const STRICT_ZERO_OFFSET_KEYS: ReadonlySet<string> = new Set(['offset', 'startIndex'])
+const STRICT_TOTAL_KEYS: ReadonlySet<string> = new Set(['totalRecords', 'totalCount'])
+const STRICT_LINK_REL_RE = /\b(?:next|prev|previous|first|last)\b/i
+
+function isDisallowedLinkEntry(entry: unknown): boolean {
+  const rel = metadataField(entry, 'rel')
+  return typeof rel !== 'string' || rel.trim() === '' || STRICT_LINK_REL_RE.test(rel)
+}
+
+function hasStrictLinksConflict(holder: unknown): boolean {
+  const links = metadataField(holder, 'links')
+  if (links === undefined) {
+    return false
+  }
+  if (!Array.isArray(links) || links.length > REPLY_NODES_MAX) {
+    return true
+  }
+  for (let i = 0; i < links.length; i += 1) {
+    if (!Object.hasOwn(links, i) || isDisallowedLinkEntry(links[i])) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasStrictPaginationKeyViolation(
+  holder: Record<string, unknown>,
+  key: string,
+  rowCount: number,
+): boolean {
+  if (STRICT_CURSOR_KEYS.has(key)) {
+    return true
+  }
+  const value = metadataField(holder, key)
+  if (STRICT_FALSE_FLAG_KEYS.has(key)) {
+    return value !== false
+  }
+  if (key === 'complete') {
+    return value !== true
+  }
+  if (STRICT_ONE_PAGE_KEYS.has(key)) {
+    return value !== 1
+  }
+  if (STRICT_ZERO_OFFSET_KEYS.has(key)) {
+    return value !== 0
+  }
+  return STRICT_TOTAL_KEYS.has(key) && value !== rowCount && value !== String(rowCount)
+}
+
+function hasStrictPaginationRecordConflict(
+  record: Record<string, unknown>,
+  rowCount: number,
+): boolean {
+  if (hasStrictLinksConflict(record)) {
+    return true
+  }
+  for (const key of Object.getOwnPropertyNames(record)) {
+    if (hasStrictPaginationKeyViolation(record, key, rowCount)) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasStrictPaginationHolderConflict(
+  holder: Record<string, unknown>,
+  rowCount: number,
+): boolean {
+  if (hasStrictPaginationRecordConflict(holder, rowCount)) {
+    return true
+  }
+  const pagination = metadataField(holder, 'pagination')
+  if (pagination === undefined) {
+    return false
+  }
+  return !isPlainRecord(pagination) || hasStrictPaginationRecordConflict(pagination, rowCount)
+}
+
+function collectStrictContainers(nodes: readonly unknown[]): readonly Record<string, unknown>[] {
+  const seen = new Set<Record<string, unknown>>()
+  const push = (candidate: unknown) => {
+    if (isPlainRecord(candidate)) {
+      seen.add(candidate)
+    }
+  }
+  for (const node of nodes) {
+    push(node)
+    push(metadataField(node, 'summary'))
+  }
+  return Array.from(seen)
+}
+
+function assertStrictOwnerEvidence(
+  form: unknown,
+  grid: unknown,
+  containers: readonly Record<string, unknown>[],
+  rowCount: number,
+): void {
+  for (const container of containers) {
+    if (!isJdeSuccess(container)) {
+      throw new RangeError('Failed JDE grid.')
+    }
+    if (hasStrictPaginationHolderConflict(container, rowCount)) {
+      throw new RangeError('Incomplete JDE grid (pagination metadata).')
+    }
+  }
+  const owners = metadataField(form, 'rowset') === undefined ? [form, grid] : [form]
+  const summaries = owners.map((o) => metadataField(o, 'summary'))
+  const hasExplicitMoreFalse = [...owners, ...summaries].some(
+    (h) => metadataField(h, 'moreRecords') === false,
+  )
+  const hasExplicitRecords = summaries.some((s) => metadataField(s, 'records') !== undefined)
+  if (!hasExplicitMoreFalse || !hasExplicitRecords) {
+    throw new RangeError('Incomplete JDE grid (missing completeness evidence).')
+  }
+}
+
+function assertDenseRowset(rows: readonly unknown[]): void {
+  for (let i = 0; i < rows.length; i += 1) {
+    if (!Object.hasOwn(rows, i)) {
+      throw new RangeError('Missing or oversized JDE grid.')
+    }
+  }
+}
+
+function walkOwnStrictPath(payload: unknown, gridPath: readonly string[]): unknown {
+  const selectsRowset = gridPath.at(-1) === 'rowset'
+  let cur: unknown = payload
+  for (const key of selectsRowset ? gridPath.slice(0, -1) : gridPath) {
+    cur = ownField(cur, key)
+  }
+  if (selectsRowset && !Array.isArray(ownField(cur, 'rowset'))) {
+    throw new RangeError('Missing or oversized JDE grid.')
+  }
+  return cur
+}
+
+function extractStrictGridRows(
+  payload: unknown,
+  gridPath: readonly string[],
+  maxRows: number,
+): readonly unknown[] {
+  const selected = walkOwnStrictPath(payload, gridPath)
+  const ownerPath = gridPath.at(-1) === 'rowset' ? gridPath.slice(0, -1) : gridPath
+  const inForm = ownerPath.at(-1) === 'gridData' && ownerPath.at(-2) === 'data'
+  const formPath = inForm ? ownerPath.slice(0, -2) : ownerPath
+  let form: unknown = payload
+  const pathNodes: unknown[] = [payload]
+  for (const key of formPath) {
+    form = ownField(form, key)
+    pathNodes.push(form)
+  }
+  const data = ownField(form, 'data')
+  const grid = ownField(data, 'gridData')
+  const rows = resolveRowset(selected, ownField(ownField(selected, 'data'), 'gridData'), maxRows)
+  assertDenseRowset(rows)
+  if (resolveRowset(form, grid, maxRows) !== rows) {
+    throw new RangeError('Ambiguous JDE grid (multiple rowsets).')
+  }
+  if (hasMoreRecords(form)) {
+    throw new RangeError('Incomplete JDE grid (nested moreRecords is true).')
+  }
+  const containers = collectStrictContainers([...pathNodes, data, grid])
+  assertRecordCountMatches(containers, rows.length)
+  assertStrictOwnerEvidence(form, grid, containers, rows.length)
+  return rows
+}
+
+function assertValidGridOptions(
+  gridPath: readonly string[],
+  maxRows: number,
+  completeness: unknown,
+): void {
+  if (completeness !== undefined && completeness !== 'permissive' && completeness !== 'strict') {
+    throw new RangeError('Invalid JDE grid completeness.')
+  }
   if (gridPath.length > GRID_PATH_MAX || !Number.isSafeInteger(maxRows) || maxRows < 0) {
     throw new RangeError('Invalid JDE grid bounds.')
   }
@@ -143,6 +344,7 @@ function assertValidGridBounds(gridPath: readonly string[], maxRows: number): vo
 /**
  * Extracts a JD Edwards Data/Form Service grid rowset using own-property traversal while refusing
  * failed envelopes, silent truncation (`moreRecords` or `summary.records` mismatch), and oversized payloads.
+ * Pass `completeness: 'strict'` when an empty or missing row would authorize another write.
  *
  * @public
  */
@@ -151,9 +353,14 @@ export function extractJdeGridRows(
   gridPath: readonly string[],
   options: ExtractJdeGridOptions = {},
 ): readonly unknown[] {
+  const { completeness } = options
+  const strict = completeness === 'strict'
   const maxRows = options.maxRows ?? GRID_ROWS_MAX
-  const allowMoreRecords = options.allowMoreRecords ?? false
-  assertValidGridBounds(gridPath, maxRows)
+  const allowMoreRecords = !strict && (options.allowMoreRecords ?? false)
+  assertValidGridOptions(gridPath, maxRows, completeness)
+  if (strict) {
+    return extractStrictGridRows(payload, gridPath, maxRows)
+  }
   if (!Array.isArray(payload) && !isJdeSuccess(payload)) {
     throw new RangeError('Failed JDE grid.')
   }

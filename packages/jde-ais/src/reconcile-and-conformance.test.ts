@@ -8,7 +8,12 @@ import {
   type OrchestrationClient,
 } from './index.ts'
 import { createTypedSender } from './typed-sender.ts'
-import { createRecoveryGridReconciler, type RecoveryGridReconciler } from './reconcile.ts'
+import {
+  createCorrelationRowMatcher,
+  createRecoveryGridReconciler,
+  createStrictRecoveryGridReconciler,
+  type RecoveryGridReconciler,
+} from './reconcile.ts'
 import {
   runTransportConformance,
   type TransportConformanceFactory,
@@ -304,6 +309,308 @@ describe('createRecoveryGridReconciler', () => {
     expectTypeOf<RecoveryGridReconciler<{ readonly id: string }, string>>().toExtend<
       DurableEffectsReconciler<{ readonly id: string }, string>
     >()
+  })
+})
+
+describe('createStrictRecoveryGridReconciler and createCorrelationRowMatcher', () => {
+  const F = 'fs_DATABROWSE_F4111'
+  const grid = (...rowset: unknown[]) => ({
+    [F]: { rowset, summary: { records: rowset.length, moreRecords: false } },
+  })
+
+  it('requires explicit completeness evidence for absence and rejects pagination cursors and invalid policies', async () => {
+    const strictRec = createStrictRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      query: async () => ({ [F]: { rowset: [] } }),
+      match: () => false,
+    })
+    expect((await strictRec({ payload: {} })).verdict).toBe('unknown')
+
+    const cursorRec = createStrictRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      query: async () => ({
+        [F]: { rowset: [], summary: { records: 0, moreRecords: false }, nextPageLink: '/p2' },
+      }),
+      match: () => false,
+    })
+    expect((await cursorRec({ payload: {} })).verdict).toBe('unknown')
+
+    const completeRec = createRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      completenessPolicy: 'strict',
+      query: async () => grid(),
+      match: () => false,
+    })
+    expect(await completeRec({ payload: {} })).toEqual({ verdict: 'absent' })
+
+    const querySpy = vi.fn(async () => grid())
+    const badPolicy = createRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      completenessPolicy: 'lenient' as 'strict',
+      query: querySpy,
+      match: () => false,
+    })
+    expect((await badPolicy({ payload: {} })).verdict).toBe('unknown')
+    expect(querySpy).not.toHaveBeenCalled()
+  })
+
+  it('supports unknown and ReconcileResult matcher outcomes and rejects contradictory decisions', async () => {
+    const unknownStr = createStrictRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      query: async () => grid(),
+      match: () => 'unknown',
+    })
+    expect(await unknownStr({ payload: {} })).toEqual({ verdict: 'unknown' })
+
+    const withAmbiguity = createStrictRecoveryGridReconciler({
+      operation: ADJUST_OP,
+      query: async () => grid({ id: 1 }, { id: 2 }),
+      match: () => ({
+        verdict: 'unknown',
+        ambiguity: { kind: 'multiple-matches', candidateCount: 2 },
+        message: 'Two rows matched.',
+        evidence: { count: 2 },
+      }),
+    })
+    expect(await withAmbiguity({ payload: {} })).toEqual({
+      verdict: 'unknown',
+      ambiguity: { kind: 'multiple-matches', candidateCount: 2 },
+      message: 'Two rows matched.',
+      evidence: { count: 2 },
+    })
+
+    for (const contradictory of [
+      { matched: true, ambiguity: { kind: 'multiple-matches' as const } },
+      { verdict: 'confirmed' as const, ambiguity: { kind: 'missing-fields' as const } },
+      { matched: true, verdict: 'confirmed' as const },
+      { verdict: 'invalid' as 'unknown' },
+    ]) {
+      const rec = createStrictRecoveryGridReconciler({
+        operation: ADJUST_OP,
+        query: async () => grid(),
+        match: () => contradictory as unknown as 'unknown',
+      })
+      expect((await rec({ payload: {} })).verdict).toBe('unknown')
+    }
+  })
+
+  it('validates raw responses before typed response schemas and requires verbatim recovery rows', async () => {
+    const readOp = defineOperation({
+      path: 'orchestrator/READ_F4111',
+      effect: 'read',
+      encoding: 'tuples',
+      inputs: ANY_SCHEMA,
+      response: {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate: (raw: unknown) => {
+            const form = (raw as Record<string, { rowset: unknown[] }>)[F]
+            return { value: { [F]: { rowset: structuredClone(form?.rowset ?? []) } } }
+          },
+        },
+      },
+      recoveryGrids: [jdeBrowseGrid('F4111', [1])],
+    })
+
+    // Passing pass-through/cloned rows when raw reply is complete succeeds even if schema drops summary
+    const okSend = createTypedSender({
+      invoke: async () => grid({ ref: 'R1', item: 'A' }),
+    })
+    const okRec = createStrictRecoveryGridReconciler<{ ref: string; item: string }>({
+      recoveryGrids: [jdeBrowseGrid('F4111', [1])],
+      send: okSend,
+      readOperation: readOp,
+      buildInput: (p) => p,
+      match: createCorrelationRowMatcher({
+        correlationPolicy: 'strict',
+        correlationField: 'ref',
+        correlationKey: (p) => p.ref,
+        matchesTuple: (r, p) => (r as { item?: unknown }).item === p.item,
+      }),
+    })
+    expect(await okRec({ payload: { ref: 'R1', item: 'A' } })).toEqual({ verdict: 'confirmed' })
+
+    // Stripping moreRecords: true in the schema cannot hide truncation
+    const truncatedSend = createTypedSender({
+      invoke: async () => ({
+        [F]: { rowset: [], summary: { records: 0, moreRecords: true } },
+      }),
+    })
+    const truncatedRec = createStrictRecoveryGridReconciler({
+      recoveryGrids: [jdeBrowseGrid('F4111', [1])],
+      send: truncatedSend,
+      readOperation: readOp,
+      buildInput: (p) => p,
+      match: () => false,
+    })
+    expect((await truncatedRec({ payload: {} })).verdict).toBe('unknown')
+
+    // Schema that strips or transforms a row field fails closed
+    const strippingOp = defineOperation({
+      ...readOp,
+      response: {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate: () => ({ value: { [F]: { rowset: [{ item: 'A' }] } } }),
+        },
+      },
+    })
+    const strippingRec = createStrictRecoveryGridReconciler({
+      recoveryGrids: [jdeBrowseGrid('F4111', [1])],
+      send: okSend,
+      readOperation: strippingOp,
+      buildInput: (p) => p,
+      match: () => false,
+    })
+    expect((await strippingRec({ payload: {} })).verdict).toBe('unknown')
+
+    // In-place mutating response schema cannot hide a correlation key conflict
+    const inPlaceMutatingOp = defineOperation({
+      path: 'orchestrator/READ_F4111',
+      effect: 'read',
+      encoding: 'tuples',
+      inputs: ANY_SCHEMA,
+      recoveryGrids: [jdeBrowseGrid('F4111', [1])],
+      response: {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate: (raw: unknown) => {
+            const row = (raw as Record<string, { rowset: { ref: string }[] }>)[F]!.rowset[0]!
+            row.ref = row.ref.toLowerCase()
+            return { value: raw }
+          },
+        },
+      },
+    })
+    const conflictSend = createTypedSender({
+      invoke: async () => grid({ ref: 'R1', item: 'B' }),
+    })
+    const inPlaceMutatingRec = createStrictRecoveryGridReconciler<{ ref: string; item: string }>({
+      recoveryGrids: [jdeBrowseGrid('F4111', [1])],
+      send: conflictSend,
+      readOperation: inPlaceMutatingOp,
+      buildInput: (p) => p,
+      match: createCorrelationRowMatcher({
+        correlationPolicy: 'strict',
+        correlationField: 'ref',
+        correlationKey: (p) => p.ref,
+        matchesTuple: (r, p) => (r as { item?: unknown }).item === p.item,
+      }),
+    })
+    expect((await inPlaceMutatingRec({ payload: { ref: 'R1', item: 'A' } })).verdict).toBe(
+      'unknown',
+    )
+  })
+
+  it('enforces all createCorrelationRowMatcher precedence rules under strict and disambiguate policies', () => {
+    type Payload = { readonly ref: string; readonly item: string }
+    const makeMatcher = (policy: 'strict' | 'disambiguate') =>
+      createCorrelationRowMatcher<Payload>({
+        correlationPolicy: policy,
+        correlationField: 'ref',
+        correlationKey: (p) => p.ref,
+        matchesTuple: (row, p) => {
+          const item = (row as { item?: unknown }).item
+          if (item === undefined) {
+            return 'unknown'
+          }
+          return item === p.item
+        },
+      })
+    const strictMatch = makeMatcher('strict')
+    const disambiguateMatch = makeMatcher('disambiguate')
+    const payload: Payload = { ref: 'R1', item: 'A' }
+
+    // 1. Unusable expected key or invalid config -> unknown
+    expect(strictMatch([], { ref: '  ', item: 'A' })).toEqual({
+      matched: 'unknown',
+      ambiguity: { kind: 'missing-correlation-key' },
+    })
+    expect(
+      createCorrelationRowMatcher<Payload>({
+        correlationPolicy: 'other' as 'strict',
+        correlationField: 'ref',
+        correlationKey: (p) => p.ref,
+        matchesTuple: () => true,
+      })([], payload),
+    ).toEqual({ matched: 'unknown', ambiguity: { kind: 'missing-correlation-key' } })
+
+    // 2. Duplicate correlation key -> unknown (duplicate-correlation-key), even with contradictory cell wrapper on another column
+    expect(
+      strictMatch(
+        [
+          { ref: 'R1', item: { value: 'A', internalValue: 'X' } },
+          { ref: 'R1', item: 'B' },
+        ],
+        payload,
+      ),
+    ).toEqual({
+      matched: 'unknown',
+      ambiguity: { kind: 'duplicate-correlation-key', candidateCount: 2 },
+    })
+
+    // 3. JDE cell wrapper unwrapping and contradiction detection
+    expect(
+      strictMatch(
+        [
+          {
+            ref: { value: 'R1', internalValue: 'R1' },
+            item: 'A',
+            qty: { value: 1.5, internalValue: 1.5 },
+          },
+        ],
+        payload,
+      ),
+    ).toEqual({ matched: true })
+    expect(
+      strictMatch([{ ref: { value: 'R1', internalValue: 'R2' }, item: 'A' }], payload),
+    ).toEqual({ matched: 'unknown' })
+    expect(strictMatch([{ ref: 'R2', item: { value: 'A', internalValue: 'B' } }], payload)).toEqual(
+      { matched: 'unknown' },
+    )
+
+    // 4. Unique matching key: confirmed on tuple match, unknown on mismatch or missing fields
+    expect(strictMatch([{ ref: 'R1', item: 'A' }], payload)).toEqual({ matched: true })
+    expect(strictMatch([{ ref: 'R1', item: 'B' }], payload)).toMatchObject({ matched: 'unknown' })
+    expect(strictMatch([{ ref: 'R1' }], payload)).toEqual({
+      matched: 'unknown',
+      ambiguity: { kind: 'missing-fields' },
+    })
+
+    // 5. Multiple business matches or missing fields -> unknown
+    expect(
+      disambiguateMatch(
+        [
+          { ref: '', item: 'A' },
+          { ref: '', item: 'A' },
+        ],
+        payload,
+      ),
+    ).toEqual({
+      matched: 'unknown',
+      ambiguity: { kind: 'multiple-matches', candidateCount: 2 },
+    })
+    expect(strictMatch([{ ref: 'R2' }], payload)).toEqual({
+      matched: 'unknown',
+      ambiguity: { kind: 'missing-fields' },
+    })
+
+    // 6. Business match with different correlation key -> unknown
+    expect(strictMatch([{ ref: 'R2', item: 'A' }], payload)).toMatchObject({ matched: 'unknown' })
+
+    // 7. Single blank-key business match: unknown under strict, confirmed under disambiguate
+    expect(strictMatch([{ item: 'A' }], payload)).toEqual({
+      matched: 'unknown',
+      ambiguity: { kind: 'missing-correlation-key', candidateCount: 1 },
+    })
+    expect(disambiguateMatch([{ item: 'A' }], payload)).toEqual({ matched: true })
+
+    // 8. No match -> absent
+    expect(strictMatch([{ ref: 'R2', item: 'B' }], payload)).toEqual({ matched: false })
+    expect(strictMatch([], payload)).toEqual({ matched: false })
   })
 })
 

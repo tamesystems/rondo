@@ -771,3 +771,272 @@ describe('mutation acknowledgement criteria', () => {
     expect(isMutationAck({ ...ok, affectedRows: 1 }, { minAffectedRows: 1 })).toBe(true)
   })
 })
+
+describe('extractJdeGridRows strict completeness', () => {
+  const F = 'fs_DATABROWSE_F4111'
+  const tryExtract = (
+    payload: unknown,
+    path: readonly string[],
+    options: Parameters<typeof extractJdeGridRows>[2] = { completeness: 'strict' },
+  ):
+    | { readonly ok: true; readonly rows: readonly unknown[] }
+    | { readonly ok: false; readonly message: string } => {
+    try {
+      return { ok: true, rows: extractJdeGridRows(payload, path, options) }
+    } catch (err: unknown) {
+      return { ok: false, message: err instanceof RangeError ? err.message : 'unexpected-error' }
+    }
+  }
+
+  it('accepts complete direct and nested data.gridData grids with explicit moreRecords: false and matching summary.records', () => {
+    expect(
+      tryExtract({ [F]: { rowset: [], summary: { records: 0, moreRecords: false } } }, [F]),
+    ).toEqual({ ok: true, rows: [] })
+    expect(
+      tryExtract(
+        {
+          ServiceRequest1: {
+            [F]: {
+              moreRecords: false,
+              data: {
+                gridData: {
+                  rowset: [{ id: 1 }],
+                  summary: { records: '1' },
+                },
+              },
+            },
+          },
+        },
+        ['ServiceRequest1', F, 'data', 'gridData', 'rowset'],
+      ),
+    ).toEqual({ ok: true, rows: [{ id: 1 }] })
+    // Path ending in gridData without data parent keeps formPath exact (kills && -> || mutant)
+    expect(
+      tryExtract(
+        {
+          [F]: {
+            other: {
+              gridData: {
+                rowset: [{ id: 2 }],
+                summary: { records: 1, moreRecords: false },
+              },
+            },
+          },
+        },
+        [F, 'other', 'gridData'],
+      ),
+    ).toEqual({ ok: true, rows: [{ id: 2 }] })
+    // Exact REPLY_NODES_MAX (2048) links accepted; 2049 rejected
+    expect(
+      tryExtract(
+        {
+          [F]: {
+            rowset: [],
+            summary: { records: 0, moreRecords: false },
+            links: Array.from({ length: REPLY_NODES_MAX }, () => ({ rel: 'self', href: '/read' })),
+            hasMore: false,
+            complete: true,
+            page: 1,
+            offset: 0,
+            totalRecords: 0,
+            pagination: {
+              hasNext: false,
+              truncated: false,
+              partial: false,
+              partialContent: false,
+              incomplete: false,
+              complete: true,
+              pageNumber: 1,
+              totalPages: 1,
+              startIndex: 0,
+              totalCount: '0',
+              links: [{ rel: 'self', href: '/read' }],
+            },
+          },
+        },
+        [F],
+      ),
+    ).toEqual({ ok: true, rows: [] })
+  })
+
+  it('rejects missing completeness evidence, ancestor moreRecords, text moreRecords, invalid options, sparse arrays, and competing rowsets', () => {
+    expect(
+      tryExtract({ [F]: { rowset: [], summary: { records: 0, moreRecords: false } } }, [F], {
+        completeness: 'strictish' as 'strict',
+      }),
+    ).toEqual({ ok: false, message: 'Invalid JDE grid completeness.' })
+    expect(
+      tryExtract({ [F]: { rowset: [], summary: { records: 0, moreRecords: false } } }, [F], {
+        completeness: 'permissive',
+      }),
+    ).toEqual({ ok: true, rows: [] })
+    // Missing summary or moreRecords, or ancestor moreRecords: true
+    for (const payload of [
+      { [F]: { rowset: [] } },
+      { [F]: { rowset: [], moreRecords: false } },
+      { [F]: { rowset: [], summary: { records: 0 } } },
+      { [F]: { rowset: [], summary: { records: 0, moreRecords: 'false' } } },
+      { [F]: { rowset: [], summary: { records: 0, moreRecords: true } } },
+      { moreRecords: true, [F]: { rowset: [], summary: { records: 0, moreRecords: false } } },
+      {
+        summary: { moreRecords: true },
+        [F]: { rowset: [], summary: { records: 0, moreRecords: false } },
+      },
+      {
+        summary: { moreRecords: 'false' },
+        [F]: { rowset: [], summary: { records: 0, moreRecords: false } },
+      },
+      {
+        pagination: { moreRecords: true },
+        [F]: { rowset: [], summary: { records: 0, moreRecords: false } },
+      },
+      {
+        summary: { pagination: { moreRecords: true } },
+        [F]: { rowset: [], summary: { records: 0, moreRecords: false } },
+      },
+      {
+        [F]: {
+          rowset: [],
+          summary: { records: 0, moreRecords: false },
+          meta: { moreRecords: true },
+        },
+      },
+      { [F]: { rowset: [], summary: null } },
+      {
+        [F]: {
+          rowset: [],
+          summary: { records: 0, moreRecords: false },
+          data: { gridData: { rowset: [] } },
+        },
+      },
+      {
+        [F]: {
+          moreRecords: false,
+          summary: { records: 0 },
+          data: { gridData: { rowset: [], moreRecords: true } },
+        },
+      },
+    ]) {
+      expect(tryExtract(payload, [F]).ok).toBe(false)
+    }
+    // Service-level pagination and summary.pagination moreRecords: true also fail closed
+    for (const svcPayload of [
+      {
+        ServiceRequest1: {
+          pagination: { moreRecords: true },
+          [F]: { rowset: [], summary: { records: 0, moreRecords: false } },
+        },
+      },
+      {
+        ServiceRequest1: {
+          summary: { pagination: { moreRecords: true } },
+          [F]: { rowset: [], summary: { records: 0, moreRecords: false } },
+        },
+      },
+    ]) {
+      expect(tryExtract(svcPayload, ['ServiceRequest1', F]).ok).toBe(false)
+    }
+    // allowMoreRecords: true cannot weaken completeness: 'strict'
+    expect(
+      tryExtract({ [F]: { rowset: [], summary: { records: 0, moreRecords: true } } }, [F], {
+        completeness: 'strict',
+        allowMoreRecords: true,
+      }).ok,
+    ).toBe(false)
+    // Sparse rowset fails closed
+    const sparse: unknown[] = []
+    sparse.length = 1
+    expect(
+      tryExtract({ [F]: { rowset: sparse, summary: { records: 1, moreRecords: false } } }, [F]).ok,
+    ).toBe(false)
+    // Terminal 'rowset' segment requires direct rowset array on the addressed container
+    expect(
+      tryExtract(
+        {
+          [F]: {
+            moreRecords: false,
+            data: { gridData: { rowset: [], summary: { records: 0 } } },
+          },
+        },
+        [F, 'rowset'],
+      ).ok,
+    ).toBe(false)
+    // Form vs data.gridData rowset mismatch when addressing data.gridData directly
+    expect(
+      tryExtract(
+        {
+          [F]: {
+            rowset: [{ id: 1 }],
+            summary: { records: 0, moreRecords: false },
+            data: { gridData: { rowset: [], summary: { records: 0, moreRecords: false } } },
+          },
+        },
+        [F, 'data', 'gridData'],
+      ).ok,
+    ).toBe(false)
+  })
+
+  it('rejects failed envelopes, expired token envelopes, continue-on-error warnings, pagination cursors, flags, and links', () => {
+    const base = { rowset: [], summary: { records: 0, moreRecords: false } }
+    for (const extra of [
+      { jde__status: 'ERROR' },
+      { message: 'Invalid Token' },
+      { warnings: [{ DESC: 'Continue on error' }] },
+      { next: null },
+      { nextPageLink: '/next' },
+      { nextPage: 2 },
+      { nextLink: '/next' },
+      { nextCursor: 'c2' },
+      { nextToken: 't2' },
+      { cursor: 'c2' },
+      { continuationToken: 'ct' },
+      { prev: '/prev' },
+      { prevPageLink: '/prev' },
+      { previousPageLink: '/prev' },
+      { hasMore: true },
+      { hasNext: true },
+      { truncated: true },
+      { partial: true },
+      { partialContent: true },
+      { incomplete: true },
+      { complete: false },
+      { page: 2 },
+      { pageNumber: 2 },
+      { totalPages: 2 },
+      { offset: 1 },
+      { startIndex: 1 },
+      { totalRecords: 1 },
+      { totalCount: '2' },
+      { pagination: 'next' },
+      { pagination: { nextCursor: 'c2' } },
+      { pagination: { links: [{ rel: 'next', href: '/p2' }] } },
+      { links: 'not-an-array' },
+      { links: [null] },
+      { links: [{ rel: '' }] },
+      { links: [{ rel: 'next', href: '/p2' }] },
+      { links: [{ rel: 'prev', href: '/p1' }] },
+      { links: [{ rel: 'previous', href: '/p1' }] },
+      { links: [{ rel: 'first', href: '/p1' }] },
+      { links: [{ rel: 'last', href: '/p9' }] },
+      { links: Object.assign([], { length: 1 }) },
+    ]) {
+      expect(tryExtract({ [F]: { ...base, ...extra } }, [F]).ok).toBe(false)
+    }
+    // Root-level failure and oversized links array
+    expect(tryExtract({ message: 'Invalid Token', [F]: base }, [F]).ok).toBe(false)
+    expect(
+      tryExtract(
+        {
+          [F]: {
+            ...base,
+            links: Array.from({ length: REPLY_NODES_MAX + 1 }, () => ({
+              rel: 'self',
+              href: '/read',
+            })),
+          },
+        },
+        [F],
+      ).ok,
+    ).toBe(false)
+  })
+})
