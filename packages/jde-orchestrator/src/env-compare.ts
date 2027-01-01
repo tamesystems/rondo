@@ -283,54 +283,51 @@ function plainPath(path: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-interface StepLocation {
-  readonly name: string
-  /** What follows the step in the path, such as `transformations[0].input`. */
-  readonly field: string
-}
-
-/** Returns the part of the step's ID that starts the path, or an empty string. */
-function stepToken(id: string, path: string, generatedPrefix: string): string {
-  if (path.startsWith(id) && /^(?:$|[.[])/.test(path.slice(id.length))) {
-    return id
+const QUOTED_SEG = /^\[("(?:[^"\\]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*")\](.*)$/s
+function parseIdSegment(path: string): readonly [string, string] | undefined {
+  const q = QUOTED_SEG.exec(path)
+  if (q?.[1] !== undefined && Array.from(q[1], (c) => c.charCodeAt(0)).every((n) => n >= 32)) {
+    return [JSON.parse(q[1]) as string, q[2] ?? '']
   }
-  // Paths count unidentified branch rows from `step_1`, while the node ID also names its parent.
-  const [token = '', row] = /^step_(\d+)_*(?![^.[])/.exec(path) ?? []
-  return id.replace(/_+$/, '') === `${generatedPrefix}_${row}` ? token : ''
+  const b = /^\.?([^.[]+)(.*)$/s.exec(path)
+  return b?.[1] !== undefined ? [b[1], b[2] ?? ''] : undefined
 }
 
-/**
- * Follows `<id>[.true|.false.<id>][.<field>]` to the step it names. `steps` can hold both documents,
- * so a child missing from one is found in the other. The longest ID wins, as IDs can contain dots.
- */
+function matchStep(
+  list: readonly OrchestrationStepNode[],
+  token: string,
+  prefix: string,
+): OrchestrationStepNode | undefined {
+  const exact = list.find((s) => s.id === token)
+  const [, n] = exact ? [] : (/^step_(\d+)_*$/.exec(token) ?? [])
+  const c = n ? list[Number(n) - 1] : undefined
+  const base = `${prefix}_${n ?? ''}`
+  return exact ?? (c?.id.startsWith(base) && /^_*$/.test(c.id.slice(base.length)) ? c : undefined)
+}
+
+type StepLists = readonly (readonly OrchestrationStepNode[])[]
 function stepNameAt(
-  steps: readonly OrchestrationStepNode[],
+  stepLists: StepLists,
   path: string,
-  generatedPrefix = 'step',
-): StepLocation | undefined {
-  const tokens = steps.map((step) => stepToken(step.id, path, generatedPrefix))
-  const token = tokens.reduce((best, next) => (next.length > best.length ? next : best), '')
-  const matches = steps.filter((_, i) => token !== '' && tokens[i] === token)
+  prefix = 'step',
+): readonly [string, string] | undefined {
+  const seg = parseIdSegment(path)
+  const matches = seg
+    ? stepLists
+        .map((l) => matchStep(l, seg[0], prefix))
+        .filter((s): s is OrchestrationStepNode => s !== undefined)
+    : []
   const [step] = matches
-  if (!step) {
+  if (!seg || !step) {
     return undefined
   }
-  const field = path.slice(token.length).replace(/^\./, '')
-  const [, branch, rest = ''] = /^(true|false)\.(.*)$/s.exec(field) ?? []
+  const field = seg[1].replace(/^\./, '')
+  const [, branch, rest = ''] = /^(true|false)(?:\.|(?=\[))(.*)$/s.exec(field) ?? []
   if (!branch) {
-    return { name: step.name, field }
+    return [step.name, field]
   }
-  return branch === 'true'
-    ? stepNameAt(
-        matches.flatMap((match) => match.trueActions),
-        rest,
-        step.id + '_T',
-      )
-    : stepNameAt(
-        matches.flatMap((match) => match.falseActions),
-        rest,
-        step.id + '_F',
-      )
+  const next = matches.map((m) => (branch === 'true' ? m.trueActions : m.falseActions))
+  return stepNameAt(next, rest, `${step.id}_${branch === 'true' ? 'T' : 'F'}`)
 }
 
 const ROW_NOUNS: Readonly<Record<string, string>> = {
@@ -340,25 +337,30 @@ const ROW_NOUNS: Readonly<Record<string, string>> = {
   variablesToOutputMappings: 'Output',
   systemValuesToOutputMappings: 'Output',
 }
-// Row names can contain dots, so only a field Studio is known to write ends the name.
-const ROW_FIELD =
-  /(?!^)(?:\["|\.(?:name|displayName|type|required|defaultValue|defaultValueCode|useBlankDefault|format|dateFormat|description|array|jdeDD|source|returnControlID|alias|id|outputName|variableName)(?![^.[])).*$/s
+
+function stepLabel(rest: string, tail: string, lists: StepLists): string {
+  const found = stepNameAt(lists, rest)
+  const [, part] = /^(transformations|outputMappings)(?![^.[])/.exec(found?.[1] ?? '') ?? []
+  const noun = part === 'transformations' ? ' input mapping' : ' output mapping'
+  return `Step "${found?.[0] ?? parseIdSegment(rest)?.[0] ?? tail}"${part ? noun : ''}`
+}
 
 /** Names an orchestration change by what it is called, such as `Step "Post receipt"`. */
-function orchestrationLabel(path: string, steps: readonly OrchestrationStepNode[]): string {
-  const [group = '', ...rest] = path.split('.')
-  const name = rest.join('.')
+function orchestrationLabel(path: string, lists: StepLists): string {
+  const seg = parseIdSegment(path)
+  if (!seg) {
+    return plainPath(path)
+  }
+  const [group, rest] = seg
+  const tail = rest.replace(/^\./, '')
   if (group === 'steps') {
-    const step = stepNameAt(steps, name)
-    const [, part] = /^(transformations|outputMappings)(?![^.[])/.exec(step?.field ?? '') ?? []
-    const noun = part === 'transformations' ? ' input mapping' : ' output mapping'
-    return `Step "${step?.name ?? name}"${part ? noun : ''}`
+    return stepLabel(rest, tail, lists)
   }
   if (group === 'meta') {
-    return `Orchestration ${name}`
+    return `Orchestration ${tail}`
   }
   const noun = ROW_NOUNS[group]
-  return noun ? `${noun} "${name.replace(ROW_FIELD, '')}"` : plainPath(name)
+  return noun ? `${noun} "${parseIdSegment(rest)?.[0] ?? tail}"` : plainPath(tail)
 }
 
 function displayValue(value: unknown): string | undefined {
@@ -366,19 +368,33 @@ function displayValue(value: unknown): string | undefined {
   return text?.length > 100 ? text.slice(0, 97) + '...' : text
 }
 
+type DiffWithRaw = readonly [OrchestrationDiffEntry, unknown, unknown]
+const metaRaw = (rec: UdoSnapshotRecord, path: string, fallback: unknown): unknown => {
+  const desc = 'shortDesc' in rec.metaData ? rec.metaData['shortDesc'] : rec.metaData['description']
+  const byPath: Readonly<Record<string, unknown>> = {
+    'meta.name': rec.metaData['name'],
+    'meta.description': desc,
+  }
+  return Object.hasOwn(byPath, path) ? byPath[path] : fallback
+}
+
 function metadataDiffs(
   source: UdoSnapshotRecord,
   target: UdoSnapshotRecord,
-): readonly OrchestrationDiffEntry[] {
+): readonly DiffWithRaw[] {
   const family = matchComponentByUdo(source.udoType, source.udoSubtype)?.id
   if (family === 'orchestration') {
     const before = parseOrchestrationMetadata(target.metaData, target)
     const after = parseOrchestrationMetadata(source.metaData, source)
-    const steps = [...after.steps, ...before.steps]
-    return diffOrchestrationDocuments(before, after).map((diff) => ({
-      ...diff,
-      summary: `${orchestrationLabel(diff.path, steps)} ${diff.kind}`,
-    }))
+    return diffOrchestrationDocuments(before, after).map((diff) => {
+      const lists =
+        diff.kind === 'removed' ? [before.steps, after.steps] : [after.steps, before.steps]
+      return [
+        { ...diff, summary: `${orchestrationLabel(diff.path, lists)} ${diff.kind}` },
+        metaRaw(target, diff.path, diff.before),
+        metaRaw(source, diff.path, diff.after),
+      ]
+    })
   }
 
   const previous = matchComponentByUdo(target.udoType, target.udoSubtype)?.id
@@ -393,13 +409,17 @@ function metadataDiffs(
   const diffs = componentDiffs.length
     ? componentDiffs
     : diffWireTrees(target.metaData, source.metaData)
-  return diffs.map(({ kind, path, segments, before, after }) => ({
-    kind,
-    path,
-    summary: `${fieldLabel(fields, segments) ?? plainPath(path)} ${kind}`,
-    before: displayValue(before),
-    after: displayValue(after),
-  }))
+  return diffs.map(({ kind, path, segments, before, after }) => [
+    {
+      kind,
+      path,
+      summary: `${fieldLabel(fields, segments) ?? plainPath(path)} ${kind}`,
+      before: displayValue(before),
+      after: displayValue(after),
+    },
+    before,
+    after,
+  ])
 }
 
 const BLOCKED_TARGET_LIFECYCLES: ReadonlySet<UdoLifecycleState> = new Set([
@@ -500,17 +520,16 @@ export function compareUdoSnapshotPair(
     const rawDiffs = metadataDiffs(source, target)
     if (rawDiffs.length > 0) {
       // The UDO record and its metadata usually carry the same name and description. A side the
-      // metadata leaves out still repeats the record when the other side matches.
-      const agrees = (mine?: string, record?: string) =>
-        mine === undefined || mine === displayValue(record)
-      const repeats = (diff: OrchestrationDiffEntry) =>
+      // metadata leaves out still repeats the record when the other side matches on the full value.
+      const agrees = (mine: unknown, record?: string) => mine === undefined || mine === record
+      const repeats = ([entry, rawBefore, rawAfter]: DiffWithRaw) =>
         fieldDiffs.some(
           (row) =>
-            diff.path.replace(/^meta\./, '') === row.path.replace('envelope.', '') &&
-            agrees(diff.before, row.before) &&
-            agrees(diff.after, row.after),
+            entry.path.replace(/^meta\./, '') === row.path.replace('envelope.', '') &&
+            agrees(rawBefore, row.before) &&
+            agrees(rawAfter, row.after),
         )
-      fieldDiffs = fieldDiffs.concat(rawDiffs.filter((diff) => !repeats(diff)))
+      fieldDiffs = fieldDiffs.concat(rawDiffs.filter((item) => !repeats(item)).map(([e]) => e))
     } else {
       fieldDiffs.push({
         kind: 'changed',

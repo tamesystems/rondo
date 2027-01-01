@@ -20,8 +20,11 @@ works on parsed JSON, so it never sees the whitespace of the original text.
 | **D** | The contract, the mappings or the steps                         | Yes, by its semantic path    | Required                         |
 
 Classes A and B are intentional canonicalization. Classes C and D are real edits. The diff doesn't
-label entries with a class. Paths that start with `wire.` or contain `.wire.` are class C. So are
-vendor fields inside a named row, such as `inputs.OrderNo.jdeDD`.
+label entries with a class. Paths that start with `wire.` or contain `.wire.` are usually class C,
+as are vendor fields inside a named row such as `inputs.OrderNo.jdeDD`. One alias-selection
+exception matters for review: when a document carries both `orchestrationSteps: []` and a populated
+`steps` array, removing the empty `orchestrationSteps` key reports `removed wire.orchestrationSteps`
+even though that change switches the active steps array (and can change execution risk).
 
 ### Class A: same value
 
@@ -90,14 +93,17 @@ Three cases need care:
   list by position. Root lists then use `wire.<key>[<index>]`.
 
 `.true` and `.false` after a step ID always mean a rule branch. A vendor field on a step named
-`true`, `false` or `wire` is reported at `steps.<id>.wire.<field>`.
+`true`, `false` or `wire` (in any letter case, such as `True` or `WIRE`) is reported at
+`steps.<id>.wire.<field>`. Names containing dots, brackets or spaces are JSON-quoted in brackets
+(for example `inputs["Host.required"]` or `inputs["Lines.array[0]"].type`) so they never collide
+with nested field or branch paths.
 
 ## Values in `before` and `after`
 
 - Strings are shown as they are. Other values are shown as JSON with sorted keys.
-- Values aren't shortened, so two long values that differ only at the end stay different.
-  `meta.name` and `meta.description` are the exception. They are cut to 97 characters and `...` when
-  the shortened texts still differ.
+- Values aren't shortened in `diffOrchestrationDocuments` (including `meta.name` and
+  `meta.description`), so two long values that differ only at the end stay distinct and header
+  deduplication in environment comparison compares the full original values before formatting.
 - If a string and a value of another type would read the same, the string is quoted. `"5"` to `5` is
   shown as `"5"` and `5`.
 
@@ -106,11 +112,10 @@ Three cases need care:
 An overlay policy marks expected differences between environments. Its patterns are regular
 expressions that ignore case and match anywhere unless you anchor them.
 
-- **`pathPattern` matches the path text only.** Names aren't escaped, so one path can have two
-  meanings. `^inputs\.Host\.required$` matches an input named `Host.required` that was added, removed
-  or reordered. It also matches the `required` field of an input named `Host`. Anchors don't prevent
-  this. The same applies to output names, mapping names and step IDs that contain dots. Add a value
-  pattern to narrow the rule, and check the matched entries before you rely on it.
+- **`pathPattern` matches the formatted path text.** Row names containing dots, brackets or spaces
+  are bracket-quoted (`inputs["Host.required"]`, `steps["p.true.c"]`), so they stay distinct from
+  nested fields (`inputs.Host.required`) and branches (`steps.p.true.c`). Rules targeting punctuated
+  names must match the bracket-quoted segment.
 - **A pattern for a whole row no longer covers its fields.** `^inputs\.Host$` matches the row when it
   is added, removed or reordered, but not `inputs.Host.defaultValue`. Such a rule reports the field
   change as unexpected drift until you name the field.

@@ -1013,9 +1013,11 @@ describe('field-path semantic diffs', () => {
       `added ${path}.ResultCode`,
     ])
     expect(brief(rule({ opaque: 1 }), rule({}))).toEqual([
-      ['changed', path + '.opaque', '1', undefined],
+      ['changed', 'steps.s1.outputMappings.wire.ruleOutputMapping.opaque', '1', undefined],
     ])
-    expect(brief(rule(), rule({}))).toEqual([['changed', path, undefined, '{}']])
+    expect(brief(rule(), rule({}))).toEqual([
+      ['changed', 'steps.s1.outputMappings.wire.ruleOutputMapping', undefined, '{}'],
+    ])
     expect(diff(rule({}), rule({}))).toEqual([])
   })
 
@@ -1145,5 +1147,211 @@ describe('field-path semantic diffs', () => {
     ])
     const lines = (type: string) => ({ inputs: [{ name: 'Lines', array: [{ type }] }] })
     expect(labels(lines('String'), lines('Date'))).toEqual(['Input "Lines" changed'])
+  })
+
+  it('routes mixed-case vendor branch/wire keys under .wire and quotes punctuated identities without collisions', () => {
+    const mixed = (val: string) => ({
+      steps: [
+        {
+          id: 'p',
+          type: 'Rule',
+          True: { c: { name: val } },
+          TRUE: { c: { name: val } },
+          False: { d: { name: val } },
+          WIRE: { x: val },
+          trueActions: [{ id: 'c', name: 'Real child' }],
+        },
+      ],
+    })
+    expect(names(mixed('old'), mixed('new'))).toEqual([
+      'changed steps.p.wire.False.d.name',
+      'changed steps.p.wire.TRUE.c.name',
+      'changed steps.p.wire.True.c.name',
+      'changed steps.p.wire.WIRE.x',
+    ])
+
+    const collideInputs = (nestedType: string, siblingType: string) => ({
+      inputTypes: [
+        { name: 'Lines', type: 'Array', array: [{ name: 'Item', type: nestedType }] },
+        { name: 'Lines.array[0]', type: siblingType },
+      ],
+    })
+    const inputDiffs = diff(collideInputs('String', 'String'), collideInputs('Numeric', 'Date'))
+    expect(inputDiffs.map((d) => `${d.kind}:${d.path}`)).toEqual([
+      'changed:inputs.Lines.array[0].type',
+      'changed:inputs["Lines.array[0]"].type',
+    ])
+    expect(labels(collideInputs('String', 'String'), collideInputs('Numeric', 'Date'))).toEqual([
+      'Input "Lines" changed',
+      'Input "Lines.array[0]" changed',
+    ])
+
+    const collideSteps = (branchName: string, literalName: string) => ({
+      steps: [
+        { id: 'p', name: 'Parent', type: 'Rule', trueActions: [{ id: 'c', name: branchName }] },
+        { id: 'p.true.c', name: literalName },
+      ],
+    })
+    expect(names(collideSteps('BranchOld', 'LitOld'), collideSteps('BranchNew', 'LitNew'))).toEqual(
+      ['changed steps.p.true.c.name', 'changed steps["p.true.c"].name'],
+    )
+
+    expect(labels({ inputs: [] }, { inputs: [{ name: 'Host.required', type: 'String' }] })).toEqual(
+      ['Input "Host.required" added'],
+    )
+    expect(
+      labels(
+        { inputs: [{ name: 'Host', vendorTag: 'a' }] },
+        { inputs: [{ name: 'Host', vendorTag: 'b' }] },
+      ),
+    ).toEqual(['Input "Host" changed'])
+  })
+
+  it('falls back to wire path when ruleOutputMapping changes to an array or opaque shape', () => {
+    const before = step({ ruleOutputMapping: { id: 'RC', name: 'ResultCode' } })
+    const after = step({ ruleOutputMapping: [{ id: 'XX', name: 'ResultCode' }] })
+    expect(names(before, after)).toEqual(['changed steps.s1.outputMappings.wire.ruleOutputMapping'])
+
+    const opaque = (id: string) => step({ ruleOutputMapping: { ResultCode: { id } } })
+    expect(names(opaque('RC'), opaque('XX'))).toEqual([
+      'changed steps.s1.outputMappings.wire.ruleOutputMapping.ResultCode.id',
+    ])
+
+    const aliasOnly = step({ ruleOutputMapping: { alias: 'ResultCode', id: 'RC' } })
+    const aliasDroppedId = step({ ruleOutputMapping: { alias: 'ResultCode' } })
+    expect(names(aliasOnly, aliasDroppedId)).toEqual([
+      'changed steps.s1.outputMappings.wire.ruleOutputMapping.id',
+    ])
+
+    const vendorCase = (val: string) => ({
+      inputs: [{ name: 'Host', Required: val, DefaultValue: val }],
+      outputs: [{ name: 'ResultCode', Source: val }],
+      steps: [
+        {
+          id: 'p',
+          Transformations: [{ input: val }],
+          transformations: [{ Input: val }],
+          outputMappings: { ruleOutputMapping: { name: 'ResultCode', ID: val } },
+        },
+      ],
+    })
+    expect(names(vendorCase('a'), vendorCase('b'))).toEqual([
+      'changed inputs.Host.wire.DefaultValue',
+      'changed inputs.Host.wire.Required',
+      'changed outputs.ResultCode.wire.Source',
+      'changed steps.p.wire.Transformations[0].input',
+      'changed steps.p.outputMappings.ruleOutputMapping.ResultCode.wire.ID',
+      'changed steps.p.transformations[0].wire.Input',
+    ])
+
+    const wireNamedRow = (id?: string) =>
+      step([{ name: 'wire', ruleOutputMapping: id ? { id } : {} }])
+    expect(names(wireNamedRow('RC'), wireNamedRow())).toEqual([
+      'changed steps.s1.outputMappings["wire"].ruleOutputMapping.id',
+    ])
+
+    const nestedInputVendor = (val: string) => ({
+      inputs: [
+        { name: 'Lines', array: [{ name: 'Item', DefaultValue: val, Type: val, Array: val }] },
+      ],
+    })
+    expect(names(nestedInputVendor('a'), nestedInputVendor('b'))).toEqual([
+      'changed inputs.Lines.array[0].wire.Array',
+      'changed inputs.Lines.array[0].wire.DefaultValue',
+      'changed inputs.Lines.array[0].wire.Type',
+    ])
+
+    expect(
+      names(step([{ name: 'ResultCode', id: 'RC' }]), step([{ name: 'ResultCode', id: 'XX' }])),
+    ).toEqual(['changed steps.s1.outputMappings.ResultCode.id'])
+    expect(names(step({ ResultCode: { id: 'RC' } }), step({ ResultCode: { id: 'XX' } }))).toEqual([
+      'changed steps.s1.outputMappings.wire.ResultCode.id',
+    ])
+  })
+
+  it('compares full header values before deduplicating envelope vs metadata changes', () => {
+    const makeRec = (desc: string, metaDesc: string, name = 'ORC_Test', metaName = 'ORC_Test') => ({
+      omwObjectName: 'ORC_Test',
+      name,
+      udoType: 'ORCH',
+      lifecycle: 'shared' as const,
+      description: desc,
+      metaData: { name: metaName, shortDesc: metaDesc },
+    })
+    const sameLong = 'x'.repeat(110)
+    expect(
+      compareUdoSnapshotPair(
+        makeRec(sameLong + 'B', sameLong + 'B'),
+        makeRec(sameLong + 'A', sameLong + 'A'),
+        'JPY920',
+      ).entry.fieldDiffs.map((d) => d.path),
+    ).toEqual(['envelope.description'])
+
+    const oldLong = 'old'.repeat(50)
+    const newLong = 'new'.repeat(50)
+    expect(
+      compareUdoSnapshotPair(
+        makeRec(newLong, newLong + 'EXTRA'),
+        makeRec(oldLong, oldLong),
+        'JPY920',
+      ).entry.fieldDiffs.map((d) => d.path),
+    ).toEqual(['envelope.description', 'meta.description'])
+
+    const nullMetaRec = {
+      omwObjectName: 'ORC_Test',
+      name: 'ORC_Test',
+      udoType: 'ORCH',
+      lifecycle: 'shared' as const,
+      description: 'null',
+      metaData: { name: 'ORC_Test', shortDesc: null },
+    }
+    expect(
+      compareUdoSnapshotPair(nullMetaRec, makeRec('old', 'old'), 'JPY920').entry.fieldDiffs.map(
+        (d) => d.path,
+      ),
+    ).toEqual(['envelope.description', 'meta.description'])
+  })
+
+  it('keeps generated branch child IDs with trailing underscores distinct from explicit siblings and resolves removals against before', () => {
+    const rule = (secondDesc: string) => ({
+      steps: [
+        {
+          id: 'p',
+          name: 'Parent',
+          type: 'Rule',
+          trueActions: [
+            { id: 'p_T_2', name: 'Explicit Sibling' },
+            { name: 'Second Unidentified', detail: secondDesc },
+          ],
+        },
+      ],
+    })
+    expect(labels(rule('a'), rule('b'))).toEqual(['Step "Second Unidentified" changed'])
+
+    const beforeRemoval = {
+      steps: [
+        {
+          id: 'p',
+          name: 'Parent',
+          type: 'Rule',
+          trueActions: [
+            { id: 'p_T_2', name: 'Explicit Sibling' },
+            { name: 'First Anon' },
+            { name: 'Second Anon' },
+          ],
+        },
+      ],
+    }
+    const afterRemoval = {
+      steps: [
+        {
+          id: 'p',
+          name: 'Parent',
+          type: 'Rule',
+          trueActions: [{ name: 'First Anon' }, { name: 'Second Anon' }],
+        },
+      ],
+    }
+    expect(labels(beforeRemoval, afterRemoval)).toContain('Step "Explicit Sibling" removed')
   })
 })

@@ -1153,6 +1153,7 @@ type Parts = Readonly<Record<string, SemanticDiff>>
 interface RowKind {
   readonly name: (row: Native, index: number, reserved: Set<string>) => string
   readonly parts: Parts
+  readonly keys: ReadonlySet<string>
 }
 
 type NamedRows = Map<string, { row: Native; index: number }>
@@ -1178,21 +1179,28 @@ function namedRows(value: unknown, kind: RowKind): NamedRows | undefined {
   return rows
 }
 
-function diffRows(a: unknown, b: unknown, group: string, kind: RowKind): OrchestrationDiffEntry[] {
-  const left = namedRows(a, kind)
-  const right = namedRows(b, kind)
+const BARE_ID = /^[A-Za-z0-9_-]+$/
+const RESERVED_SEG =
+  /^(?:wire|true|false|outputMappings|formOutputMappings|gridOutputMappings|ruleOutputMapping)$/i
+type Keys = ReadonlySet<string>
+type DiffEntries = OrchestrationDiffEntry[]
+const rowPath = (group: string, id: string) =>
+  BARE_ID.test(id) && !RESERVED_SEG.test(id) ? `${group}.${id}` : `${group}[${JSON.stringify(id)}]`
+
+function diffRows(a: unknown, b: unknown, group: string, kind: RowKind): DiffEntries {
+  const [left, right] = [namedRows(a, kind), namedRows(b, kind)]
   if (!left || !right) {
     return []
   }
-  const entries: OrchestrationDiffEntry[] = []
+  const entries: DiffEntries = []
   for (const [id, { row }] of left) {
     if (!right.has(id)) {
-      entries.push(change('removed', group + '.' + id, row, undefined))
+      entries.push(change('removed', rowPath(group, id), row, undefined))
     }
   }
   for (const [id, { row, index }] of right) {
     const prev = left.get(id)
-    const path = group + '.' + id
+    const path = rowPath(group, id)
     if (!prev) {
       entries.push(change('added', path, undefined, row))
       continue
@@ -1200,35 +1208,41 @@ function diffRows(a: unknown, b: unknown, group: string, kind: RowKind): Orchest
     if (prev.index !== index) {
       entries.push(change('reordered', path, prev.index + 1, index + 1))
     }
-    entries.push(...diffParts(prev.row, row, path, kind.parts))
+    entries.push(...diffParts(prev.row, row, path, kind.parts, kind.keys))
   }
   return entries
 }
 
-function fieldPath(path: string, segments: readonly (string | number)[]): string {
+const fieldPath = (path: string, segments: readonly (string | number)[]) => {
   const field = formatWirePath(segments)
   return path + (field.startsWith('[') ? '' : '.') + field
 }
 
-/** Property edits inside a matched record are always `changed`. Only rows are added or removed. */
-function diffParts(a: Native, b: Native, path: string, parts: Parts): OrchestrationDiffEntry[] {
+const moveToWire = (parts: Parts, key: string, keys: Keys, reserved: Set<string>) => {
+  const lower = key.toLowerCase()
+  return (
+    parts === stepMappingParts ||
+    lower === 'wire' ||
+    (parts === stepParts && /^(?:true|false)$/.test(lower)) ||
+    (parts === mappingParts && Object.hasOwn(parts, key)) ||
+    (!keys.has(key) && reserved.has(lower))
+  )
+}
+
+function diffParts(a: Native, b: Native, path: string, parts: Parts, keys: Keys): DiffEntries {
   const byKey = new Map<string, WireTreeDiffEntry[]>()
   for (const diff of diffWireTrees(a, b)) {
     const key = String(diff.segments[0])
-    const group = byKey.get(key) ?? []
-    group.push(diff)
-    byKey.set(key, group)
+    byKey.set(key, [...(byKey.get(key) ?? []), diff])
   }
-  const fields: OrchestrationDiffEntry[] = []
-  const nested: OrchestrationDiffEntry[] = []
+  const reserved = new Set([...Object.keys(parts), ...keys].map((k) => k.toLowerCase()))
+  const [fields, nested]: [DiffEntries, DiffEntries] = [[], []]
   for (const [key, diffs] of byKey) {
-    const part = Object.hasOwn(parts, key) ? parts[key] : undefined
-    const entries = part?.(a[key], b[key], path) ?? []
+    const entries =
+      (Object.hasOwn(parts, key) ? parts[key] : undefined)?.(a[key], b[key], path) ?? []
     nested.push(...entries)
     if (!entries.length) {
-      // `.true` and `.false` name branches, so vendor fields spelled that way move under `.wire`.
-      const literal = parts === stepParts && /^(?:true|false|wire)$/.test(key)
-      const base = literal ? path + '.wire' : path
+      const base = moveToWire(parts, key, keys, reserved) ? path + '.wire' : path
       fields.push(
         ...diffs.map((d) => change('changed', fieldPath(base, d.segments), d.before, d.after)),
       )
@@ -1237,40 +1251,31 @@ function diffParts(a: Native, b: Native, path: string, parts: Parts): Orchestrat
   return [...fields, ...nested]
 }
 
-function diffSlot(
-  before: unknown,
-  after: unknown,
-  path: string,
-  parts?: Parts,
-): OrchestrationDiffEntry[] {
-  if (!diffWireTrees(before, after).length) {
+function diffSlot(a: unknown, b: unknown, path: string, keys: Keys, parts?: Parts): DiffEntries {
+  if (!diffWireTrees(a, b).length) {
     return []
   }
-  // A form or grid added as a whole still names each output it brings.
-  const [left, right] = [before, after].map((row) => (row === undefined && parts ? {} : row))
-  if (isPlainRecord(left) && isPlainRecord(right)) {
-    const entries = diffParts(left, right, path, parts ?? {})
-    if (entries.length) {
-      return entries
-    }
+  const [l, r] = [a, b].map((row) => (row === undefined && parts === mappingParts ? {} : row))
+  const entries =
+    isPlainRecord(l) && isPlainRecord(r) ? diffParts(l, r, path, parts ?? {}, keys) : []
+  if (entries.length) {
+    return entries
   }
-  if (before === undefined) {
-    return [change('added', path, before, after)]
+  if (a === undefined) {
+    return [change('added', path, a, b)]
   }
-  return [change(after === undefined ? 'removed' : 'changed', path, before, after)]
+  return [change(b === undefined ? 'removed' : 'changed', path, a, b)]
 }
 
-/** Compares records by position. Without parts, a missing record is one added or removed row. */
-function diffSlots(a: unknown, b: unknown, path: string, parts?: Parts): OrchestrationDiffEntry[] {
+function diffSlots(a: unknown, b: unknown, path: string, keys: Keys, parts?: Parts): DiffEntries {
   const [left, right]: unknown[] = [a ?? [], b ?? []]
-  if (!Array.isArray(left) || !Array.isArray(right)) {
-    return []
-  }
-  const longest: unknown[] = left.length > right.length ? left : right
-  return longest.flatMap((_, i) => diffSlot(left[i], right[i], `${path}[${i}]`, parts))
+  return Array.isArray(left) && Array.isArray(right)
+    ? (left.length > right.length ? left : right).flatMap((_, i) =>
+        diffSlot(left[i], right[i], `${path}[${i}]`, keys, parts),
+      )
+    : []
 }
 
-/** Studio writes `{}` when a rule returns nothing, which is the same as having no row. */
 function ruleRows(value: unknown): unknown {
   if (!isPlainRecord(value)) {
     return value
@@ -1278,42 +1283,50 @@ function ruleRows(value: unknown): unknown {
   return Object.keys(value).length ? [value] : []
 }
 
+const mappingKeys: Keys = new Set([
+  ...outputKeys,
+  ...'id outputName variableName alias formIndex rowsOnly'.split(' '),
+])
 const mappingRow: RowKind = {
   name: (row) =>
-    ['name', 'outputName', 'variableName', 'alias', 'id']
-      .map((key) => readString(row, key))
-      .find((name) => name !== '') ?? '',
+    ['name', 'outputName', 'variableName', 'id'].map((k) => readString(row, k)).find(Boolean) ?? '',
   parts: {},
+  keys: mappingKeys,
 }
+const mapSlots =
+  (k: string): SemanticDiff =>
+  (a, b, p) =>
+    diffSlots(a, b, `${p}.${k}`, mappingKeys, mappingParts)
 const mappingParts: Parts = {
   outputMappings: (a, b, path) => diffRows(a, b, path + '.outputMappings', mappingRow),
-  formOutputMappings: (a, b, path) => diffSlots(a, b, path + '.formOutputMappings', mappingParts),
-  gridOutputMappings: (a, b, path) => diffSlots(a, b, path + '.gridOutputMappings', mappingParts),
+  formOutputMappings: mapSlots('formOutputMappings'),
+  gridOutputMappings: mapSlots('gridOutputMappings'),
   ruleOutputMapping: (a, b, path) =>
-    diffRows(ruleRows(a), ruleRows(b), path + '.ruleOutputMapping', mappingRow),
+    Array.isArray(a) || Array.isArray(b)
+      ? []
+      : diffRows(ruleRows(a), ruleRows(b), path + '.ruleOutputMapping', mappingRow),
 }
 
-/** A step holds either an array of mapping rows or a record that groups them by form and grid. */
-function diffStepOutputs(a: unknown, b: unknown, path: string): OrchestrationDiffEntry[] {
-  const group = path + '.outputMappings'
+const stepMappingParts: Parts = { ...mappingParts }
+function diffStepOutputs(a: unknown, b: unknown, path: string): DiffEntries {
   const [left, right] = [a ?? {}, b ?? {}]
   return isPlainRecord(left) && isPlainRecord(right)
-    ? diffParts(left, right, group, mappingParts)
-    : diffRows(a, b, group, mappingRow)
+    ? diffParts(left, right, path + '.outputMappings', stepMappingParts, mappingKeys)
+    : diffRows(a, b, path + '.outputMappings', mappingRow)
 }
 
 const stepParts: Parts = {
   outputMappings: diffStepOutputs,
-  transformations: (a, b, path) => diffSlots(a, b, path + '.transformations'),
+  transformations: (a, b, path) => diffSlots(a, b, path + '.transformations', transformationFields),
   trueActions: (a, b, path) => diffRows(a, b, path + '.true', stepRow),
   falseActions: (a, b, path) => diffRows(a, b, path + '.false', stepRow),
 }
 const stepRow: RowKind = {
   name: (row, index, reserved) => localStepId(row, 'step', index, reserved),
   parts: stepParts,
+  keys: stepKeys,
 }
 
-/** An absent flag means optional, so it reads as `false` when the meaning of the input changes. */
 function diffRequired(a: unknown, b: unknown, path: string): OrchestrationDiffEntry[] {
   if ((readRequired({ required: a }) === true) === (readRequired({ required: b }) === true)) {
     return []
@@ -1322,13 +1335,13 @@ function diffRequired(a: unknown, b: unknown, path: string): OrchestrationDiffEn
   return [change('changed', path + '.required', before, after)]
 }
 
-const inputRow: RowKind = {
-  name: (row) => readString(row, 'name'),
-  parts: { required: diffRequired },
+const inputParts: Parts = {
+  required: diffRequired,
+  array: (a, b, path) => diffSlots(a, b, path + '.array', inputKeys, inputParts),
 }
 const rootGroups: Readonly<Record<string, RowKind>> = {
-  inputs: inputRow,
-  outputs: { name: outputName, parts: {} },
+  inputs: { name: (row) => readString(row, 'name'), parts: inputParts, keys: inputKeys },
+  outputs: { name: outputName, parts: {}, keys: outputKeys },
   inputsToOutputMappings: mappingRow,
   variablesToOutputMappings: mappingRow,
   systemValuesToOutputMappings: mappingRow,
@@ -1361,12 +1374,7 @@ function wireChange(d: WireTreeDiffEntry, hasShortDescription: boolean): Orchest
   if ((d.path === 'description' && !hasShortDescription) || d.path === 'shortDesc') {
     path = 'meta.description'
   }
-  const entry = change(d.kind, path, d.before, d.after)
-  // Environment comparison recognizes a header repeated by the UDO record by its shortened text.
-  const [before, after] = [entry.before, entry.after].map((text) =>
-    text !== undefined && text.length > 100 ? text.slice(0, 97) + '...' : text,
-  )
-  return path.startsWith('meta.') && before !== after ? { ...entry, before, after } : entry
+  return change(d.kind, path, d.before, d.after)
 }
 
 /** Derives summaries from the actual outgoing trees, falling back to native paths for opaque data. @public */
