@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   compareEnvironmentClosure,
   compareUdoSnapshotPair,
+  computeSourceFingerprint,
   type EnvCompareSource,
   type UdoDependencyRef,
   type UdoSnapshotRecord,
@@ -1443,5 +1444,677 @@ describe('cross-engine Error metadata keys, non-not-found error messages, and co
       expect(report.readyToPromote).toBe(false)
       expect(report.hazards.map((h) => h.code)).toContain('ENV_REVERSE_ONLY')
     }
+  })
+})
+
+describe('supplemental forward dependency evidence', () => {
+  const from = { udoType: 'ORCH', omwObjectName: 'A' } as const
+  const edge = {
+    from,
+    to: { ...from, omwObjectName: 'B' },
+    source: 'OMW review 17',
+    verifiedBy: 'CNC',
+    verifiedAt: '2026-12-28T14:30:00Z',
+    scope: 'edge',
+  } as const
+  const step = { type: 'Orchestration', omwObjectName: 'B' }
+  const nested = { steps: [{ ...step, falseActions: [{ type: 'Orchestration', udoName: 'C' }] }] }
+
+  function complete(metaData: Record<string, unknown>, id = 'B') {
+    return {
+      ...edge,
+      to: { ...from, omwObjectName: id },
+      scope: 'complete-forward' as const,
+      sourceFingerprint: computeSourceFingerprint(metaData),
+    }
+  }
+
+  function clients(
+    metaData: Record<string, unknown>,
+    coverage: 'reverse' | 'failed' | 'partial' = 'failed',
+  ) {
+    const records = {
+      A: { ...snapshot('A'), metaData },
+      B: snapshot('B'),
+      C: snapshot('C'),
+      D: snapshot('D'),
+    }
+    const source = createMemoryEnvSource('JDV920', records, {
+      A: coverage === 'reverse' ? [{ ...uses('Caller'), direction: 'usedBy' }] : [uses('D')],
+    })
+    const sourceClient: EnvCompareSource = {
+      ...source,
+      async getDependenciesWithCoverage(type, id) {
+        if (id === 'A' && coverage === 'failed') {
+          return timeout()
+        }
+        const read = await source.getDependenciesWithCoverage!(type, id)
+        return id === 'A' && coverage === 'partial'
+          ? { ...read, coverage: { ...read.coverage, skippedCount: 1 } }
+          : read
+      },
+    }
+    return { ...root, sourceClient, targetClient: createMemoryEnvSource('JPY920', records) }
+  }
+
+  it('traverses verified edges without clearing source coverage errors', async () => {
+    for (const [coverage, code, ids] of [
+      ['failed', 'ENV_DEPENDENCIES_TIMEOUT', ['A', 'B']],
+      ['partial', 'ENV_DEPENDENCIES_INCOMPLETE', ['A', 'D', 'B']],
+      ['reverse', 'ENV_REVERSE_ONLY', ['A', 'C', 'B']],
+    ] as const) {
+      const report = await compareEnvironmentClosure({
+        ...clients({ steps: [{ ...step, omwObjectName: 'C' }] }, coverage),
+        supplementalDependencies: [edge],
+      })
+      expect(report.entries.map((e) => e.omwObjectName)).toEqual(ids)
+      expect(report.supplementedEdges).toEqual([edge])
+      expect(report.hazards).toMatchObject([{ severity: 'error', code, udoName: 'A' }])
+      expect(report.unresolved).toMatchObject([{ environment: 'JDV920', code }])
+      expect(report.readyToPromote).toBe(false)
+      expect(report.manifest.status).toBe('withheld')
+    }
+  })
+
+  it('substitutes fingerprinted coverage for all nested references while preserving reported edges', async () => {
+    for (const coverage of ['failed', 'partial', 'reverse'] as const) {
+      const supplementalDependencies = [
+        complete(nested),
+        { ...complete(nested, 'C'), verifiedBy: 'Review team' },
+      ]
+      const report = await compareEnvironmentClosure({
+        ...clients(nested, coverage),
+        supplementalDependencies,
+      })
+      expect(report.entries.map((e) => e.omwObjectName).sort()).toEqual(
+        coverage === 'partial' ? ['A', 'B', 'C', 'D'] : ['A', 'B', 'C'],
+      )
+      expect(report.supplementedEdges).toEqual(supplementalDependencies)
+      expect(report.hazards).toEqual([])
+      expect(report.unresolved).toEqual([])
+      expect(report.truncated).toBe(false)
+      expect(report.readyToPromote).toBe(true)
+      expect(report.manifest.status).toBe('ready')
+    }
+  })
+
+  it('retains the verified step subtype for downstream reverse-only reads', async () => {
+    const metaData = { steps: [{ type: 'FormRequest', omwObjectName: 'B' }] }
+    const records = { A: { ...snapshot('A'), metaData }, B: snapshot('B', 'SREQ') }
+    const callers = [{ ...uses('Caller'), direction: 'usedBy' as const }]
+    const report = await compareEnvironmentClosure({
+      ...root,
+      sourceClient: createMemoryEnvSource('JDV920', records, { A: callers, B: callers }),
+      targetClient: createMemoryEnvSource('JPY920', records),
+      supplementalDependencies: [
+        { ...complete(metaData), to: { udoType: 'SREQ', omwObjectName: 'B' } },
+      ],
+    })
+    expect(report.unresolved).toEqual([])
+    expect(report.entries.map((e) => e.omwObjectName)).toEqual(['A', 'B'])
+    expect(report.readyToPromote).toBe(true)
+  })
+
+  it('rejects stale, incomplete, opaque, unbound and ambiguous forward evidence as a set', async () => {
+    for (const metaData of [
+      nested,
+      { steps: [{ type: 'FormRequest', omwObjectName: 'B' }] },
+      { steps: [step, { type: 'Unknown' }] },
+      { steps: [{ ...step, trueActions: [{ type: 'Rule' }] }] },
+      { steps: [step], orchestrationSteps: [] },
+      { steps: [{ ...step, udoName: 'C' }] },
+      { steps: [step], description: 'changed' },
+    ]) {
+      const report = await compareEnvironmentClosure({
+        ...clients(metaData),
+        supplementalDependencies: [
+          complete('description' in metaData ? { steps: [step] } : metaData),
+        ],
+      })
+      expect(report.hazards).toContainEqual({
+        severity: 'error',
+        code: 'ENV_SUPPLEMENT_REJECTED',
+        udoName: 'A',
+        message:
+          'Could not verify all dependencies for ORCH:A in JDV920. Check the source version and dependency list.',
+      })
+      expect(report.unresolved).toContainEqual({
+        ...from,
+        environment: 'JDV920',
+        code: 'ENV_SUPPLEMENT_REJECTED',
+        cause: 'incomplete_closure',
+      })
+      expect(report.supplementedEdges).toEqual([])
+      expect(report.readyToPromote).toBe(false)
+      expect(report.manifest.status).toBe('withheld')
+    }
+  })
+
+  it('keeps target coverage errors and warns for evidence reached only in the target', async () => {
+    const options = clients(nested)
+    const report = await compareEnvironmentClosure({
+      ...options,
+      targetClient: {
+        ...options.targetClient,
+        async getDependencies(_type, id) {
+          if (id === 'D') {
+            return timeout()
+          }
+          return id === 'A' ? [uses('D')] : []
+        },
+      },
+      supplementalDependencies: [
+        complete(nested),
+        complete(nested, 'C'),
+        { ...edge, from: { ...from, omwObjectName: 'D' } },
+      ],
+    })
+    expect(report.hazards).toContainEqual({
+      severity: 'warning',
+      code: 'ENV_SUPPLEMENT_UNREACHED',
+      udoName: 'D',
+      message: 'The source comparison did not reach ORCH:D. Check the supplied dependency list.',
+    })
+    expect(report.unresolved).toMatchObject([
+      { environment: 'JPY920', omwObjectName: 'D', code: 'ENV_DEPENDENCIES_TIMEOUT' },
+    ])
+    expect(report.supplementedEdges).toHaveLength(2)
+    expect(report.readyToPromote).toBe(false)
+  })
+
+  it('rejects malformed or contradictory supplemental evidence before any environment read', async () => {
+    let reads = 0
+    const client: EnvCompareSource = {
+      ...env,
+      async getSingleUdo(type, id) {
+        reads++
+        return snapshot(id, type)
+      },
+      async getDependencies() {
+        reads++
+        return []
+      },
+    }
+    const full = complete(nested)
+    for (const input of [
+      null,
+      {},
+      [null],
+      [edge, null],
+      ...[
+        { from: null },
+        { to: undefined },
+        { from: { ...from, udoType: 'OTHER' } },
+        { to: { ...from, udoType: 'orch' } },
+        { to: { ...from, omwObjectName: '  ' } },
+        { from: { ...from, omwObjectName: '' } },
+        { source: ' ' },
+        { verifiedBy: undefined },
+        { verifiedAt: '' },
+        { verifiedAt: 'January 1, 2027' },
+        { verifiedAt: '2026-02-29T00:00:00Z' },
+        { scope: 'forward' },
+        { scope: 'complete-forward' },
+        { sourceFingerprint: ' ' },
+      ].map((change) => [{ ...edge, ...change }]),
+      [edge, full],
+      [full, { ...complete(nested, 'C'), sourceFingerprint: 'other' }],
+    ]) {
+      await expect(
+        compareEnvironmentClosure({
+          ...root,
+          sourceClient: client,
+          targetClient: { ...client, environment: 'JPY920' },
+          supplementalDependencies: input as (typeof edge)[],
+        }),
+      ).rejects.toThrow(TypeError)
+      expect(reads).toBe(0)
+    }
+  })
+
+  it('counts supplemental edges against closure limits and reports only applied edges', async () => {
+    const report = await compareEnvironmentClosure({
+      ...root,
+      sourceClient: env,
+      targetClient,
+      maxDepth: 0,
+      supplementalDependencies: [edge],
+    })
+    expect(report.hazards).toMatchObject([{ code: 'ENV_CLOSURE_LIMIT' }])
+    expect(report.supplementedEdges).toEqual([])
+    expect(report.readyToPromote).toBe(false)
+  })
+
+  it('requires step error handlers, ORCH root schedules, NTF rules, LEX opacity, and bound connector/schedule/workflow targets across object families (R10.6)', async () => {
+    const mkEdge = (
+      fromNode: {
+        readonly udoType: 'ORCH' | 'SREQ' | 'SCHEDULE' | 'NTF' | 'WORKFLOW'
+        readonly omwObjectName: string
+      },
+      toNode: {
+        readonly udoType: 'ORCH' | 'NTF' | 'CONNECTIONS' | 'SREQ' | 'SCHEDULE' | 'RULE'
+        readonly omwObjectName: string
+      },
+      metaData: Record<string, unknown>,
+    ) => ({
+      from: fromNode,
+      to: toNode,
+      source: 'git-export',
+      verifiedBy: 'qa@example.test',
+      verifiedAt: '2027-01-01T12:00:00Z',
+      scope: 'complete-forward' as const,
+      sourceFingerprint: computeSourceFingerprint(metaData),
+    })
+
+    const rejectionCases: readonly {
+      readonly label: string
+      readonly rootType: 'ORCH' | 'SREQ' | 'SCHEDULE' | 'NTF' | 'WORKFLOW'
+      readonly rootSubtype?: string
+      readonly metaData: Record<string, unknown>
+      readonly toNode: {
+        readonly udoType: 'ORCH' | 'CONNECTIONS' | 'SCHEDULE' | 'RULE'
+        readonly omwObjectName: string
+      }
+    }[] = [
+      {
+        label: 'untyped step errorHandler',
+        rootType: 'ORCH',
+        metaData: {
+          steps: [{ type: 'Orchestration', omwObjectName: 'B', errorHandler: 'NTF_Fail' }],
+        },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'typed step exceptionProcess omitted from supplements',
+        rootType: 'ORCH',
+        metaData: {
+          steps: [
+            {
+              type: 'Orchestration',
+              omwObjectName: 'B',
+              exceptionProcessType: 'NTF',
+              exceptionProcess: { omwObjectName: 'NTF_Fail' },
+            },
+          ],
+        },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'ORCH root scheduleUDOName omitted from supplements',
+        rootType: 'ORCH',
+        metaData: {
+          scheduleUDOName: 'SCH_GONE',
+          steps: [{ type: 'Orchestration', omwObjectName: 'B' }],
+        },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'ORCH root untyped errorHandler',
+        rootType: 'ORCH',
+        metaData: {
+          errorHandler: 'NTF_Fail',
+          steps: [{ type: 'Orchestration', omwObjectName: 'B' }],
+        },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'ORCH step with whileActions',
+        rootType: 'ORCH',
+        metaData: {
+          steps: [
+            {
+              type: 'Orchestration',
+              omwObjectName: 'B',
+              whileActions: [{ type: 'Orchestration', omwObjectName: 'C' }],
+            },
+          ],
+        },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'NTF ruleUDOName omitted from supplements',
+        rootType: 'NTF',
+        metaData: { scheduleUDOName: 'SCHD_1', ruleUDOName: 'RUL_GONE' },
+        toNode: { udoType: 'SCHEDULE', omwObjectName: 'SCHD_1' },
+      },
+      {
+        label: 'NTF ruleObjectName alias omitted from supplements',
+        rootType: 'NTF',
+        metaData: { scheduleUDOName: 'SCHD_1', ruleObjectName: 'RUL_GONE' },
+        toNode: { udoType: 'SCHEDULE', omwObjectName: 'SCHD_1' },
+      },
+      {
+        label: 'LEX logic extension rejected as opaque for complete-forward',
+        rootType: 'SREQ',
+        rootSubtype: 'LOGIC_EXTENSION',
+        metaData: { lexDefinition: { statements: [{ type: 'orchestration', name: 'B' }] } },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'orchestration connector without endpointOMWObjectName',
+        rootType: 'SREQ',
+        rootSubtype: 'CONNECTOR',
+        metaData: { connectorType: 'orchestration', connectionName: 'L', endpoint: 'C' },
+        toNode: { udoType: 'CONNECTIONS', omwObjectName: 'L' },
+      },
+      {
+        label: 'non-orchestration connector with unrecognized endpointOMWObjectName target',
+        rootType: 'SREQ',
+        rootSubtype: 'CONNECTOR',
+        metaData: { connectorType: 'ntf', connectionName: 'L', endpointOMWObjectName: 'NTF_1' },
+        toNode: { udoType: 'CONNECTIONS', omwObjectName: 'L' },
+      },
+      {
+        label: 'connector without connectionName',
+        rootType: 'SREQ',
+        rootSubtype: 'CONNECTOR',
+        metaData: { connectorType: 'rest' },
+        toNode: { udoType: 'CONNECTIONS', omwObjectName: 'L' },
+      },
+      {
+        label: 'schedule without orchestrationName',
+        rootType: 'SCHEDULE',
+        metaData: { name: 'SCHD_A' },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'workflow task missing orchestrationName',
+        rootType: 'WORKFLOW',
+        metaData: { workflowTasks: [{ name: 'T1' }] },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'conflicting handler omwObjectName and udoName IDs',
+        rootType: 'ORCH',
+        metaData: {
+          steps: [
+            {
+              type: 'Orchestration',
+              omwObjectName: 'B',
+              exceptionProcessType: 'NTF',
+              exceptionProcess: { omwObjectName: 'N1', udoName: 'N2' },
+            },
+          ],
+        },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'opaque handler hidden by blank omwObjectName with unknown key',
+        rootType: 'ORCH',
+        metaData: {
+          steps: [
+            {
+              type: 'Orchestration',
+              omwObjectName: 'B',
+              exceptionProcessType: 'NONE',
+              exceptionProcess: { omwObjectName: '', id: 'N2' },
+            },
+          ],
+        },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'step whileLoop array with child step',
+        rootType: 'ORCH',
+        metaData: {
+          steps: [
+            {
+              type: 'Rule',
+              omwObjectName: 'B',
+              whileLoop: [{ type: 'Orchestration', omwObjectName: 'GONE' }],
+            },
+          ],
+        },
+        toNode: { udoType: 'RULE', omwObjectName: 'B' },
+      },
+      {
+        label: 'root whileActions array',
+        rootType: 'ORCH',
+        metaData: {
+          steps: [{ type: 'Orchestration', omwObjectName: 'B' }],
+          whileActions: [{ type: 'Orchestration', omwObjectName: 'GONE' }],
+        },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'ORCH display-name-only scheduleName without scheduleUDOName',
+        rootType: 'ORCH',
+        metaData: {
+          scheduleName: 'Nightly',
+          steps: [{ type: 'Orchestration', omwObjectName: 'B' }],
+        },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'ORCH non-string scheduleUDOName',
+        rootType: 'ORCH',
+        metaData: {
+          scheduleUDOName: { omwObjectName: 'SCH_1' },
+          steps: [{ type: 'Orchestration', omwObjectName: 'B' }],
+        },
+        toNode: { udoType: 'ORCH', omwObjectName: 'B' },
+      },
+      {
+        label: 'NTF missing inputOrchestration',
+        rootType: 'NTF',
+        metaData: { scheduleUDOName: 'S1', inputOrchestration: 'GONE' },
+        toNode: { udoType: 'SCHEDULE', omwObjectName: 'S1' },
+      },
+      {
+        label: 'NTF missing watchlistRequest object',
+        rootType: 'NTF',
+        metaData: { scheduleUDOName: 'S1', watchlistRequest: { omwObjectName: 'GONE' } },
+        toNode: { udoType: 'SCHEDULE', omwObjectName: 'S1' },
+      },
+      {
+        label: 'NTF missing watchlist shorthand string',
+        rootType: 'NTF',
+        metaData: { scheduleUDOName: 'S1', watchlist: 'GONE' },
+        toNode: { udoType: 'SCHEDULE', omwObjectName: 'S1' },
+      },
+      {
+        label: 'NTF display-name-only scheduleName without scheduleUDOName',
+        rootType: 'NTF',
+        metaData: { scheduleName: 'Nightly', ruleUDOName: 'R1' },
+        toNode: { udoType: 'RULE', omwObjectName: 'R1' },
+      },
+      {
+        label: 'NTF conflicting ruleUDOName and ruleObjectName',
+        rootType: 'NTF',
+        metaData: { ruleUDOName: 'R1', ruleObjectName: 'R2' },
+        toNode: { udoType: 'RULE', omwObjectName: 'R1' },
+      },
+      {
+        label: 'NTF display-name-only ruleName without rule ID',
+        rootType: 'NTF',
+        metaData: { scheduleUDOName: 'S1', ruleName: 'My Rule' },
+        toNode: { udoType: 'SCHEDULE', omwObjectName: 'S1' },
+      },
+      {
+        label: 'connector with ntfn type and only endpoint set',
+        rootType: 'SREQ',
+        rootSubtype: 'CONNECTOR',
+        metaData: { connectorType: 'ntfn', connectionName: 'L', endpoint: 'NTF_1' },
+        toNode: { udoType: 'CONNECTIONS', omwObjectName: 'L' },
+      },
+      {
+        label: 'connector with missing type and endpoint set',
+        rootType: 'SREQ',
+        rootSubtype: 'CONNECTOR',
+        metaData: { connectionName: 'L', endpoint: 'NTF_1' },
+        toNode: { udoType: 'CONNECTIONS', omwObjectName: 'L' },
+      },
+      {
+        label: 'connector in serviceRequestSteps container with orchestrationName',
+        rootType: 'SREQ',
+        rootSubtype: 'CONNECTOR',
+        metaData: {
+          serviceRequestSteps: [
+            { connectorRequest: { connectionKey: 'L', orchestrationName: 'GONE' } },
+          ],
+        },
+        toNode: { udoType: 'CONNECTIONS', omwObjectName: 'L' },
+      },
+    ]
+
+    for (const c of rejectionCases) {
+      const rootNode = { udoType: c.rootType, omwObjectName: 'A' }
+      const records: Record<string, UdoSnapshotRecord> = {
+        A: {
+          ...snapshot('A', c.rootType),
+          metaData: c.metaData,
+          ...(c.rootSubtype ? { udoSubtype: c.rootSubtype } : {}),
+        },
+        [c.toNode.omwObjectName]: snapshot(c.toNode.omwObjectName, c.toNode.udoType),
+      }
+      const baseSrc = createMemoryEnvSource('JDV920', records)
+      const src: EnvCompareSource = {
+        ...baseSrc,
+        async getDependencies(type, id) {
+          if (id === 'A') {
+            return timeout()
+          }
+          return baseSrc.getDependencies(type, id)
+        },
+      }
+      const tgt = createMemoryEnvSource('JPY920', records)
+      const report = await compareEnvironmentClosure({
+        sourceClient: src,
+        targetClient: tgt,
+        rootUdoType: c.rootType,
+        rootOmwObjectName: 'A',
+        supplementalDependencies: [mkEdge(rootNode, c.toNode, c.metaData)],
+      })
+      expect(report.readyToPromote, c.label).toBe(false)
+      expect(report.manifest.status, c.label).toBe('withheld')
+      expect(report.hazards, c.label).toContainEqual(
+        expect.objectContaining({ severity: 'error', code: 'ENV_SUPPLEMENT_REJECTED' }),
+      )
+    }
+
+    // Positive controls: typed exceptionProcess with ID+display name, NONE + { omwObjectName: '' },
+    // exceptionProcessType: null, root scheduleUDOName, NTF schedule+watchlist ID/name pair + rule, and dedup.
+    const typedHandlerMeta = {
+      scheduleUDOName: 'SCHD_ROOT',
+      steps: [
+        {
+          type: 'Orchestration',
+          omwObjectName: 'B',
+          exceptionProcessType: 'NTF',
+          exceptionProcess: { omwObjectName: 'NTF_Fail', name: 'Failure Alert' },
+        },
+        {
+          type: 'Orchestration',
+          omwObjectName: 'C',
+          exceptionProcessType: 'NONE',
+          exceptionProcess: { omwObjectName: '' },
+        },
+        {
+          type: 'Orchestration',
+          omwObjectName: 'D',
+          exceptionProcessType: null,
+          whileLoop: true,
+          whileActions: [],
+        },
+      ],
+    }
+    const ntfMeta = {
+      scheduleUDOName: 'SCHD_NTF',
+      scheduleName: 'Hourly',
+      watchlistUDOName: 'WL_1',
+      watchlistName: 'Held Orders',
+      ruleUDOName: 'RULE_1',
+      inputOrchestration: 'B',
+    }
+    const handlerRecords: Record<string, UdoSnapshotRecord> = {
+      A: { ...snapshot('A', 'ORCH'), metaData: typedHandlerMeta },
+      B: snapshot('B', 'ORCH'),
+      C: snapshot('C', 'ORCH'),
+      D: snapshot('D', 'ORCH'),
+      SCHD_ROOT: { ...snapshot('SCHD_ROOT', 'SCHEDULE'), metaData: { orchestrationName: 'A' } },
+      NTF_Fail: { ...snapshot('NTF_Fail', 'NTF'), metaData: ntfMeta },
+      SCHD_NTF: { ...snapshot('SCHD_NTF', 'SCHEDULE'), metaData: { orchestrationName: 'A' } },
+      WL_1: { ...snapshot('WL_1', 'SREQ'), udoSubtype: 'WATCHLIST_REQUEST' },
+      RULE_1: snapshot('RULE_1', 'RULE'),
+    }
+    const baseHandlerSrc = createMemoryEnvSource('JDV920', handlerRecords)
+    const handlerSrc: EnvCompareSource = {
+      ...baseHandlerSrc,
+      async getDependencies(type, id) {
+        if (id === 'A' || id === 'NTF_Fail') {
+          return timeout()
+        }
+        return baseHandlerSrc.getDependencies(type, id)
+      },
+    }
+    const handlerEdgeB = mkEdge(
+      { udoType: 'ORCH', omwObjectName: 'A' },
+      { udoType: 'ORCH', omwObjectName: 'B' },
+      typedHandlerMeta,
+    )
+    const okReport = await compareEnvironmentClosure({
+      sourceClient: handlerSrc,
+      targetClient: createMemoryEnvSource('JPY920', handlerRecords),
+      rootUdoType: 'ORCH',
+      rootOmwObjectName: 'A',
+      supplementalDependencies: [
+        handlerEdgeB,
+        handlerEdgeB,
+        mkEdge(
+          { udoType: 'ORCH', omwObjectName: 'A' },
+          { udoType: 'ORCH', omwObjectName: 'C' },
+          typedHandlerMeta,
+        ),
+        mkEdge(
+          { udoType: 'ORCH', omwObjectName: 'A' },
+          { udoType: 'ORCH', omwObjectName: 'D' },
+          typedHandlerMeta,
+        ),
+        mkEdge(
+          { udoType: 'ORCH', omwObjectName: 'A' },
+          { udoType: 'NTF', omwObjectName: 'NTF_Fail' },
+          typedHandlerMeta,
+        ),
+        mkEdge(
+          { udoType: 'ORCH', omwObjectName: 'A' },
+          { udoType: 'SCHEDULE', omwObjectName: 'SCHD_ROOT' },
+          typedHandlerMeta,
+        ),
+        mkEdge(
+          { udoType: 'NTF', omwObjectName: 'NTF_Fail' },
+          { udoType: 'SCHEDULE', omwObjectName: 'SCHD_NTF' },
+          ntfMeta,
+        ),
+        mkEdge(
+          { udoType: 'NTF', omwObjectName: 'NTF_Fail' },
+          { udoType: 'SREQ', omwObjectName: 'WL_1' },
+          ntfMeta,
+        ),
+        mkEdge(
+          { udoType: 'NTF', omwObjectName: 'NTF_Fail' },
+          { udoType: 'RULE', omwObjectName: 'RULE_1' },
+          ntfMeta,
+        ),
+        mkEdge(
+          { udoType: 'NTF', omwObjectName: 'NTF_Fail' },
+          { udoType: 'ORCH', omwObjectName: 'B' },
+          ntfMeta,
+        ),
+      ],
+    })
+    expect(okReport.readyToPromote).toBe(true)
+    expect(okReport.manifest.status).toBe('ready')
+    expect(okReport.supplementedEdges).toHaveLength(9)
+    expect(okReport.entries.map((e) => e.omwObjectName).sort()).toEqual([
+      'A',
+      'B',
+      'C',
+      'D',
+      'NTF_Fail',
+      'RULE_1',
+      'SCHD_NTF',
+      'SCHD_ROOT',
+      'WL_1',
+    ])
   })
 })

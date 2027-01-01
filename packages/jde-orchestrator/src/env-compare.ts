@@ -14,6 +14,7 @@ import {
 import {
   findComponentDescriptor,
   matchComponentByUdo,
+  STUDIO_COMPONENTS,
   type StudioComponentId,
   type StudioReadCoverage,
   type StudioReadProvenance,
@@ -163,6 +164,28 @@ export interface OmwPromotionManifest {
   readonly rollbackSnapshots: Readonly<Record<string, Readonly<Record<string, unknown>>>>
 }
 
+/** Identity of an endpoint of a supplied forward dependency. @public */
+export interface EnvDependencyNode {
+  readonly udoType: StudioUdoType
+  readonly omwObjectName: string
+}
+
+/**
+ * A verified source dependency. Complete coverage requires the same fingerprint on
+ * every edge from this object and must account for all of its metadata references.
+ * @public
+ */
+export type EnvSupplementalDependency = {
+  readonly from: EnvDependencyNode
+  readonly to: EnvDependencyNode
+  readonly source: string
+  readonly verifiedBy: string
+  readonly verifiedAt: string
+} & (
+  | { readonly scope: 'edge'; readonly sourceFingerprint?: string | undefined }
+  | { readonly scope: 'complete-forward'; readonly sourceFingerprint: string }
+)
+
 /**
  * Complete multi-environment comparison report produced by `compareEnvironmentClosure`.
  *
@@ -173,6 +196,8 @@ export interface EnvComparisonReport {
   readonly targetEnv: string
   readonly rootOmwObjectName: string
   readonly entries: readonly EnvClosureDiffEntry[]
+  /** Applied source edges, kept separate from Studio's dependency reads. */
+  readonly supplementedEdges: readonly EnvSupplementalDependency[]
   readonly hazards: readonly EnvDriftHazard[]
   readonly unresolved: readonly EnvUnresolvedEvidence[]
   readonly truncated: boolean
@@ -192,6 +217,8 @@ export interface CompareEnvironmentClosureOptions {
   readonly rootUdoType: StudioUdoType
   readonly rootOmwObjectName: string
   readonly maxDepth?: number | undefined
+  /** Verified source edges. Only complete-forward evidence can replace missing source coverage. */
+  readonly supplementalDependencies?: readonly EnvSupplementalDependency[] | undefined
   readonly generatedAt?: string | undefined
   /** When true, missing-in-target objects and unshared PD sources fail `readyToPromote` closed. */
   readonly strictReadiness?: boolean | undefined
@@ -232,6 +259,94 @@ type Identity = Pick<UdoSnapshotRecord, 'udoType' | 'omwObjectName'>
 
 function objectKey(object: Identity): string {
   return `${object.udoType}:${object.omwObjectName}`
+}
+
+function nonblank(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+function dependencyNode(value: unknown): EnvDependencyNode {
+  if (!isPlainRecord(value)) {
+    throw new TypeError('Supply a dependency object with a type and an ID.')
+  }
+  const { udoType, omwObjectName } = value
+  const component = STUDIO_COMPONENTS.find((entry) => entry.udoType === udoType)
+  if (!component || !nonblank(omwObjectName)) {
+    throw new TypeError('Supply a valid Studio object type and a nonblank object ID.')
+  }
+  return { udoType: component.udoType, omwObjectName }
+}
+
+const isoTimestamp =
+  /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$/
+
+function verifiedTimestamp(value: unknown): value is string {
+  if (!nonblank(value) || !isoTimestamp.test(value)) {
+    return false
+  }
+  const day = value.slice(0, 10)
+  return Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day)
+}
+
+function parseSupplement(value: unknown): EnvSupplementalDependency {
+  if (!isPlainRecord(value)) {
+    throw new TypeError('Supply a dependency with verification details.')
+  }
+  const { source, verifiedBy, verifiedAt, scope, sourceFingerprint } = value
+  if (!nonblank(source) || !nonblank(verifiedBy) || !verifiedTimestamp(verifiedAt)) {
+    throw new TypeError('Supply the dependency source, verifier and ISO verification timestamp.')
+  }
+  const edge = {
+    from: dependencyNode(value.from),
+    to: dependencyNode(value.to),
+    source,
+    verifiedBy,
+    verifiedAt,
+  }
+  if (scope === 'edge' && sourceFingerprint === undefined) {
+    return { ...edge, scope }
+  }
+  if ((scope !== 'edge' && scope !== 'complete-forward') || !nonblank(sourceFingerprint)) {
+    throw new TypeError('Check the dependency scope and source fingerprint.')
+  }
+  return { ...edge, scope, sourceFingerprint }
+}
+
+type Supplements = Map<string, [EnvSupplementalDependency, ...EnvSupplementalDependency[]]>
+
+function groupSupplements(values: unknown = []): Supplements {
+  if (!Array.isArray(values)) {
+    throw new TypeError('Supply supplemental dependencies as an array.')
+  }
+  const groups: Supplements = new Map()
+  for (const value of values) {
+    const edge = parseSupplement(value)
+    const key = objectKey(edge.from)
+    const group = groups.get(key)
+    if (!group) {
+      groups.set(key, [edge])
+      continue
+    }
+    const [first] = group
+    if (first.scope !== edge.scope || first.sourceFingerprint !== edge.sourceFingerprint) {
+      throw new TypeError(
+        `Use the same scope and source fingerprint for every dependency from ${key}.`,
+      )
+    }
+    group.push(edge)
+  }
+  return groups
+}
+
+function reportUnreached(groups: Supplements, hazards: EnvDriftHazard[]): void {
+  for (const [key, edges] of groups) {
+    hazards.push({
+      severity: 'warning',
+      code: 'ENV_SUPPLEMENT_UNREACHED',
+      udoName: edges[0].from.omwObjectName,
+      message: `The source comparison did not reach ${key}. Check the supplied dependency list.`,
+    })
+  }
 }
 
 function sameIdentity(a: Identity, b: Identity): boolean {
@@ -619,6 +734,7 @@ interface Traversal {
   readonly hazards: EnvDriftHazard[]
   readonly unresolved: EnvUnresolvedEvidence[]
   readonly notices: string[]
+  readonly supplementedEdges: EnvSupplementalDependency[]
   edges: number
 }
 
@@ -656,7 +772,6 @@ const LEAF_FAMILIES: ReadonlySet<StudioComponentId> = new Set([
   'form_request',
   'data_request',
   'rule',
-  'logic_extension',
   'report',
   'message',
   'connection',
@@ -689,27 +804,192 @@ function addForwardEdge(
   })
 }
 
+const isEmptyLoop = (val: unknown, allowBool: boolean): boolean =>
+  val === undefined ||
+  val === null ||
+  (allowBool && typeof val === 'boolean') ||
+  (Array.isArray(val) && val.length === 0)
+
+function optStr(meta: Readonly<Record<string, unknown>>, key: string): string | undefined {
+  const raw = meta[key]
+  if (raw === undefined || raw === null) {
+    return ''
+  }
+  return typeof raw === 'string' ? raw.trim() : undefined
+}
+
+function mergeIds(a: string | undefined, b: string | undefined): string | undefined {
+  if (a === undefined || b === undefined || (a !== '' && b !== '' && a !== b)) {
+    return undefined
+  }
+  return a || b
+}
+
 function validSteps(rows: unknown): rows is unknown[] {
   return (
     Array.isArray(rows) &&
     rows.every(
       (row: unknown) =>
         isPlainRecord(row) &&
+        isEmptyLoop(row.whileActions, false) &&
+        isEmptyLoop(row.whileLoop, true) &&
+        (row.udoName === undefined ||
+          row.omwObjectName === undefined ||
+          row.udoName === row.omwObjectName) &&
         (row.trueActions === undefined || validSteps(row.trueActions)) &&
         (row.falseActions === undefined || validSteps(row.falseActions)),
     )
   )
 }
 
+const HANDLER_ID_KEYS = new Set(['omwObjectName', 'udoName', 'name'])
+
+function extractHandlerRecordId(val: Record<string, unknown>): string | undefined {
+  const id = mergeIds(optStr(val, 'omwObjectName'), optStr(val, 'udoName'))
+  const name = optStr(val, 'name')
+  if (id === undefined || name === undefined) {
+    return undefined
+  }
+  if (id || name) {
+    return id || name
+  }
+  return Object.keys(val).some((k) => !HANDLER_ID_KEYS.has(k)) ? undefined : ''
+}
+
+function extractHandlerId(val: unknown): string | undefined {
+  if (val === undefined || val === null) {
+    return ''
+  }
+  if (typeof val === 'string') {
+    return val.trim()
+  }
+  return isPlainRecord(val) ? extractHandlerRecordId(val) : undefined
+}
+
+function collectSingleRawStepHandler(
+  row: Record<string, unknown>,
+  edges: UdoDependencyRef[],
+  seen: Set<string>,
+): boolean {
+  const handlerId = mergeIds(
+    extractHandlerId(row.errorHandler),
+    extractHandlerId(row.exceptionProcess),
+  )
+  const rawType = row.exceptionProcessType
+  if (
+    handlerId === undefined ||
+    (rawType !== undefined && rawType !== null && typeof rawType !== 'string')
+  ) {
+    return false
+  }
+  const typeCode = typeof rawType === 'string' ? rawType.trim().toUpperCase() : ''
+  if (handlerId === '') {
+    return typeCode === '' || typeCode === 'NONE'
+  }
+  const comp = STUDIO_COMPONENTS.find((entry) => entry.udoType === typeCode)
+  if (!comp) {
+    return false
+  }
+  addForwardEdge(edges, seen, handlerId, comp.udoType)
+  return true
+}
+
+function collectRawStepHandlers(
+  rows: readonly unknown[],
+  edges: UdoDependencyRef[],
+  seen: Set<string>,
+): boolean {
+  return rows.every(
+    (row) =>
+      isPlainRecord(row) &&
+      collectSingleRawStepHandler(row, edges, seen) &&
+      (!Array.isArray(row.trueActions) || collectRawStepHandlers(row.trueActions, edges, seen)) &&
+      (!Array.isArray(row.falseActions) || collectRawStepHandlers(row.falseActions, edges, seen)),
+  )
+}
+
+function addScheduleEdge(
+  meta: Readonly<Record<string, unknown>>,
+  edges: UdoDependencyRef[],
+  seen: Set<string>,
+): boolean {
+  const udo = optStr(meta, 'scheduleUDOName')
+  const name = optStr(meta, 'scheduleName')
+  if (udo === undefined || name === undefined || (udo === '' && name !== '')) {
+    return false
+  }
+  addForwardEdge(edges, seen, udo, 'SCHEDULE')
+  return true
+}
+
+const ALL_DEP_KEYS = [
+  'orchestrationSteps',
+  'steps',
+  'lexDefinition',
+  'statements',
+  'serviceRequestSteps',
+  'connectorRequest',
+  'connectionKey',
+  'connectionName',
+  'endpointOMWObjectName',
+  'orchestrationName',
+  'scheduleUDOName',
+  'scheduleName',
+  'watchlistUDOName',
+  'watchlistName',
+  'watchlist',
+  'watchlistRequest',
+  'ruleUDOName',
+  'ruleObjectName',
+  'ruleName',
+  'inputOrchestration',
+  'workflowTasks',
+  'tasks',
+  'exceptionProcess',
+  'errorHandler',
+  'whileActions',
+  'whileLoop',
+] as const
+
+const hasNonEmptyDep = (val: unknown): boolean =>
+  val !== undefined &&
+  val !== null &&
+  val !== false &&
+  !(typeof val === 'string' && val.trim() === '') &&
+  !(Array.isArray(val) && val.length === 0)
+
+function hasUnexpectedDeps(
+  meta: Readonly<Record<string, unknown>>,
+  allowed: ReadonlySet<string>,
+): boolean {
+  return ALL_DEP_KEYS.some((k) => !allowed.has(k) && hasNonEmptyDep(meta[k]))
+}
+
+const ORCH_ALLOWED = new Set([
+  'orchestrationSteps',
+  'steps',
+  'scheduleUDOName',
+  'scheduleName',
+  'exceptionProcess',
+  'errorHandler',
+  'whileActions',
+  'whileLoop',
+])
+
 function deriveOrchestrationForwardDeps(
   record: UdoSnapshotRecord,
 ): readonly UdoDependencyRef[] | undefined {
-  const { orchestrationSteps, steps } = record.metaData
+  const { orchestrationSteps, steps, whileActions, whileLoop } = record.metaData
   const raw =
     orchestrationSteps !== undefined && steps !== undefined
       ? undefined
       : (orchestrationSteps ?? steps)
-  if (!validSteps(raw)) {
+  if (
+    hasUnexpectedDeps(record.metaData, ORCH_ALLOWED) ||
+    !validSteps(raw) ||
+    !isEmptyLoop(whileActions, false) ||
+    !isEmptyLoop(whileLoop, true)
+  ) {
     return undefined
   }
   const doc = parseOrchestrationMetadata(record.metaData, record)
@@ -728,7 +1008,15 @@ function deriveOrchestrationForwardDeps(
     const desc = findComponentDescriptor(spec.componentId)
     addForwardEdge(edges, seen, step.udoName, desc.udoType, desc.udoSubtype, step.name)
   })
-  return opaque ? undefined : edges
+  if (
+    opaque ||
+    !collectSingleRawStepHandler(record.metaData, edges, seen) ||
+    !collectRawStepHandlers(raw, edges, seen) ||
+    !addScheduleEdge(record.metaData, edges, seen)
+  ) {
+    return undefined
+  }
+  return edges
 }
 
 function readOptionalMetaString(
@@ -743,13 +1031,15 @@ function readOptionalMetaString(
   return undefined
 }
 
+const WORKFLOW_ALLOWED = new Set(['workflowTasks', 'tasks'])
+
 function deriveWorkflowForwardDeps(
   meta: Readonly<Record<string, unknown>>,
 ): readonly UdoDependencyRef[] | undefined {
   const { workflowTasks, tasks } = meta
   const rawTasks =
     workflowTasks !== undefined && tasks !== undefined ? undefined : (workflowTasks ?? tasks)
-  if (!Array.isArray(rawTasks)) {
+  if (hasUnexpectedDeps(meta, WORKFLOW_ALLOWED) || !Array.isArray(rawTasks)) {
     return undefined
   }
   const edges: UdoDependencyRef[] = []
@@ -764,6 +1054,208 @@ function deriveWorkflowForwardDeps(
   return edges
 }
 
+const EXTERNAL_CONNECTOR_TYPES = new Set(['rest', 'ftp', 'database', 'openApi'])
+const CONN_REQ_ALLOWED = new Set([
+  'connectionName',
+  'connectionKey',
+  'endpointOMWObjectName',
+  'orchestrationName',
+])
+const CONN_STEP_ALLOWED = new Set([...CONN_REQ_ALLOWED, 'connectorRequest'])
+const CONN_ALLOWED = new Set([...CONN_STEP_ALLOWED, 'serviceRequestSteps'])
+const NTF_ALLOWED = new Set([
+  'scheduleUDOName',
+  'scheduleName',
+  'watchlistUDOName',
+  'watchlistName',
+  'watchlist',
+  'watchlistRequest',
+  'ruleUDOName',
+  'ruleObjectName',
+  'ruleName',
+  'inputOrchestration',
+])
+const SCHEDULE_ALLOWED = new Set(['orchestrationName'])
+const SREQ_LEAF_FAMILIES: ReadonlySet<StudioComponentId> = new Set([
+  'form_request',
+  'data_request',
+  'report',
+  'message',
+  'watchlist_request',
+  'attachment_request',
+])
+const EMPTY_ALLOWED: ReadonlySet<string> = new Set()
+const WL_STEP_ALLOWED = new Set(['watchlistRequest', 'watchlistName'])
+
+function addConnectorRequestBlock(
+  owner: Readonly<Record<string, unknown>>,
+  blocks: Readonly<Record<string, unknown>>[],
+): boolean {
+  if (!hasNonEmptyDep(owner.connectorRequest)) {
+    return true
+  }
+  if (
+    !isPlainRecord(owner.connectorRequest) ||
+    hasUnexpectedDeps(owner.connectorRequest, CONN_REQ_ALLOWED)
+  ) {
+    return false
+  }
+  blocks.push(owner.connectorRequest)
+  return true
+}
+
+function collectConnectorBlocks(
+  meta: Readonly<Record<string, unknown>>,
+): readonly Readonly<Record<string, unknown>>[] | undefined {
+  const blocks: Readonly<Record<string, unknown>>[] = [meta]
+  if (hasUnexpectedDeps(meta, CONN_ALLOWED) || !addConnectorRequestBlock(meta, blocks)) {
+    return undefined
+  }
+  if (!hasNonEmptyDep(meta.serviceRequestSteps)) {
+    return blocks
+  }
+  const srSteps = meta.serviceRequestSteps
+  if (!Array.isArray(srSteps) || srSteps.length > 1 || !isPlainRecord(srSteps[0])) {
+    return undefined
+  }
+  const row = srSteps[0]
+  if (hasUnexpectedDeps(row, CONN_STEP_ALLOWED)) {
+    return undefined
+  }
+  blocks.push(row)
+  return addConnectorRequestBlock(row, blocks) ? blocks : undefined
+}
+
+function mergeBlockIds(
+  blocks: readonly Readonly<Record<string, unknown>>[],
+  keys: readonly string[],
+  initial: string,
+): string | undefined {
+  let acc: string | undefined = initial
+  for (const block of blocks) {
+    for (const key of keys) {
+      acc = mergeIds(acc, optStr(block, key))
+    }
+  }
+  return acc
+}
+
+function deriveConnectorForwardDeps(
+  doc: Extract<ReturnType<typeof parseComponentDocument>, { kind: 'connector' }>,
+  meta: Readonly<Record<string, unknown>>,
+): readonly UdoDependencyRef[] | undefined {
+  const blocks = collectConnectorBlocks(meta)
+  if (!blocks) {
+    return undefined
+  }
+  const connId = mergeBlockIds(
+    blocks,
+    ['connectionName', 'connectionKey'],
+    doc.connectionName.trim(),
+  )
+  const targetOrch = mergeBlockIds(
+    blocks,
+    ['endpointOMWObjectName', 'orchestrationName'],
+    doc.endpointOMWObjectName?.trim() ?? '',
+  )
+  const externalOk =
+    EXTERNAL_CONNECTOR_TYPES.has(doc.connectorType ?? '') || doc.endpointPath.trim() === ''
+  const modeOk =
+    doc.connectorType === 'orchestration' ? targetOrch !== '' : targetOrch === '' && externalOk
+  if (!connId || targetOrch === undefined || !modeOk) {
+    return undefined
+  }
+  const edges: UdoDependencyRef[] = []
+  const seen = new Set<string>()
+  addForwardEdge(edges, seen, connId, 'CONNECTIONS', 'CONNECTION')
+  addForwardEdge(edges, seen, targetOrch, 'ORCH')
+  return edges
+}
+
+function deriveNotificationForwardDeps(
+  meta: Readonly<Record<string, unknown>>,
+): readonly UdoDependencyRef[] | undefined {
+  if (hasUnexpectedDeps(meta, NTF_ALLOWED)) {
+    return undefined
+  }
+  const edges: UdoDependencyRef[] = []
+  const seen = new Set<string>()
+  const [wlUdo, wlName, wl, r1, r2, rName, orch] = [
+    'watchlistUDOName',
+    'watchlistName',
+    'watchlist',
+    'ruleUDOName',
+    'ruleObjectName',
+    'ruleName',
+    'inputOrchestration',
+  ].map((k) => optStr(meta, k))
+  const wlReq = extractHandlerId(meta.watchlistRequest)
+  const ruleId = mergeIds(r1, r2)
+  if (
+    !addScheduleEdge(meta, edges, seen) ||
+    [wlUdo, wlName, wl, wlReq, ruleId, rName, orch].includes(undefined) ||
+    (!ruleId && rName !== '')
+  ) {
+    return undefined
+  }
+  for (const id of [wlUdo || wlName, wl, wlReq]) {
+    addForwardEdge(edges, seen, id, 'SREQ', 'WATCHLIST_REQUEST')
+  }
+  addForwardEdge(edges, seen, ruleId, 'RULE')
+  addForwardEdge(edges, seen, orch, 'ORCH')
+  return edges
+}
+
+function isOwnWatchlistPayload(record: UdoSnapshotRecord, raw: unknown): boolean {
+  if (raw === undefined || raw === null) {
+    return true
+  }
+  if (!isPlainRecord(raw)) {
+    return false
+  }
+  const omw = optStr(raw, 'omwObjectName')
+  const name = optStr(raw, 'name')
+  return (
+    omw !== undefined &&
+    name !== undefined &&
+    (omw === '' || omw === record.omwObjectName) &&
+    (name === '' || name === record.name || name === record.omwObjectName)
+  )
+}
+
+function deriveLeafForwardDeps(
+  record: UdoSnapshotRecord,
+  family: StudioComponentId,
+): readonly UdoDependencyRef[] | undefined {
+  const isSreq = SREQ_LEAF_FAMILIES.has(family)
+  const isWl = family === 'watchlist_request'
+  const rootAllowed = new Set<string>([
+    ...(isSreq ? ['serviceRequestSteps'] : []),
+    ...(isWl ? ['watchlistRequest', 'watchlistName'] : []),
+    ...(family === 'connection' ? ['connectionName'] : []),
+  ])
+  if (
+    hasUnexpectedDeps(record.metaData, rootAllowed) ||
+    (isWl && !isOwnWatchlistPayload(record, record.metaData.watchlistRequest))
+  ) {
+    return undefined
+  }
+  if (!isSreq || !hasNonEmptyDep(record.metaData.serviceRequestSteps)) {
+    return []
+  }
+  const srSteps = record.metaData.serviceRequestSteps
+  const rowAllowed = isWl ? WL_STEP_ALLOWED : EMPTY_ALLOWED
+  const valid =
+    Array.isArray(srSteps) &&
+    srSteps.every(
+      (row) =>
+        isPlainRecord(row) &&
+        !hasUnexpectedDeps(row, rowAllowed) &&
+        (!isWl || isOwnWatchlistPayload(record, row.watchlistRequest)),
+    )
+  return valid ? [] : undefined
+}
+
 function deriveForwardDependenciesFromUdo(
   record: UdoSnapshotRecord,
   hintSubtype?: string,
@@ -776,7 +1268,7 @@ function deriveForwardDependenciesFromUdo(
     return deriveOrchestrationForwardDeps(record)
   }
   if (LEAF_FAMILIES.has(family)) {
-    return []
+    return deriveLeafForwardDeps(record, family)
   }
   if (family === 'workflow') {
     return deriveWorkflowForwardDeps(record.metaData)
@@ -785,21 +1277,14 @@ function deriveForwardDependenciesFromUdo(
   const seen = new Set<string>()
   const doc = parseComponentDocument(family, record.metaData, record.name)
   if (doc.kind === 'connector') {
-    addForwardEdge(edges, seen, doc.connectionName, 'CONNECTIONS', 'CONNECTION')
-    if (doc.connectorType === 'orchestration') {
-      addForwardEdge(edges, seen, doc.endpointOMWObjectName, 'ORCH')
-    }
-    return edges
+    return deriveConnectorForwardDeps(doc, record.metaData)
   }
   if (doc.kind === 'notification') {
-    addForwardEdge(edges, seen, doc.scheduleUDOName, 'SCHEDULE')
-    const wl = readOptionalMetaString(record.metaData, ['watchlistUDOName', 'watchlistName'])
-    addForwardEdge(edges, seen, wl, 'SREQ', 'WATCHLIST_REQUEST')
-    return edges
+    return deriveNotificationForwardDeps(record.metaData)
   }
-  if (doc.kind === 'schedule') {
+  if (doc.kind === 'schedule' && !hasUnexpectedDeps(record.metaData, SCHEDULE_ALLOWED)) {
     addForwardEdge(edges, seen, doc.orchestrationName, 'ORCH')
-    return edges
+    return edges.length > 0 ? edges : undefined
   }
   return undefined
 }
@@ -819,10 +1304,49 @@ async function readUdoCached(
   return result
 }
 
+async function verifySupplements(
+  client: EnvCompareSource,
+  node: ClosureNode,
+  cache: Map<string, ReadResult>,
+  groups: Supplements | undefined,
+  incomplete: (hazard: EnvDriftHazard) => void,
+): Promise<{
+  edges: readonly EnvSupplementalDependency[]
+  derived?: ReadonlyMap<string, UdoDependencyRef>
+}> {
+  const key = objectKey(node)
+  const edges = groups?.get(key) ?? []
+  groups?.delete(key)
+  const first = edges[0]
+  if (first?.scope !== 'complete-forward') {
+    return { edges }
+  }
+  const read = await readUdoCached(client, node, cache)
+  if (
+    read.status === 'found' &&
+    computeSourceFingerprint(read.record.metaData) === first.sourceFingerprint
+  ) {
+    const derived = deriveForwardDependenciesFromUdo(read.record, node.udoSubtype)
+    const supplied = new Set(edges.map((edge) => objectKey(edge.to)))
+    if (derived?.every((dep) => supplied.has(objectKey(dep)))) {
+      return { edges, derived: new Map(derived.map((dep) => [objectKey(dep), dep])) }
+    }
+  }
+  incomplete(
+    failure(
+      node,
+      'ENV_SUPPLEMENT_REJECTED',
+      `Could not verify all dependencies for ${key} in ${client.environment}. Check the source version and dependency list.`,
+    ),
+  )
+  return { edges: [] }
+}
+
 async function resolveReverseDependencyFallback(
   client: EnvCompareSource,
   node: ClosureNode,
   items: readonly UdoDependencyRef[],
+  edgeOnly: boolean,
   cache: Map<string, ReadResult>,
   incomplete: (hazard: EnvDriftHazard) => void,
 ): Promise<readonly UdoDependencyRef[]> {
@@ -834,16 +1358,23 @@ async function resolveReverseDependencyFallback(
     read.status === 'found'
       ? deriveForwardDependenciesFromUdo(read.record, node.udoSubtype)
       : undefined
-  if (derived !== undefined) {
-    return derived.length > 0 ? [...items, ...derived] : items
+  if (edgeOnly || derived === undefined) {
+    incomplete(reverseOnlyHazard(client.environment, node))
   }
-  incomplete(reverseOnlyHazard(client.environment, node))
-  return items
+  return derived?.length ? [...items, ...derived] : items
+}
+
+function needsForwardMetadata(
+  items: readonly UdoDependencyRef[],
+  direction: StudioReadCoverage['direction'],
+): boolean {
+  return (direction !== 'forward' && direction !== 'both') || hasReverseOnlyItems(items, direction)
 }
 
 async function readDependencies(
   client: EnvCompareSource,
   node: ClosureNode,
+  scope: EnvSupplementalDependency['scope'] | undefined,
   cache: Map<string, ReadResult>,
   incomplete: (hazard: EnvDriftHazard) => void,
 ): Promise<readonly UdoDependencyRef[]> {
@@ -863,6 +1394,9 @@ async function readDependencies(
       return items
     }
     const { items, coverage } = await client.getDependenciesWithCoverage(type, node.omwObjectName)
+    if (scope === 'complete-forward') {
+      return items
+    }
     if ((coverage.status !== 'ok' && coverage.status !== 'empty') || coverage.skippedCount > 0) {
       const kind = ['denied', 'timeout', 'unreachable'].includes(coverage.status)
         ? classifyFailureKind(coverage.status)
@@ -877,11 +1411,15 @@ async function readDependencies(
       )
       return items
     }
-    if (
-      (coverage.direction !== 'forward' && coverage.direction !== 'both') ||
-      hasReverseOnlyItems(items, coverage.direction)
-    ) {
-      return await resolveReverseDependencyFallback(client, node, items, cache, incomplete)
+    if (needsForwardMetadata(items, coverage.direction)) {
+      return await resolveReverseDependencyFallback(
+        client,
+        node,
+        items,
+        scope === 'edge',
+        cache,
+        incomplete,
+      )
     }
     return items
   } catch (error) {
@@ -901,6 +1439,7 @@ async function collectClosureNodes(
   root: ClosureNode,
   cache: Map<string, ReadResult>,
   traversal: Traversal,
+  groups?: Supplements,
 ): Promise<ReadonlySet<string>> {
   const { nodes, maxDepth } = traversal
   const visited = new Set([objectKey(root)])
@@ -914,33 +1453,59 @@ async function collectClosureNodes(
         : hazard.message,
     )
   }
+
   for (const node of queue) {
-    const deps = await readDependencies(client, node, cache, (h) => incomplete(node, h))
-    for (const dep of deps) {
-      if (++traversal.edges > MAX_EDGES) {
-        incomplete(node, limitReached(node, 'dependency'))
-        return visited
+    const block = (hazard: EnvDriftHazard) => incomplete(node, hazard)
+    const { edges, derived } = await verifySupplements(client, node, cache, groups, block)
+    const scope = edges[0]?.scope
+    const deps = await readDependencies(client, node, scope, cache, (hazard) => {
+      if (scope !== 'complete-forward') {
+        block(hazard)
       }
-      if (dep.direction !== 'uses') {
-        continue
+    })
+    function visit(dep: ClosureNode | undefined): boolean {
+      if (++traversal.edges > MAX_EDGES) {
+        block(limitReached(node, 'dependency'))
+        return false
+      }
+      if (!dep) {
+        return true
       }
       const key = objectKey(dep)
       if (visited.has(key)) {
-        continue
+        return true
       }
       if (node.depth >= maxDepth || (!nodes.has(key) && nodes.size >= MAX_NODES)) {
         const limit = node.depth >= maxDepth ? 'depth' : 'object'
-        incomplete(node, limitReached(node, limit))
-        return visited
+        block(limitReached(node, limit))
+        return false
       }
       visited.add(key)
       nodes.set(key, dep)
+      const udoSubtype = dep.udoSubtype ?? derived?.get(key)?.udoSubtype
       queue.push({
         udoType: dep.udoType,
         omwObjectName: dep.omwObjectName,
-        ...(dep.udoSubtype ? { udoSubtype: dep.udoSubtype } : {}),
+        udoSubtype,
         depth: node.depth + 1,
       })
+      return true
+    }
+    for (const dep of deps) {
+      if (!visit(dep.direction === 'uses' ? dep : undefined)) {
+        return visited
+      }
+    }
+    const seenApplied = new Set<string>()
+    for (const edge of edges) {
+      if (!visit(edge.to)) {
+        return visited
+      }
+      const dedupKey = `${objectKey(edge.from)}->${objectKey(edge.to)}|${edge.scope}|${edge.source}|${edge.verifiedBy}|${edge.verifiedAt}|${edge.sourceFingerprint ?? ''}`
+      if (!seenApplied.has(dedupKey)) {
+        seenApplied.add(dedupKey)
+        traversal.supplementedEdges.push(edge)
+      }
     }
   }
   return visited
@@ -1052,13 +1617,16 @@ export async function compareEnvironmentClosure(
     maxDepth: comparisonDepth(options.maxDepth),
     nodes: new Map([[objectKey(root), root]]),
     edges: 0,
+    supplementedEdges: [],
     hazards,
     notices: truncationNotices,
     unresolved: [],
   }
   const sourceCache = new Map<string, ReadResult>()
   const targetCache = sourceClient === targetClient ? sourceCache : new Map<string, ReadResult>()
-  const required = await collectClosureNodes(sourceClient, root, sourceCache, traversal)
+  const groups = groupSupplements(options.supplementalDependencies)
+  const required = await collectClosureNodes(sourceClient, root, sourceCache, traversal, groups)
+  reportUnreached(groups, hazards)
   if (sourceClient !== targetClient && traversal.edges <= MAX_EDGES) {
     await collectClosureNodes(targetClient, root, targetCache, traversal)
   }
@@ -1117,6 +1685,7 @@ export async function compareEnvironmentClosure(
     truncationNotices,
     readyToPromote,
     unresolved: traversal.unresolved,
+    supplementedEdges: traversal.supplementedEdges,
     manifest: {
       status: manifestStatus(readyToPromote),
       generatedAt: options.generatedAt ?? new Date().toISOString(),

@@ -1931,6 +1931,34 @@
             "name": "refuses to infer a complete closure from malformed or unbound steps and tasks"
           },
           {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "traverses verified edges without clearing source coverage errors"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "substitutes fingerprinted coverage for all nested references while preserving reported edges"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "retains the verified step subtype for downstream reverse-only reads"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "rejects stale, incomplete, opaque, unbound and ambiguous forward evidence as a set"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "keeps target coverage errors and warns for evidence reached only in the target"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "rejects malformed or contradictory supplemental evidence before any environment read"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/env-compare.test.ts",
+            "name": "counts supplemental edges against closure limits and reports only applied edges"
+          },
+          {
             "file": "packages/jde-orchestrator/src/gc12-live-not-found.test.ts",
             "name": "rejects ambiguous HTTP 200 and 404 absence claims including returned records"
           },

@@ -317,6 +317,7 @@ describe('GC-12.3: Versioned OverlayPolicy drift classification', () => {
       rootOmwObjectName: 'ORCH_SYNC',
       truncated: false,
       truncationNotices: [],
+      supplementedEdges: [],
       hazards: [],
       unresolved: [],
       readyToPromote: true,

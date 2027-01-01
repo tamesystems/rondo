@@ -96,6 +96,7 @@ export interface CompareEnvironmentClosureOptions {
     // (undocumented)
     readonly sourceClient: EnvCompareSource;
     readonly strictReadiness?: boolean | undefined;
+    readonly supplementalDependencies?: readonly EnvSupplementalDependency[] | undefined;
     // (undocumented)
     readonly targetClient: EnvCompareSource;
 }
@@ -406,6 +407,7 @@ export interface EnvComparisonReport {
     readonly rootOmwObjectName: string;
     // (undocumented)
     readonly sourceEnv: string;
+    readonly supplementedEdges: readonly EnvSupplementalDependency[];
     // (undocumented)
     readonly targetEnv: string;
     // (undocumented)
@@ -414,6 +416,14 @@ export interface EnvComparisonReport {
     readonly truncationNotices: readonly string[];
     // (undocumented)
     readonly unresolved: readonly EnvUnresolvedEvidence[];
+}
+
+// @public
+export interface EnvDependencyNode {
+    // (undocumented)
+    readonly omwObjectName: string;
+    // (undocumented)
+    readonly udoType: StudioUdoType;
 }
 
 // @public
@@ -438,6 +448,21 @@ export interface EnvDriftHazard {
     // (undocumented)
     readonly udoName: string;
 }
+
+// @public
+export type EnvSupplementalDependency = {
+    readonly from: EnvDependencyNode;
+    readonly to: EnvDependencyNode;
+    readonly source: string;
+    readonly verifiedBy: string;
+    readonly verifiedAt: string;
+} & ({
+    readonly scope: "edge";
+    readonly sourceFingerprint?: string | undefined;
+} | {
+    readonly scope: "complete-forward";
+    readonly sourceFingerprint: string;
+});
 
 // @public
 export type EnvUdoDiffStatus = "identical" | "modified" | "missing_in_target" | "missing_in_source" | "unverified";

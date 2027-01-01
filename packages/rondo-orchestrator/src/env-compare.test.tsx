@@ -3,6 +3,14 @@ import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import {
+  computeSourceFingerprint,
+  type EnvCompareSource,
+  type StudioComponentId,
+  type StudioUdoType,
+  type UdoSnapshotRecord,
+} from '@tamesystems/jde-orchestrator'
+import { effectsOf } from './effects.ts'
+import {
   compareEnvironmentClosure,
   connectLiveTargetEnvClient,
   createOfflineStudioClient,
@@ -855,4 +863,569 @@ it('distinguishes sample dependency coverage from snapshots without a dependency
   expect(report.truncated).toBe(true)
   expect(report.readyToPromote).toBe(false)
   expect(report.truncationNotices).toContainEqual(expect.stringContaining('snapshot'))
+})
+
+it('R10.6 parity: family × edge-field matrix guarantees every effectsOf dependency edge is derived or fails closed, with passing controls for standard SREQ leaves', async () => {
+  interface FamilyFixture {
+    readonly family: StudioComponentId
+    readonly udoType: StudioUdoType
+    readonly udoSubtype?: string
+    readonly baseMeta: Record<string, unknown>
+    readonly baseSupplied?: { readonly udoType: StudioUdoType; readonly omwObjectName: string }
+  }
+
+  const families: readonly FamilyFixture[] = [
+    {
+      family: 'orchestration',
+      udoType: 'ORCH',
+      baseMeta: { steps: [{ type: 'Rule', omwObjectName: 'R_OK' }] },
+      baseSupplied: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+    {
+      family: 'notification',
+      udoType: 'NTF',
+      baseMeta: { scheduleUDOName: 'SCH_OK', orchestrationSteps: [] },
+      baseSupplied: { udoType: 'SCHEDULE', omwObjectName: 'SCH_OK' },
+    },
+    {
+      family: 'connector',
+      udoType: 'SREQ',
+      udoSubtype: 'CONNECTOR',
+      baseMeta: { connectionName: 'CONN_OK', connectorType: 'rest', endpointPath: '/v1/items' },
+      baseSupplied: { udoType: 'CONNECTIONS', omwObjectName: 'CONN_OK' },
+    },
+    {
+      family: 'schedule',
+      udoType: 'SCHEDULE',
+      baseMeta: { orchestrationName: 'ORCH_OK' },
+      baseSupplied: { udoType: 'ORCH', omwObjectName: 'ORCH_OK' },
+    },
+    {
+      family: 'workflow',
+      udoType: 'WORKFLOW',
+      baseMeta: { workflowTasks: [{ orchestrationName: 'ORCH_OK' }] },
+      baseSupplied: { udoType: 'ORCH', omwObjectName: 'ORCH_OK' },
+    },
+    {
+      family: 'logic_extension',
+      udoType: 'LEX',
+      baseMeta: { statements: [] },
+      baseSupplied: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+    {
+      family: 'data_request',
+      udoType: 'SREQ',
+      udoSubtype: 'DATA_REQUEST',
+      baseMeta: { serviceRequestSteps: [{ dataRequest: { tableName: 'F0101' } }] },
+      baseSupplied: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+    {
+      family: 'report',
+      udoType: 'SREQ',
+      udoSubtype: 'REPORT',
+      baseMeta: { serviceRequestSteps: [{ launchUBERequest: { reportName: 'R014021' } }] },
+      baseSupplied: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+    {
+      family: 'form_request',
+      udoType: 'SREQ',
+      udoSubtype: 'FORM_REQUEST',
+      baseMeta: { serviceRequestSteps: [{ appOID: 'P4101', formActions: [] }] },
+      baseSupplied: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+    {
+      family: 'message',
+      udoType: 'SREQ',
+      udoSubtype: 'MESSAGE',
+      baseMeta: { serviceRequestSteps: [{ messageRequest: { messageSubject: 'Alert' } }] },
+      baseSupplied: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+    {
+      family: 'watchlist_request',
+      udoType: 'SREQ',
+      udoSubtype: 'WATCHLISTS',
+      baseMeta: { serviceRequestSteps: [{ watchlistRequest: { query: 'F41021' } }] },
+      baseSupplied: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+  ]
+
+  const edgeMutations: readonly {
+    readonly label: string
+    readonly patch: Record<string, unknown>
+  }[] = [
+    {
+      label: 'steps orchestration edge',
+      patch: { steps: [{ type: 'Orchestration', omwObjectName: 'ORCH_GONE' }] },
+    },
+    {
+      label: 'orchestrationSteps edge',
+      patch: { orchestrationSteps: [{ type: 'Orchestration', omwObjectName: 'ORCH_GONE' }] },
+    },
+    {
+      label: 'step errorHandler',
+      patch: {
+        steps: [
+          {
+            type: 'Rule',
+            omwObjectName: 'R_OK',
+            exceptionProcessType: 'NTF',
+            errorHandler: 'NTF_GONE',
+          },
+        ],
+      },
+    },
+    {
+      label: 'step whileLoop array',
+      patch: {
+        steps: [
+          {
+            type: 'Rule',
+            omwObjectName: 'R_OK',
+            whileLoop: [{ type: 'Orchestration', omwObjectName: 'ORCH_GONE' }],
+          },
+        ],
+      },
+    },
+    {
+      label: 'step whileActions array',
+      patch: {
+        steps: [
+          {
+            type: 'Rule',
+            omwObjectName: 'R_OK',
+            whileActions: [{ type: 'Orchestration', omwObjectName: 'ORCH_GONE' }],
+          },
+        ],
+      },
+    },
+    { label: 'scheduleUDOName', patch: { scheduleUDOName: 'SCH_GONE' } },
+    { label: 'scheduleName', patch: { scheduleName: 'SCH_GONE' } },
+    { label: 'inputOrchestration', patch: { inputOrchestration: 'ORCH_GONE' } },
+    { label: 'watchlistRequest', patch: { watchlistRequest: { omwObjectName: 'WL_GONE' } } },
+    { label: 'watchlist string', patch: { watchlist: 'WL_GONE' } },
+    { label: 'connectionName', patch: { connectionName: 'CONN_GONE' } },
+    { label: 'workflowTasks', patch: { workflowTasks: [{ orchestrationName: 'ORCH_GONE' }] } },
+    {
+      label: 'statements lex-call',
+      patch: { statements: [{ kind: 'orchestration', omwObjectName: 'ORCH_GONE' }] },
+    },
+    {
+      label: 'second serviceRequestSteps row',
+      patch: {
+        serviceRequestSteps: [
+          { connectorRequest: { connectionName: 'CONN_OK', connectorType: 'rest' } },
+          { inputOrchestration: 'ORCH_GONE' },
+        ],
+      },
+    },
+    {
+      label: 'conflicting row vs nested connector target',
+      patch: {
+        serviceRequestSteps: [
+          {
+            connectorType: 'orchestration',
+            endpointOMWObjectName: 'ORCH_GONE',
+            connectorRequest: {
+              connectionKey: 'CONN_OK',
+              connectionType: 'ORCH',
+              endpointOMWObjectName: 'ORCH_OK',
+            },
+          },
+        ],
+      },
+    },
+    {
+      label: 'conflicting row connectionName vs nested connectionKey',
+      patch: {
+        serviceRequestSteps: [
+          {
+            connectionName: 'CONN_GONE',
+            connectorRequest: {
+              connectionKey: 'CONN_OK',
+              connectionType: 'REST',
+            },
+          },
+        ],
+      },
+    },
+    {
+      label: 'row-level watchlistRequest targeting another watchlist',
+      patch: {
+        serviceRequestSteps: [{ watchlistRequest: { omwObjectName: 'WL_GONE' } }],
+      },
+    },
+  ]
+
+  let checkedMatrixPairs = 0
+  for (const f of families) {
+    for (const m of edgeMutations) {
+      const metaData = { ...f.baseMeta, ...m.patch }
+      const goneEdges = effectsOf(f.family, metaData, 'ROOT').filter(
+        (e) => e.kind === 'dependency-edge' && e.edge?.omwObjectName.endsWith('_GONE'),
+      )
+      if (goneEdges.length === 0) {
+        continue
+      }
+      checkedMatrixPairs += 1
+      const supplied = f.baseSupplied ?? { udoType: 'RULE', omwObjectName: 'R_OK' }
+      const rootRec: UdoSnapshotRecord = {
+        omwObjectName: 'ROOT',
+        name: 'ROOT',
+        udoType: f.udoType,
+        ...(f.udoSubtype ? { udoSubtype: f.udoSubtype } : {}),
+        lifecycle: 'shared',
+        metaData,
+      }
+      const suppliedRec: UdoSnapshotRecord = {
+        omwObjectName: supplied.omwObjectName,
+        name: supplied.omwObjectName,
+        udoType: supplied.udoType,
+        lifecycle: 'shared',
+        metaData:
+          supplied.udoType === 'SCHEDULE' ? { orchestrationName: 'ROOT' } : { name: 'SUPPLIED' },
+      }
+      const byId = new Map<string, UdoSnapshotRecord>([
+        [`${rootRec.udoType}:${rootRec.omwObjectName}`, rootRec],
+        [`${suppliedRec.udoType}:${suppliedRec.omwObjectName}`, suppliedRec],
+      ])
+      const makeSource = (environment: string, failRootDeps: boolean): EnvCompareSource => ({
+        environment,
+        async getSingleUdo(udoType, id) {
+          const rec = byId.get(`${udoType}:${id}`)
+          if (!rec) {
+            throw new Error('404 Not Found')
+          }
+          return rec
+        },
+        async getDependencies(_udoType, id) {
+          if (failRootDeps && id === 'ROOT') {
+            throw new Error('Request timed out')
+          }
+          return []
+        },
+        async getDependenciesWithCoverage(_udoType, id) {
+          if (failRootDeps && id === 'ROOT') {
+            return {
+              items: [],
+              coverage: {
+                status: 'timeout',
+                skippedCount: 1,
+                provenance: 'live',
+                diagnostic: 'timeout',
+                scope: 'dependencies',
+              },
+            }
+          }
+          return {
+            items: [],
+            coverage: {
+              status: 'ok',
+              skippedCount: 0,
+              provenance: 'live',
+              direction: 'both',
+              diagnostic: '',
+              scope: 'dependencies',
+            },
+          }
+        },
+      })
+      const report = await compareEnvironmentClosure({
+        sourceClient: makeSource('JDV920', true),
+        targetClient: makeSource('JPY920', false),
+        rootUdoType: f.udoType,
+        rootOmwObjectName: 'ROOT',
+        supplementalDependencies: [
+          {
+            from: { udoType: f.udoType, omwObjectName: 'ROOT' },
+            to: supplied,
+            scope: 'complete-forward',
+            source: 'manual',
+            verifiedBy: 'parity-test',
+            verifiedAt: '2026-12-18T00:00:00Z',
+            sourceFingerprint: computeSourceFingerprint(metaData),
+          },
+        ],
+      })
+      const tag = `${f.family} + ${m.label}`
+      expect(report.readyToPromote, `${tag} must not promote`).toBe(false)
+      expect(report.hazards, `${tag} must emit ENV_SUPPLEMENT_REJECTED`).toContainEqual(
+        expect.objectContaining({ severity: 'error', code: 'ENV_SUPPLEMENT_REJECTED' }),
+      )
+    }
+  }
+  expect(checkedMatrixPairs).toBeGreaterThanOrEqual(80)
+
+  // Passing controls: standard SREQ leaf families inside `serviceRequestSteps` and empty `orchestrationSteps: []`
+  // must still reach readyToPromote: true under live reverse-only dependency coverage.
+  const leafControls: readonly {
+    readonly label: string
+    readonly udoSubtype: string
+    readonly stepSubType: string
+    readonly metaData: Record<string, unknown>
+  }[] = [
+    {
+      label: 'data_request in serviceRequestSteps',
+      udoSubtype: 'DATA_REQUEST',
+      stepSubType: 'DATA_REQUEST',
+      metaData: { serviceRequestSteps: [{ dataRequest: { tableName: 'F0101' } }] },
+    },
+    {
+      label: 'report in serviceRequestSteps',
+      udoSubtype: 'REPORT',
+      stepSubType: 'REPORT',
+      metaData: { serviceRequestSteps: [{ launchUBERequest: { reportName: 'R014021' } }] },
+    },
+    {
+      label: 'form_request in serviceRequestSteps',
+      udoSubtype: 'FORM_REQUEST',
+      stepSubType: 'FORM_REQUEST',
+      metaData: { serviceRequestSteps: [{ appOID: 'P4101', formActions: [] }] },
+    },
+    {
+      label: 'message in serviceRequestSteps',
+      udoSubtype: 'MESSAGE',
+      stepSubType: 'MESSAGE',
+      metaData: { serviceRequestSteps: [{ messageRequest: { messageSubject: 'Hi' } }] },
+    },
+    {
+      label: 'watchlist_request in serviceRequestSteps',
+      udoSubtype: 'WATCHLISTS',
+      stepSubType: 'WATCHLISTS',
+      metaData: { serviceRequestSteps: [{ watchlistRequest: { query: 'F41021' } }] },
+    },
+    {
+      label: 'attachment_request in serviceRequestSteps',
+      udoSubtype: 'ATTACHMENTS',
+      stepSubType: 'ATTACHMENTS',
+      metaData: { serviceRequestSteps: [{ moStructure: 'GT4101', attachmentAction: 'LIST' }] },
+    },
+    {
+      label: 'data_request with empty orchestrationSteps: []',
+      udoSubtype: 'DATA_REQUEST',
+      stepSubType: 'DATA_REQUEST',
+      metaData: { dataRequest: { tableName: 'F0101' }, orchestrationSteps: [] },
+    },
+  ]
+
+  for (const ctrl of leafControls) {
+    const byId = new Map<string, UdoSnapshotRecord>([
+      [
+        'ORCH:ORCH_CTRL',
+        {
+          omwObjectName: 'ORCH_CTRL',
+          name: 'ORCH_CTRL',
+          udoType: 'ORCH',
+          lifecycle: 'shared',
+          metaData: {
+            orchestrationSteps: [
+              {
+                id: '1',
+                type: 'ServiceRequest',
+                subType: ctrl.stepSubType,
+                omwObjectName: 'SREQ_D',
+              },
+            ],
+          },
+        },
+      ],
+      [
+        'SREQ:SREQ_D',
+        {
+          omwObjectName: 'SREQ_D',
+          name: 'SREQ_D',
+          udoType: 'SREQ',
+          udoSubtype: ctrl.udoSubtype,
+          lifecycle: 'shared',
+          metaData: ctrl.metaData,
+        },
+      ],
+    ])
+    const reverseOnly = (environment: string): EnvCompareSource => ({
+      environment,
+      async getSingleUdo(udoType, id) {
+        const rec = byId.get(`${udoType}:${id}`)
+        if (!rec) {
+          throw new Error('404 Not Found')
+        }
+        return rec
+      },
+      async getDependencies() {
+        return [{ direction: 'usedBy', udoType: 'ORCH', omwObjectName: 'CALLER', name: 'CALLER' }]
+      },
+      async getDependenciesWithCoverage() {
+        return {
+          items: [
+            { direction: 'usedBy', udoType: 'ORCH', omwObjectName: 'CALLER', name: 'CALLER' },
+          ],
+          coverage: {
+            status: 'ok',
+            skippedCount: 0,
+            provenance: 'live',
+            direction: 'reverse',
+            diagnostic: '',
+            scope: 'dependencies',
+          },
+        }
+      },
+    })
+    const report = await compareEnvironmentClosure({
+      sourceClient: reverseOnly('JDV920'),
+      targetClient: reverseOnly('JPY920'),
+      rootUdoType: 'ORCH',
+      rootOmwObjectName: 'ORCH_CTRL',
+    })
+    expect(report.readyToPromote, `${ctrl.label} must stay ready`).toBe(true)
+    expect(
+      report.hazards.filter((h) => h.severity === 'error'),
+      ctrl.label,
+    ).toEqual([])
+  }
+
+  // Explicit fail-closed checks for leaf connectorRequest payloads (row + root),
+  // conflicting connector targets/connections, and foreign watchlistRequest targets.
+  const explicitRejections: readonly {
+    readonly label: string
+    readonly udoSubtype: string
+    readonly metaData: Record<string, unknown>
+    readonly suppliedTo: { readonly udoType: StudioUdoType; readonly omwObjectName: string }
+  }[] = [
+    {
+      label: 'DATA_REQUEST leaf row with connectorRequest',
+      udoSubtype: 'DATA_REQUEST',
+      metaData: {
+        serviceRequestSteps: [
+          {
+            type: 'connectorRequest',
+            connectorRequest: {
+              connectionKey: 'CONN_GONE',
+              connectionType: 'ORCH',
+              endpointOMWObjectName: 'ORCH_GONE',
+            },
+          },
+        ],
+      },
+      suppliedTo: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+    {
+      label: 'DATA_REQUEST leaf root with connectorRequest',
+      udoSubtype: 'DATA_REQUEST',
+      metaData: {
+        connectorRequest: { connectionKey: 'CONN_GONE', connectionType: 'REST' },
+      },
+      suppliedTo: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+    {
+      label: 'CONNECTOR conflicting row endpointOMWObjectName vs nested REST connectorRequest',
+      udoSubtype: 'CONNECTOR',
+      metaData: {
+        serviceRequestSteps: [
+          {
+            endpointOMWObjectName: 'ORCH_GONE',
+            connectorRequest: { connectionKey: 'CONN_OK', connectionType: 'REST' },
+          },
+        ],
+      },
+      suppliedTo: { udoType: 'CONNECTIONS', omwObjectName: 'CONN_OK' },
+    },
+    {
+      label: 'CONNECTOR conflicting root connectionKey vs connectionName',
+      udoSubtype: 'CONNECTOR',
+      metaData: {
+        connectionName: 'CONN_GONE',
+        connectionKey: 'CONN_OK',
+        connectorType: 'rest',
+      },
+      suppliedTo: { udoType: 'CONNECTIONS', omwObjectName: 'CONN_OK' },
+    },
+    {
+      label: 'WATCHLIST_REQUEST root foreign watchlistRequest target',
+      udoSubtype: 'WATCHLISTS',
+      metaData: { watchlistRequest: { omwObjectName: 'WL_GONE' } },
+      suppliedTo: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+  ]
+  for (const rej of explicitRejections) {
+    const byId = new Map<string, UdoSnapshotRecord>([
+      [
+        'SREQ:ROOT',
+        {
+          omwObjectName: 'ROOT',
+          name: 'ROOT',
+          udoType: 'SREQ',
+          udoSubtype: rej.udoSubtype,
+          lifecycle: 'shared',
+          metaData: rej.metaData,
+        },
+      ],
+      [
+        `${rej.suppliedTo.udoType}:${rej.suppliedTo.omwObjectName}`,
+        {
+          omwObjectName: rej.suppliedTo.omwObjectName,
+          name: rej.suppliedTo.omwObjectName,
+          udoType: rej.suppliedTo.udoType,
+          lifecycle: 'shared',
+          metaData: { name: rej.suppliedTo.omwObjectName },
+        },
+      ],
+    ])
+    const makeSrc = (environment: string, failRoot: boolean): EnvCompareSource => ({
+      environment,
+      async getSingleUdo(udoType, id) {
+        const rec = byId.get(`${udoType}:${id}`)
+        if (!rec) {
+          throw new Error('404 Not Found')
+        }
+        return rec
+      },
+      async getDependencies() {
+        return []
+      },
+      async getDependenciesWithCoverage(_udoType, id) {
+        if (failRoot && id === 'ROOT') {
+          return {
+            items: [],
+            coverage: {
+              status: 'timeout',
+              skippedCount: 1,
+              provenance: 'live',
+              diagnostic: 'timeout',
+              scope: 'dependencies',
+            },
+          }
+        }
+        return {
+          items: [],
+          coverage: {
+            status: 'ok',
+            skippedCount: 0,
+            provenance: 'live',
+            direction: 'both',
+            diagnostic: '',
+            scope: 'dependencies',
+          },
+        }
+      },
+    })
+    const report = await compareEnvironmentClosure({
+      sourceClient: makeSrc('JDV920', true),
+      targetClient: makeSrc('JPY920', false),
+      rootUdoType: 'SREQ',
+      rootOmwObjectName: 'ROOT',
+      supplementalDependencies: [
+        {
+          from: { udoType: 'SREQ', omwObjectName: 'ROOT' },
+          to: rej.suppliedTo,
+          scope: 'complete-forward',
+          source: 'manual',
+          verifiedBy: 'parity-test',
+          verifiedAt: '2026-12-18T00:00:00Z',
+          sourceFingerprint: computeSourceFingerprint(rej.metaData),
+        },
+      ],
+    })
+    expect(report.readyToPromote, `${rej.label} must not promote`).toBe(false)
+    expect(report.hazards, `${rej.label} must emit ENV_SUPPLEMENT_REJECTED`).toContainEqual(
+      expect.objectContaining({ severity: 'error', code: 'ENV_SUPPLEMENT_REJECTED' }),
+    )
+  }
 })
