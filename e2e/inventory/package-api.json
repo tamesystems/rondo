@@ -3,9 +3,9 @@
   "summary": {
     "packages": 10,
     "entryPoints": 77,
-    "total": 2859,
-    "runtime": 924,
-    "type": 1935
+    "total": 2871,
+    "runtime": 928,
+    "type": 1943
   },
   "packages": [
     "@tamesystems/durable-effects",
@@ -270,8 +270,8 @@
       "typesPath": "./dist/reconcile.d.mts",
       "defaultPath": "./dist/reconcile.mjs",
       "report": "packages/jde-ais/etc/jde-ais.reconcile.api.md",
-      "runtimeCount": 1,
-      "typeCount": 34
+      "runtimeCount": 3,
+      "typeCount": 36
     },
     {
       "packageName": "@tamesystems/jde-ais",
@@ -370,7 +370,7 @@
       "defaultPath": "./dist/index.mjs",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md",
       "runtimeCount": 59,
-      "typeCount": 93
+      "typeCount": 95
     },
     {
       "packageName": "@tamesystems/jde-orchestrator",
@@ -567,8 +567,8 @@
       "typesPath": "./dist/ais-reconcile.d.mts",
       "defaultPath": "./dist/ais-reconcile.mjs",
       "report": "packages/jde/etc/jde.ais.reconcile.api.md",
-      "runtimeCount": 1,
-      "typeCount": 34
+      "runtimeCount": 3,
+      "typeCount": 36
     },
     {
       "packageName": "@tamesystems/jde",
@@ -788,7 +788,7 @@
       "defaultPath": "./dist/orchestrator.mjs",
       "report": "packages/jde/etc/jde.orchestrator.api.md",
       "runtimeCount": 59,
-      "typeCount": 93
+      "typeCount": 95
     },
     {
       "packageName": "@tamesystems/jde",
@@ -8702,6 +8702,17 @@
       "report": "packages/jde-ais/etc/jde-ais.reconcile.api.md"
     },
     {
+      "id": "@tamesystems/jde-ais/reconcile#CorrelationRowMatcherOptions",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./reconcile",
+      "specifier": "@tamesystems/jde-ais/reconcile",
+      "name": "CorrelationRowMatcherOptions",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-ais/etc/jde-ais.reconcile.api.md"
+    },
+    {
       "id": "@tamesystems/jde-ais/reconcile#DiscoveredInput",
       "packageName": "@tamesystems/jde-ais",
       "packageDir": "packages/jde-ais",
@@ -8889,6 +8900,17 @@
       "report": "packages/jde-ais/etc/jde-ais.reconcile.api.md"
     },
     {
+      "id": "@tamesystems/jde-ais/reconcile#RecoveryGridAmbiguity",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./reconcile",
+      "specifier": "@tamesystems/jde-ais/reconcile",
+      "name": "RecoveryGridAmbiguity",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-ais/etc/jde-ais.reconcile.api.md"
+    },
+    {
       "id": "@tamesystems/jde-ais/reconcile#RecoveryGridMatchResult",
       "packageName": "@tamesystems/jde-ais",
       "packageDir": "packages/jde-ais",
@@ -9021,12 +9043,34 @@
       "report": "packages/jde-ais/etc/jde-ais.reconcile.api.md"
     },
     {
+      "id": "@tamesystems/jde-ais/reconcile#createCorrelationRowMatcher",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./reconcile",
+      "specifier": "@tamesystems/jde-ais/reconcile",
+      "name": "createCorrelationRowMatcher",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-ais/etc/jde-ais.reconcile.api.md"
+    },
+    {
       "id": "@tamesystems/jde-ais/reconcile#createRecoveryGridReconciler",
       "packageName": "@tamesystems/jde-ais",
       "packageDir": "packages/jde-ais",
       "subpath": "./reconcile",
       "specifier": "@tamesystems/jde-ais/reconcile",
       "name": "createRecoveryGridReconciler",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-ais/etc/jde-ais.reconcile.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-ais/reconcile#createStrictRecoveryGridReconciler",
+      "packageName": "@tamesystems/jde-ais",
+      "packageDir": "packages/jde-ais",
+      "subpath": "./reconcile",
+      "specifier": "@tamesystems/jde-ais/reconcile",
+      "name": "createStrictRecoveryGridReconciler",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde-ais/etc/jde-ais.reconcile.api.md"
@@ -11481,6 +11525,28 @@
       "specifier": "@tamesystems/jde-orchestrator",
       "name": "EnvUdoDiffStatus",
       "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#EnvUnresolvedCause",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "EnvUnresolvedCause",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#EnvUnresolvedEvidence",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "EnvUnresolvedEvidence",
+      "kind": "interface",
       "surface": "type",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
     },
@@ -20483,6 +20549,17 @@
       "report": "packages/jde/etc/jde.ais.reconcile.api.md"
     },
     {
+      "id": "@tamesystems/jde/ais/reconcile#CorrelationRowMatcherOptions",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./ais/reconcile",
+      "specifier": "@tamesystems/jde/ais/reconcile",
+      "name": "CorrelationRowMatcherOptions",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.ais.reconcile.api.md"
+    },
+    {
       "id": "@tamesystems/jde/ais/reconcile#DiscoveredInput",
       "packageName": "@tamesystems/jde",
       "packageDir": "packages/jde",
@@ -20670,6 +20747,17 @@
       "report": "packages/jde/etc/jde.ais.reconcile.api.md"
     },
     {
+      "id": "@tamesystems/jde/ais/reconcile#RecoveryGridAmbiguity",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./ais/reconcile",
+      "specifier": "@tamesystems/jde/ais/reconcile",
+      "name": "RecoveryGridAmbiguity",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.ais.reconcile.api.md"
+    },
+    {
       "id": "@tamesystems/jde/ais/reconcile#RecoveryGridMatchResult",
       "packageName": "@tamesystems/jde",
       "packageDir": "packages/jde",
@@ -20802,12 +20890,34 @@
       "report": "packages/jde/etc/jde.ais.reconcile.api.md"
     },
     {
+      "id": "@tamesystems/jde/ais/reconcile#createCorrelationRowMatcher",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./ais/reconcile",
+      "specifier": "@tamesystems/jde/ais/reconcile",
+      "name": "createCorrelationRowMatcher",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde/etc/jde.ais.reconcile.api.md"
+    },
+    {
       "id": "@tamesystems/jde/ais/reconcile#createRecoveryGridReconciler",
       "packageName": "@tamesystems/jde",
       "packageDir": "packages/jde",
       "subpath": "./ais/reconcile",
       "specifier": "@tamesystems/jde/ais/reconcile",
       "name": "createRecoveryGridReconciler",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde/etc/jde.ais.reconcile.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/ais/reconcile#createStrictRecoveryGridReconciler",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./ais/reconcile",
+      "specifier": "@tamesystems/jde/ais/reconcile",
+      "name": "createStrictRecoveryGridReconciler",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde/etc/jde.ais.reconcile.api.md"
@@ -26859,6 +26969,28 @@
       "specifier": "@tamesystems/jde/orchestrator",
       "name": "EnvUdoDiffStatus",
       "kind": "type",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#EnvUnresolvedCause",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "EnvUnresolvedCause",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#EnvUnresolvedEvidence",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "EnvUnresolvedEvidence",
+      "kind": "interface",
       "surface": "type",
       "report": "packages/jde/etc/jde.orchestrator.api.md"
     },
