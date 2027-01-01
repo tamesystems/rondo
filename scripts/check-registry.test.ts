@@ -847,12 +847,13 @@ if (file !== -1) {
     let stdout = ''
     for (const step of steps) {
       // On Windows, execFileSync('gh', ...) ignores POSIX shebang scripts and invokes system gh.exe.
+      // Pass fakeGh via env so Windows backslashes never cross bash -c / CreateProcess quoting.
       const script = (step.run ?? '')
         .replaceAll('.verifiability-cache/timings-history', '$HISTORY')
         .replaceAll(
           "execFileSync('gh', args",
           process.platform === 'win32'
-            ? `execFileSync(process.execPath, [${JSON.stringify(fakeGh)}, ...args]`
+            ? 'execFileSync(process.execPath, [process.env.FAKE_GH, ...args]'
             : "execFileSync('gh', args",
         )
       const run = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
@@ -860,6 +861,7 @@ if (file !== -1) {
         env: {
           ...process.env,
           PATH: `${bin}${delimiter}${process.env['PATH'] ?? ''}`,
+          FAKE_GH: fakeGh,
           HISTORY: history,
           RUNNER_TEMP: dir,
           GITHUB_REPOSITORY: 'example/repo',
