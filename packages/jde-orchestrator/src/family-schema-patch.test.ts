@@ -958,7 +958,7 @@ describe('orchestration wire fidelity', () => {
         doc,
         parse({ ...raw, inputTypes: [{ ...dates, required: false }, orch.inputTypes[1]] }),
       ),
-    ).toMatchObject([{ kind: 'changed', path: 'inputs.OrderDate' }])
+    ).toMatchObject([{ kind: 'changed', path: 'inputs.OrderDate.required' }])
   })
 })
 

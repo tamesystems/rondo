@@ -40,6 +40,8 @@ const serializedForm = serializeComponentDocument(formDoc)
 const trace = captureGoldenTrace(doc, { BranchPlant: '   M30', apiToken: 'secret-value' })
 ```
 
+`diffOrchestrationDocuments` names the field that changed, such as `inputs.LookupKey.required` or `steps.2.transformations[0].input`. See [Round-trip canonicalization and orchestration diffs](../../docs/ROUND_TRIP_CANONICALIZATION.md) for the paths, the differences it treats as equal and how overlay policy patterns match.
+
 ### Allowlisted Read-Only Studio Client (`./studio`)
 
 ```ts

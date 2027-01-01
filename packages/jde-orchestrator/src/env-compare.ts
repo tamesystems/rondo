@@ -283,31 +283,82 @@ function plainPath(path: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** Follows `<id>[.true|.false.<id>]` to the step it names. A generated id counts rows. */
-function stepNameAt(steps: readonly OrchestrationStepNode[], path: string): string | undefined {
-  const [, id = '', branch, rest = ''] = /^(.*?)(?:\.(true|false)\.(.*))?$/.exec(path) ?? []
-  const step =
-    steps.find((candidate) => candidate.id === id) ??
-    steps[Number(/^step_(\d+)_*$/.exec(id)?.[1]) - 1]
-  if (!step || !branch) {
-    return step?.name
-  }
-  return stepNameAt(branch === 'true' ? step.trueActions : step.falseActions, rest)
+interface StepLocation {
+  readonly name: string
+  /** What follows the step in the path, such as `transformations[0].input`. */
+  readonly field: string
 }
 
-const ROW_NOUNS: Readonly<Record<string, string>> = { inputs: 'Input', outputs: 'Output' }
+/** Returns the part of the step's ID that starts the path, or an empty string. */
+function stepToken(id: string, path: string, generatedPrefix: string): string {
+  if (path.startsWith(id) && /^(?:$|[.[])/.test(path.slice(id.length))) {
+    return id
+  }
+  // Paths count unidentified branch rows from `step_1`, while the node ID also names its parent.
+  const [token = '', row] = /^step_(\d+)_*(?![^.[])/.exec(path) ?? []
+  return id.replace(/_+$/, '') === `${generatedPrefix}_${row}` ? token : ''
+}
+
+/**
+ * Follows `<id>[.true|.false.<id>][.<field>]` to the step it names. `steps` can hold both documents,
+ * so a child missing from one is found in the other. The longest ID wins, as IDs can contain dots.
+ */
+function stepNameAt(
+  steps: readonly OrchestrationStepNode[],
+  path: string,
+  generatedPrefix = 'step',
+): StepLocation | undefined {
+  const tokens = steps.map((step) => stepToken(step.id, path, generatedPrefix))
+  const token = tokens.reduce((best, next) => (next.length > best.length ? next : best), '')
+  const matches = steps.filter((_, i) => token !== '' && tokens[i] === token)
+  const [step] = matches
+  if (!step) {
+    return undefined
+  }
+  const field = path.slice(token.length).replace(/^\./, '')
+  const [, branch, rest = ''] = /^(true|false)\.(.*)$/s.exec(field) ?? []
+  if (!branch) {
+    return { name: step.name, field }
+  }
+  return branch === 'true'
+    ? stepNameAt(
+        matches.flatMap((match) => match.trueActions),
+        rest,
+        step.id + '_T',
+      )
+    : stepNameAt(
+        matches.flatMap((match) => match.falseActions),
+        rest,
+        step.id + '_F',
+      )
+}
+
+const ROW_NOUNS: Readonly<Record<string, string>> = {
+  inputs: 'Input',
+  outputs: 'Output',
+  inputsToOutputMappings: 'Output',
+  variablesToOutputMappings: 'Output',
+  systemValuesToOutputMappings: 'Output',
+}
+// Row names can contain dots, so only a field Studio is known to write ends the name.
+const ROW_FIELD =
+  /(?!^)(?:\["|\.(?:name|displayName|type|required|defaultValue|defaultValueCode|useBlankDefault|format|dateFormat|description|array|jdeDD|source|returnControlID|alias|id|outputName|variableName)(?![^.[])).*$/s
 
 /** Names an orchestration change by what it is called, such as `Step "Post receipt"`. */
 function orchestrationLabel(path: string, steps: readonly OrchestrationStepNode[]): string {
   const [group = '', ...rest] = path.split('.')
   const name = rest.join('.')
   if (group === 'steps') {
-    return `Step "${stepNameAt(steps, name) ?? name}"`
+    const step = stepNameAt(steps, name)
+    const [, part] = /^(transformations|outputMappings)(?![^.[])/.exec(step?.field ?? '') ?? []
+    const noun = part === 'transformations' ? ' input mapping' : ' output mapping'
+    return `Step "${step?.name ?? name}"${part ? noun : ''}`
   }
   if (group === 'meta') {
     return `Orchestration ${name}`
   }
-  return ROW_NOUNS[group] ? `${ROW_NOUNS[group]} "${name}"` : plainPath(name)
+  const noun = ROW_NOUNS[group]
+  return noun ? `${noun} "${name.replace(ROW_FIELD, '')}"` : plainPath(name)
 }
 
 function displayValue(value: unknown): string | undefined {

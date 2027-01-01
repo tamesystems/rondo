@@ -4,10 +4,12 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   applyWirePatch,
   buildSampleContractPayload,
+  compareUdoSnapshotPair,
   computeSourceFingerprint,
   countLogicExtensionStatements,
   diffOrchestrationDocuments,
   diffOrchestrationToPatches,
+  diffWireTrees,
   walkOrchestrationSteps,
   findComponentDescriptor,
   formatLifecycleLabel,
@@ -387,9 +389,9 @@ describe('Orchestration Graph IR, diff, lint, and dry-run contract simulation', 
     expect(diff.some((d) => d.path === 'meta.name' && d.kind === 'changed')).toBe(true)
     expect(diff.some((d) => d.path === 'inputs.Legacy' && d.kind === 'removed')).toBe(true)
     expect(diff.some((d) => d.path === 'inputs.Warehouse' && d.kind === 'added')).toBe(true)
-    expect(diff.some((d) => d.path === 'inputs.Item' && d.kind === 'changed')).toBe(true)
+    expect(diff.some((d) => d.path === 'inputs.Item.type' && d.kind === 'changed')).toBe(true)
     expect(diff.some((d) => d.path === 'steps.s2' && d.kind === 'reordered')).toBe(true)
-    expect(diff.some((d) => d.path === 'steps.s2' && d.kind === 'changed')).toBe(true)
+    expect(diff.some((d) => d.path === 'steps.s2.name' && d.kind === 'changed')).toBe(true)
     expect(diff.some((d) => d.path === 'steps.s3' && d.kind === 'added')).toBe(true)
   })
 
@@ -666,4 +668,482 @@ it('clears stale output source aliases through the graph serializer and patches'
   expect(
     diffOrchestrationToPatches(edited).reduce(applyWirePatch, raw as Record<string, unknown>),
   ).toEqual(wire)
+})
+
+describe('field-path semantic diffs', () => {
+  type Raw = Record<string, unknown>
+  const parse = (raw: Raw) => parseOrchestrationMetadata(raw, { omwObjectName: 'ORC_Test' })
+  const diff = (a: Raw, b: Raw) => diffOrchestrationDocuments(parse(a), parse(b))
+  const brief = (a: Raw, b: Raw) => diff(a, b).map((d) => [d.kind, d.path, d.before, d.after])
+  const names = (a: Raw, b: Raw) => diff(a, b).map((d) => `${d.kind} ${d.path}`)
+  const labels = (a: Raw, b: Raw) => {
+    const record = (metaData: Raw) => ({
+      omwObjectName: 'ORC_Test',
+      name: 'ORC_Test',
+      udoType: 'ORCH',
+      lifecycle: 'shared' as const,
+      metaData,
+    })
+    // The promotion source is the incoming document, so it is the `after` side.
+    const { entry } = compareUdoSnapshotPair(record(b), record(a), 'JPY920')
+    return entry.fieldDiffs.map((d) => d.summary)
+  }
+  const reversed = (value: unknown): unknown => {
+    if (Array.isArray(value)) {
+      return value.map(reversed)
+    }
+    return value !== null && typeof value === 'object'
+      ? Object.fromEntries(
+          Object.entries(value)
+            .reverse()
+            .map(([key, item]) => [key, reversed(item)]),
+        )
+      : value
+  }
+
+  const code = { id: 'RC', name: 'ResultCode', type: 'String' }
+  const studio92: Raw = {
+    name: 'JDE_ORCH_Fidelity',
+    omwObjectName: 'ORC_00000003JDE',
+    shortDesc: 'Short text',
+    description: 'Long text',
+    productCode: '42',
+    version: 'v3',
+    studioVersion: '9.2.26.2',
+    inputFormat: 'Generic',
+    stateful: false,
+    requireStepId: true,
+    inputTypes: [
+      { name: 'LookupKey', type: 'String' },
+      { name: 'OrderNo', type: 'Numeric', required: true, defaultValue: 0, jdeDD: 'DOCO' },
+      { name: 'Flag', type: 'Boolean', required: 'false', defaultValue: '' },
+      { name: 'Site', type: 'String', required: 'true', format: ' keep ' },
+      { name: 'Odd', type: 'CustomJdeType', required: null, defaultValue: null },
+      {
+        name: 'Lines',
+        type: 'Array',
+        required: false,
+        array: [
+          { name: 'Item', type: 'String', required: 'true' },
+          { name: 'Qty', type: 'Numeric', defaultValue: 1.5 },
+        ],
+      },
+    ],
+    variableTypes: [{ name: 'Status', type: 'String', defaultValue: 'NEW' }],
+    inputsToOutputMappings: [{ id: 'LookupKey', name: 'EchoKey', type: 'String' }],
+    variablesToOutputMappings: [{ id: 'Status', name: 'FinalStatus' }],
+    systemValuesToOutputMappings: [{ id: 'User ID', name: 'RanBy' }],
+    outputs: [{ name: 'Doc', returnControlID: '14', type: 'Numeric', vendorTag: 7 }],
+    orchestrationSteps: [
+      {
+        stepId: 1,
+        name: 'Check',
+        omwObjectName: 'RULE_0001JDE',
+        type: 'Rule',
+        iterateOver: '',
+        retryCount: null,
+        outputMappings: { ruleOutputMapping: { ...code } },
+        transformations: [
+          { input: 'OrderNo', output: 'Order', defaultValue: 0 },
+          { mapFrom: 'LookupKey', input: 'Key' },
+          { value: 'Site', input: 'Branch', vendorFlag: 'Y' },
+        ],
+        trueActions: [
+          {
+            stepId: 2,
+            name: 'Fetch',
+            type: 'ServiceRequest',
+            subType: 'FORM_REQUEST',
+            vendorStep: { nested: [1, { deep: true }] },
+            outputMappings: {
+              ruleOutputMapping: {},
+              formOutputMappings: [
+                {
+                  formIndex: 0,
+                  outputMappings: [{ id: '14', name: 'Hold' }],
+                  gridOutputMappings: [
+                    {
+                      name: 'Rows',
+                      rowsOnly: false,
+                      outputMappings: [{ id: 'F4211.DOCO', name: 'Order', type: 'Numeric' }],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+        falseActions: [],
+      },
+    ],
+    vendorRoot: { keep: ['a', null, 3] },
+  }
+
+  it.each<[string, Raw]>([
+    ['native 9.2.26.2 definition with step IDs required', studio92],
+    [
+      'steps without IDs and the secondary array spellings',
+      {
+        inputs: [{ name: 'A', type: 'String', required: 'false' }],
+        outputMappings: [{ alias: 'Out', source: 'Read.X' }],
+        steps: [
+          { name: 'Read', type: 'DataRequest' },
+          { type: 'Rule', falseActions: [{ type: 'Pause' }, { type: 'VendorPause' }] },
+        ],
+      },
+    ],
+    [
+      'steps still waiting for the IDs their definition requires',
+      {
+        requireStepId: true,
+        orchestrationSteps: [{ stepId: 3, type: 'Rule', trueActions: [{ type: 'Pause' }] }],
+      },
+    ],
+    [
+      'an empty primary step list beside a populated sibling',
+      { orchestrationSteps: [], steps: [{ id: 's1', name: 'Read', type: 'DataRequest' }] },
+    ],
+    [
+      'every array spelled both ways',
+      {
+        inputTypes: [],
+        inputs: [{ name: 'A', required: 'true' }],
+        outputs: [],
+        outputMappings: [{ name: 'B' }],
+        orchestrationSteps: [{ id: 's1', type: 'Pause' }],
+        steps: [{ id: 's2', type: 'Pause' }],
+      },
+    ],
+    [
+      'an array of mappings and literal branch-like keys on a step',
+      { steps: [{ id: 'p', type: 'Rule', true: 1, false: 0, wire: 'w', outputMappings: [code] }] },
+    ],
+  ])('round-trips %s without edits', (_label, raw) => {
+    const doc = parseOrchestrationMetadata(raw, {
+      omwObjectName: 'ORC_Test',
+      name: 'Catalog name',
+      description: 'Catalog text',
+      productCode: '55',
+      category: 'Catalog',
+      lifecycle: 'shared',
+    })
+    const wire = serializeOrchestrationMetadata(doc)
+    expect(diffWireTrees(raw, wire)).toEqual([])
+    expect(JSON.stringify(wire)).toBe(JSON.stringify(raw))
+    expect(diffOrchestrationDocuments(doc, parse(wire))).toEqual([])
+    expect(diffOrchestrationDocuments(doc, { ...doc, lifecycle: 'draft' })).toEqual([])
+  })
+
+  it('names the exact field for every single-field edit', () => {
+    const step = ['orchestrationSteps', 0]
+    const child = [...step, 'trueActions', 0]
+    const form = [...child, 'outputMappings', 'formOutputMappings', 0]
+    const fields: readonly (readonly [string, readonly (string | number)[]])[] = [
+      ['inputs.LookupKey.defaultValue', ['inputTypes', 0, 'defaultValue']],
+      ['inputs.OrderNo.type', ['inputTypes', 1, 'type']],
+      ['inputs.OrderNo.jdeDD', ['inputTypes', 1, 'jdeDD']],
+      ['inputs.Site.format', ['inputTypes', 3, 'format']],
+      ['inputs.Lines.array[1].defaultValue', ['inputTypes', 5, 'array', 1, 'defaultValue']],
+      ['outputs.Doc.returnControlID', ['outputs', 0, 'returnControlID']],
+      ['inputsToOutputMappings.EchoKey.type', ['inputsToOutputMappings', 0, 'type']],
+      ['variablesToOutputMappings.FinalStatus.id', ['variablesToOutputMappings', 0, 'id']],
+      ['systemValuesToOutputMappings.RanBy.id', ['systemValuesToOutputMappings', 0, 'id']],
+      ['steps.1.name', [...step, 'name']],
+      ['steps.1.transformations[0].input', [...step, 'transformations', 0, 'input']],
+      ['steps.1.transformations[1].mapFrom', [...step, 'transformations', 1, 'mapFrom']],
+      ['steps.1.transformations[2].value', [...step, 'transformations', 2, 'value']],
+      [
+        'steps.1.outputMappings.ruleOutputMapping.ResultCode.type',
+        [...step, 'outputMappings', 'ruleOutputMapping', 'type'],
+      ],
+      ['steps.1.true.2.description', [...child, 'description']],
+      ['steps.1.true.2.vendorStep.nested[1].deep', [...child, 'vendorStep', 'nested', 1, 'deep']],
+      ['steps.1.true.2.outputMappings.formOutputMappings[0].formIndex', [...form, 'formIndex']],
+      [
+        'steps.1.true.2.outputMappings.formOutputMappings[0].outputMappings.Hold.id',
+        [...form, 'outputMappings', 0, 'id'],
+      ],
+      [
+        'steps.1.true.2.outputMappings.formOutputMappings[0].gridOutputMappings[0].rowsOnly',
+        [...form, 'gridOutputMappings', 0, 'rowsOnly'],
+      ],
+      [
+        'steps.1.true.2.outputMappings.formOutputMappings[0].gridOutputMappings[0].outputMappings.Order.type',
+        [...form, 'gridOutputMappings', 0, 'outputMappings', 0, 'type'],
+      ],
+      ['steps.1.wire.true', [...step, 'true']],
+      ['steps.1.wire.false', [...step, 'false']],
+    ]
+    void fc.assert(
+      fc.property(
+        fc.constantFrom(...fields),
+        fc.uniqueArray(fc.string(), { minLength: 2, maxLength: 2 }),
+        ([path, wirePath], [before, after]) => {
+          const edit = (value: unknown) =>
+            applyWirePatch(studio92, { op: 'set', path: wirePath, value })
+          expect(diff(edit(before), edit(after))).toEqual([
+            { kind: 'changed', path, summary: `Changed ${path}`, before, after },
+          ])
+        },
+      ),
+      { numRuns: 300 },
+    )
+  })
+
+  it.each<[string, Raw, string]>([
+    ['omitted', {}, 'false'],
+    ['false', { required: false }, 'false'],
+    ['"false"', { required: 'false' }, 'false'],
+  ])('reports %s becoming required', (_label, field, value) => {
+    const a = { inputTypes: [{ name: 'LookupKey', type: 'String', ...field }] }
+    const b = { inputTypes: [{ name: 'LookupKey', type: 'String', required: true }] }
+    expect(brief(a, b)).toEqual([['changed', 'inputs.LookupKey.required', value, 'true']])
+    expect(brief(b, a)).toEqual([['changed', 'inputs.LookupKey.required', 'true', value]])
+    expect(labels(a, b)).toEqual(['Input "LookupKey" changed'])
+  })
+
+  it('reads string requiredness and keeps a change of spelling visible', () => {
+    const input = (required?: unknown) => ({
+      inputs: [{ name: 'A', ...(required === undefined ? {} : { required }) }],
+    })
+    expect(
+      [true, 'true', false, 'false', 'maybe', null].map((v) => parse(input(v)).inputs[0]?.required),
+    ).toEqual([true, true, false, false, undefined, undefined])
+    expect(brief(input('true'), input(true))).toEqual([
+      ['changed', 'inputs.A.required', '"true"', 'true'],
+    ])
+    expect(brief(input(), input(false))).toEqual([
+      ['changed', 'inputs.A.required', undefined, 'false'],
+    ])
+    const doc = parse(input('false'))
+    const edited = { ...doc, inputs: doc.inputs.map((i) => ({ ...i, required: true })) }
+    expect(diffOrchestrationToPatches(edited)).toEqual([
+      { op: 'set', path: ['inputs', 0, 'required'], value: true },
+    ])
+    expect(diffOrchestrationDocuments(doc, edited)).toMatchObject([
+      { kind: 'changed', path: 'inputs.A.required', before: 'false', after: 'true' },
+    ])
+  })
+
+  it('keeps long and differently typed values distinct', () => {
+    const prefix = 'x'.repeat(100)
+    const input = (defaultValue: unknown) => ({ inputs: [{ name: 'A', defaultValue }] })
+    const long: [string, string] = [prefix + 'dev', prefix + 'prod']
+    expect(brief(input(long[0]), input(long[1]))).toEqual([
+      ['changed', 'inputs.A.defaultValue', ...long],
+    ])
+    expect(brief(input('5'), input(5))).toEqual([['changed', 'inputs.A.defaultValue', '"5"', '5']])
+    expect(brief({ shortDesc: long[0] }, { shortDesc: long[1] })).toEqual([
+      ['changed', 'meta.description', ...long],
+    ])
+  })
+
+  it('reports a long description shared with the UDO record once', () => {
+    const record = (text: string) => ({
+      omwObjectName: 'ORC_Test',
+      name: 'ORC_Test',
+      udoType: 'ORCH',
+      lifecycle: 'shared' as const,
+      description: text.repeat(60),
+      metaData: { shortDesc: text.repeat(60) },
+    })
+    const { entry } = compareUdoSnapshotPair(record('new'), record('old'), 'JPY920')
+    expect(entry.fieldDiffs.map((d) => d.path)).toEqual(['envelope.description'])
+  })
+
+  const step = (outputMappings: unknown) => ({
+    steps: [{ id: 's1', name: 'Post', type: 'FormRequest', outputMappings }],
+  })
+  const forms = (rows: unknown) => step({ formOutputMappings: [{ outputMappings: rows }] })
+  const grids = (rows: unknown) =>
+    step({ formOutputMappings: [{ gridOutputMappings: [{ outputMappings: rows }] }] })
+  const inForm = 'steps.s1.outputMappings.formOutputMappings[0].'
+  it.each<[string, (rows: unknown) => Raw]>([
+    ['outputs', (rows) => ({ outputs: rows })],
+    ['outputs', (rows) => ({ outputMappings: rows })],
+    ['inputsToOutputMappings', (rows) => ({ inputsToOutputMappings: rows })],
+    ['variablesToOutputMappings', (rows) => ({ variablesToOutputMappings: rows })],
+    ['systemValuesToOutputMappings', (rows) => ({ systemValuesToOutputMappings: rows })],
+    [inForm + 'outputMappings', forms],
+    [inForm + 'gridOutputMappings[0].outputMappings', grids],
+    ['steps.s1.outputMappings.outputMappings', (rows) => step({ outputMappings: rows })],
+    ['steps.s1.outputMappings', step],
+  ])('names an output added to or removed from %s', (path, build) => {
+    const other = { id: 'K', name: 'Kept' }
+    for (const [a, b] of [
+      [build([]), build([code])],
+      [build([other]), build([other, code])],
+    ] as const) {
+      expect(names(a, b)).toEqual([`added ${path}.ResultCode`])
+      expect(names(b, a)).toEqual([`removed ${path}.ResultCode`])
+      const owner = path.startsWith('steps') ? 'Step "Post" output mapping' : 'Output "ResultCode"'
+      expect(labels(a, b)).toEqual([`${owner} added`])
+    }
+  })
+
+  it('names outputs of a form mapping added as a whole', () => {
+    const form = { formIndex: 0, outputMappings: [code] }
+    expect(names(step(undefined), step({ formOutputMappings: [form] }))).toEqual([
+      `changed ${inForm}formIndex`,
+      `added ${inForm}outputMappings.ResultCode`,
+    ])
+    expect(names(step({ formOutputMappings: [{}] }), step({ formOutputMappings: [] }))).toEqual([
+      'removed steps.s1.outputMappings.formOutputMappings[0]',
+    ])
+  })
+
+  it('treats an empty rule output as no rows, without hiding opaque records', () => {
+    const rule = (ruleOutputMapping?: unknown) =>
+      step(ruleOutputMapping === undefined ? {} : { ruleOutputMapping })
+    const path = 'steps.s1.outputMappings.ruleOutputMapping'
+    const named = { id: 'RC', name: 'ResultCode' }
+    expect(diff(rule(named), rule({}))).toEqual([
+      {
+        kind: 'removed',
+        path: path + '.ResultCode',
+        summary: `Removed ${path}.ResultCode`,
+        before: '{"id":"RC","name":"ResultCode"}',
+        after: undefined,
+      },
+    ])
+    expect(names(rule({}), rule(named))).toEqual([`added ${path}.ResultCode`])
+    expect(names(rule(), rule(named))).toEqual([`added ${path}.ResultCode`])
+    expect(names(rule({ ...named, name: 'Old' }), rule(named))).toEqual([
+      `removed ${path}.Old`,
+      `added ${path}.ResultCode`,
+    ])
+    expect(brief(rule({ opaque: 1 }), rule({}))).toEqual([
+      ['changed', path + '.opaque', '1', undefined],
+    ])
+    expect(brief(rule(), rule({}))).toEqual([['changed', path, undefined, '{}']])
+    expect(diff(rule({}), rule({}))).toEqual([])
+  })
+
+  it('keeps literal true, false and wire fields apart from branch paths', () => {
+    const rule = (value: string, name: string) => ({
+      steps: [
+        {
+          id: 'p',
+          type: 'Rule',
+          true: { c: { name: value } },
+          false: { d: { name: value } },
+          wire: { true: { c: { name: value } } },
+          trueActions: [{ id: 'c', name }],
+          falseActions: [{ id: 'd', name }],
+        },
+      ],
+    })
+    const paths = names(rule('old', 'Before'), rule('new', 'After'))
+    expect(paths).toEqual([
+      'changed steps.p.wire.false.d.name',
+      'changed steps.p.wire.true.c.name',
+      'changed steps.p.wire.wire.true.c.name',
+      'changed steps.p.false.d.name',
+      'changed steps.p.true.c.name',
+    ])
+    expect(new Set(paths).size).toBe(paths.length)
+  })
+
+  it('reports edits to both step arrays and never drops the unselected one', () => {
+    const dual = (name: string) => ({ orchestrationSteps: [], steps: [{ id: 's1', name }] })
+    expect(parse(dual('A')).steps).toEqual([])
+    expect(names(dual('A'), dual('B'))).toEqual(['changed wire.steps[0].name'])
+    const both = (name: string) => ({ orchestrationSteps: [{ id: 'a', name }], steps: [{ name }] })
+    expect(names(both('A'), both('B'))).toEqual([
+      'changed steps.a.name',
+      'changed wire.steps[0].name',
+    ])
+    expect(names({ steps: [{ id: 'a' }] }, { ...both('A'), steps: [{ id: 'a' }] })).toEqual([
+      'added wire.orchestrationSteps',
+    ])
+  })
+
+  it('reports added, removed and reshaped transformations', () => {
+    const maps = (transformations?: unknown) => ({
+      steps: [{ id: 's1', name: 'Post', ...(transformations ? { transformations } : {}) }],
+    })
+    const row = { input: 'A', output: 'B' }
+    const added = [
+      ['added', 'steps.s1.transformations[0]', undefined, '{"input":"A","output":"B"}'],
+    ]
+    expect(brief(maps(), maps([row]))).toEqual(added)
+    expect(brief(maps([]), maps([row]))).toEqual(added)
+    expect(names(maps([row]), maps([null]))).toEqual(['changed steps.s1.transformations[0]'])
+    expect(names(maps(), maps([]))).toEqual(['changed steps.s1.transformations'])
+    expect(labels(maps(), maps([row]))).toEqual(['Step "Post" input mapping added'])
+    expect(labels(maps([row]), maps([{ ...row, input: 'C' }]))).toEqual([
+      'Step "Post" input mapping changed',
+    ])
+  })
+
+  it('orders entries the same for equivalent key orders', () => {
+    const edited = JSON.parse(
+      JSON.stringify(studio92)
+        .replaceAll('"Numeric"', '"String"')
+        .replaceAll('"name":"Fetch"', '"name":"Get","zed":1,"alpha":2')
+        .replace('"vendorRoot"', '"aNew":1,"vendorRoot"')
+        .replace('"Long text"', '"Other"'),
+    ) as Raw
+    const entries = diff(studio92, edited)
+    expect(entries.length).toBeGreaterThan(8)
+    expect(diff(reversed(studio92) as Raw, edited)).toEqual(entries)
+    expect(diff(studio92, reversed(edited) as Raw)).toEqual(entries)
+    expect(new Set(entries.map((d) => `${d.kind}:${d.path}`)).size).toBe(entries.length)
+  })
+
+  it('labels a step by its name whatever its ID looks like', () => {
+    const steps = (description: string) => ({
+      steps: ['transformations', 'outputMappings', 'a', 'a.b', 'true'].map((id) => ({
+        id,
+        name: `Step ${id}`,
+        description,
+        'x.y': description,
+      })),
+    })
+    expect(new Set(labels(steps('old'), steps('new')))).toEqual(
+      new Set([
+        'Step "Step transformations" changed',
+        'Step "Step outputMappings" changed',
+        'Step "Step a" changed',
+        'Step "Step a.b" changed',
+        'Step "Step true" changed',
+      ]),
+    )
+  })
+
+  it('names removed and added branch children, with or without IDs', () => {
+    const rule = (...trueActions: Raw[]) => ({
+      steps: [{ id: 'p', name: 'Parent', type: 'Rule', trueActions }],
+    })
+    const child = { id: 'c', name: 'Child' }
+    expect(labels(rule(child), rule())).toEqual(['Step "Child" removed'])
+    expect(labels(rule(), rule(child))).toEqual(['Step "Child" added'])
+    expect(labels(rule(child, { id: 'c.d', name: 'Dotted' }), rule(child))).toEqual([
+      'Step "Dotted" removed',
+    ])
+    expect(labels(rule(child, { name: 'Second' }), rule(child))).toEqual(['Step "Second" removed'])
+    expect(labels(rule({ name: 'First' }, { name: 'Second' }), rule(child, { id: 'd' }))).toEqual([
+      'Step "First" removed',
+      'Step "Second" removed',
+      'Step "Child" added',
+      'Step "Step 2" added',
+    ])
+  })
+
+  it('labels inputs and outputs whose names contain dots', () => {
+    const doc = (type: string, ...names: string[]) => ({
+      inputs: names.map((name) => ({ name, type })),
+      outputs: names.map((name) => ({ name, type })),
+    })
+    expect(labels(doc('String'), doc('String', 'Host.v1'))).toEqual([
+      'Input "Host.v1" added',
+      'Output "Host.v1" added',
+    ])
+    expect(labels(doc('String', 'Host.v1'), doc('Numeric', 'Host.v1'))).toEqual([
+      'Input "Host.v1" changed',
+      'Output "Host.v1" changed',
+    ])
+    const lines = (type: string) => ({ inputs: [{ name: 'Lines', array: [{ type }] }] })
+    expect(labels(lines('String'), lines('Date'))).toEqual(['Input "Lines" changed'])
+  })
 })
