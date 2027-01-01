@@ -19,7 +19,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Every tag, so the build's version names its release, not just its commit.
           fetch-depth: 0
@@ -32,7 +32,7 @@ jobs:
       # Content-salted mutation caches (ast-mutate.ts ignores cached entries on cold sweeps and
       # both caches salt every mutant by source, test, and toolchain hashes).
       - name: Restore mutation caches
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .verifiability-cache/ast-mutants-v5.json
@@ -42,19 +42,19 @@ jobs:
             mutants-v5-${{ runner.os }}-${{ hashFiles('docs/verifiability/tier0-manifest.json', 'scripts/ast-mutate.ts', 'scripts/mutants.ts', 'pnpm-lock.yaml') }}-
             mutants-v5-${{ runner.os }}-
       # The registry's ignition-gateway-tests step runs the Gateway JUnit suite through Gradle.
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: runner.os == 'Linux'
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@017a9effdb900e5b5b2fddfb590a105619dca3c3 # v4.4.2
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         if: runner.os == 'Linux'
         with:
           gradle-version: 9.9.3
       # Timing records of earlier runs, for gate-timings-alert.yml (R11.5). Saved when the job
       # passes. Two runs at the same time each keep only their own record, which costs a sample.
       - name: Restore gate timing history
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .verifiability-cache/timings-history
           key: gate-timings-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -80,7 +80,7 @@ jobs:
           cp .verifiability-cache/timings/*.json .verifiability-cache/timings-history/
       - name: Upload check timing record
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: check-timings-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .verifiability-cache/timings/*.json
@@ -93,7 +93,7 @@ jobs:
     timeout-minutes: 15
     continue-on-error: true
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
@@ -129,7 +129,7 @@ jobs:
         run: node scripts/browser-ltl.ts --explore --verify-digest --trace=browser-fuzz-trace.json
       - name: Upload browser fuzz trace on failure
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-fuzz-trace-pr-${{ github.run_id }}-${{ github.run_attempt }}
           path: browser-fuzz-trace.json
@@ -141,7 +141,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
         with:
           node-version: 24.22.1

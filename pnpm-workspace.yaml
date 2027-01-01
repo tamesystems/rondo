@@ -6,7 +6,7 @@ catalog:
   '@expo/metro-config': ~58.0.29
   '@noble/ed25519': 3.3.0
   '@noble/hashes': 2.5.1
-  '@statelyai/graph': 2.7.1
+  '@statelyai/graph': 2.8.0
   '@types/node': 26.6.12
   '@types/react': ^19.3.4
   '@xstate/test': 2.0.0-beta.10
@@ -28,7 +28,7 @@ catalog:
   fast-check-v4: npm:fast-check@4.11.1
   happy-dom: 21.0.4
   pele: 1.13.0
-  psychoscript: 0.21.0
+  psychoscript: 0.22.0
   react: 19.3.1
   react-native: 0.89.1
   react-native-safe-area-context: ~5.11.1
@@ -37,7 +37,7 @@ catalog:
   typescript: 7.1.2
   vite-plus: 1.12.0
   xlsx: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
-  xstate: 6.0.0-beta.15
+  xstate: 6.0.0-beta.16
 
 # Keep packages inside each checkout. A machine-wide global virtual store breaks type resolution
 # for apps/player-android and makes `pnpm check` report errors that are not in the code.
