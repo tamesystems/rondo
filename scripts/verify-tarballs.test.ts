@@ -6,7 +6,7 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import type { EcosystemPackageManifest } from './api-report.ts'
-import { checkGzipBudget } from './verify-tarballs.ts'
+import { checkGzipBudget, needsWindowsShell } from './verify-tarballs.ts'
 
 const tempDirs: string[] = []
 
@@ -131,5 +131,21 @@ describe('packed static-closure gzip budget', () => {
     )
     expect(failure).toContain(`dist/index.mjs (${rootGzipBytes} B gz)`)
     expect(failure).toContain(`dist/chunks/big.mjs (${chunkGzipBytes} B gz)`)
+  })
+})
+
+describe('needsWindowsShell (Windows inline-script argument safety)', () => {
+  it('bypasses cmd.exe for node.exe / process.execPath on win32 so -e scripts are not split on spaces', () => {
+    expect(needsWindowsShell(process.execPath, 'win32')).toBe(false)
+    expect(needsWindowsShell('C:\\Program Files\\nodejs\\node.exe', 'win32')).toBe(false)
+    expect(needsWindowsShell('C:\\Node\\NODE.EXE', 'win32')).toBe(false)
+  })
+
+  it('uses cmd.exe for .cmd shims and bare pnpm on win32, and never on POSIX', () => {
+    expect(needsWindowsShell('pnpm', 'win32')).toBe(true)
+    expect(needsWindowsShell('D:\\repo\\node_modules\\.bin\\tsc.cmd', 'win32')).toBe(true)
+    expect(needsWindowsShell('D:\\repo\\node_modules\\.bin\\vp.cmd', 'win32')).toBe(true)
+    expect(needsWindowsShell('pnpm', 'linux')).toBe(false)
+    expect(needsWindowsShell('pnpm', 'darwin')).toBe(false)
   })
 })

@@ -67,11 +67,26 @@ const NODE_BUILTIN_RE = /^node:/
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const PNPM_BIN = 'pnpm'
 
+/**
+ * Decides whether `execFileSync` needs `cmd.exe` on Windows: `.cmd`/`.bat` shims and bare
+ * package-manager names (`pnpm`) need a shell, whereas real executables (`node.exe` / `process.execPath`)
+ * must bypass `cmd.exe` so inline JS `-e` arguments with spaces and semicolons are not split.
+ */
+export function needsWindowsShell(
+  cmd: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'win32') {
+    return false
+  }
+  return cmd !== process.execPath && !/\.exe$/i.test(cmd)
+}
+
 function runTool(cmd: string, args: readonly string[], cwd: string): string {
   return execFileSync(cmd, [...args], {
     cwd,
     encoding: 'utf8',
-    shell: process.platform === 'win32',
+    shell: needsWindowsShell(cmd),
     stdio: ['ignore', 'pipe', 'pipe'],
   })
 }
