@@ -1200,10 +1200,13 @@ it('R10.6 parity: family × edge-field matrix guarantees every effectsOf depende
       metaData: { serviceRequestSteps: [{ moStructure: 'GT4101', attachmentAction: 'LIST' }] },
     },
     {
-      label: 'data_request with empty orchestrationSteps: []',
+      label: 'data_request with empty orchestrationSteps: [] and empty connectorRequest: {}',
       udoSubtype: 'DATA_REQUEST',
       stepSubType: 'DATA_REQUEST',
-      metaData: { dataRequest: { tableName: 'F0101' }, orchestrationSteps: [] },
+      metaData: {
+        serviceRequestSteps: [{ dataRequest: { tableName: 'F0101' }, connectorRequest: {} }],
+        orchestrationSteps: [],
+      },
     },
   ]
 
@@ -1342,6 +1345,106 @@ it('R10.6 parity: family × edge-field matrix guarantees every effectsOf depende
       udoSubtype: 'WATCHLISTS',
       metaData: { watchlistRequest: { omwObjectName: 'WL_GONE' } },
       suppliedTo: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+    {
+      label: 'DATA_REQUEST leaf carrying only connectionKey',
+      udoSubtype: 'DATA_REQUEST',
+      metaData: { connectionKey: 'CONN_GONE' },
+      suppliedTo: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+    {
+      label: 'DATA_REQUEST leaf row carrying only connectionKey',
+      udoSubtype: 'DATA_REQUEST',
+      metaData: {
+        serviceRequestSteps: [{ dataRequest: { tableName: 'F0101' }, connectionKey: 'CONN_GONE' }],
+      },
+      suppliedTo: { udoType: 'RULE', omwObjectName: 'R_OK' },
+    },
+    {
+      label: 'CONNECTOR conflicting row connectionKey vs nested connectionKey',
+      udoSubtype: 'CONNECTOR',
+      metaData: {
+        serviceRequestSteps: [
+          {
+            connectionKey: 'CONN_GONE',
+            connectorRequest: { connectionKey: 'CONN_OK', connectionType: 'REST' },
+          },
+        ],
+      },
+      suppliedTo: { udoType: 'CONNECTIONS', omwObjectName: 'CONN_OK' },
+    },
+    {
+      label: 'CONNECTOR root connectorRequest ORCH with endpoint-only target',
+      udoSubtype: 'CONNECTOR',
+      metaData: {
+        connectorRequest: {
+          connectionKey: 'CONN_OK',
+          connectionType: 'ORCH',
+          endpoint: 'ORCH_GONE',
+        },
+      },
+      suppliedTo: { udoType: 'CONNECTIONS', omwObjectName: 'CONN_OK' },
+    },
+    {
+      label: 'CONNECTOR root ORCH connectorRequest conflicting with nested REST request',
+      udoSubtype: 'CONNECTOR',
+      metaData: {
+        connectorRequest: {
+          connectionKey: 'CONN_OK',
+          connectionType: 'ORCH',
+          endpoint: 'ORCH_GONE',
+        },
+        serviceRequestSteps: [
+          { connectorRequest: { connectionKey: 'CONN_OK', connectionType: 'REST' } },
+        ],
+      },
+      suppliedTo: { udoType: 'CONNECTIONS', omwObjectName: 'CONN_OK' },
+    },
+    {
+      label:
+        'CONNECTOR row orchestration type with endpoint-only target around nested REST request',
+      udoSubtype: 'CONNECTOR',
+      metaData: {
+        serviceRequestSteps: [
+          {
+            connectorType: 'orchestration',
+            endpoint: 'ORCH_GONE',
+            connectorRequest: { connectionKey: 'CONN_OK', connectionType: 'REST' },
+          },
+        ],
+      },
+      suppliedTo: { udoType: 'CONNECTIONS', omwObjectName: 'CONN_OK' },
+    },
+    {
+      label: 'CONNECTOR root connectorRequest NTFN with endpoint-only target',
+      udoSubtype: 'CONNECTOR',
+      metaData: {
+        connectorRequest: {
+          connectionKey: 'CONN_OK',
+          connectionType: 'NTFN',
+          endpoint: 'GONE',
+        },
+      },
+      suppliedTo: { udoType: 'CONNECTIONS', omwObjectName: 'CONN_OK' },
+    },
+    {
+      label: 'CONNECTOR conflicting connectionType REST vs endpointType ORCH',
+      udoSubtype: 'CONNECTOR',
+      metaData: {
+        connectionKey: 'CONN_OK',
+        connectionType: 'REST',
+        endpointType: 'ORCH',
+      },
+      suppliedTo: { udoType: 'CONNECTIONS', omwObjectName: 'CONN_OK' },
+    },
+    {
+      label: 'CONNECTOR non-string connectorType',
+      udoSubtype: 'CONNECTOR',
+      metaData: {
+        connectionKey: 'CONN_OK',
+        connectorType: 5,
+      },
+      suppliedTo: { udoType: 'CONNECTIONS', omwObjectName: 'CONN_OK' },
     },
   ]
   for (const rej of explicitRejections) {

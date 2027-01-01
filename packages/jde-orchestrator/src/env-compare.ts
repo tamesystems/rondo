@@ -956,7 +956,8 @@ const hasNonEmptyDep = (val: unknown): boolean =>
   val !== null &&
   val !== false &&
   !(typeof val === 'string' && val.trim() === '') &&
-  !(Array.isArray(val) && val.length === 0)
+  !(Array.isArray(val) && val.length === 0) &&
+  !(isPlainRecord(val) && Object.keys(val).length === 0)
 
 function hasUnexpectedDeps(
   meta: Readonly<Record<string, unknown>>,
@@ -1140,6 +1141,45 @@ function mergeBlockIds(
   return acc
 }
 
+const CONNECTOR_TYPE_KEYS = ['connectorType', 'connectionType', 'endpointType'] as const
+
+function normalizeConnectorKind(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return ''
+  }
+  if (/^(?:orch|orchestration|local|notification)$/i.test(trimmed)) {
+    return 'orchestration'
+  }
+  if (/^(?:s?ftp|ftps)$/i.test(trimmed)) {
+    return 'ftp'
+  }
+  if (/^(?:db|data|database)$/i.test(trimmed)) {
+    return 'database'
+  }
+  if (/^(?:openapi|swagger)$/i.test(trimmed)) {
+    return 'openApi'
+  }
+  return /^rest$/i.test(trimmed) ? 'rest' : trimmed.toLowerCase()
+}
+
+function resolveConnectorType(
+  blocks: readonly Readonly<Record<string, unknown>>[],
+  docType: string | undefined,
+): string | undefined {
+  let acc: string | undefined = docType ? normalizeConnectorKind(docType) : ''
+  for (const block of blocks) {
+    for (const key of CONNECTOR_TYPE_KEYS) {
+      const raw = optStr(block, key)
+      if (raw === undefined) {
+        return undefined
+      }
+      acc = mergeIds(acc, normalizeConnectorKind(raw))
+    }
+  }
+  return acc
+}
+
 function deriveConnectorForwardDeps(
   doc: Extract<ReturnType<typeof parseComponentDocument>, { kind: 'connector' }>,
   meta: Readonly<Record<string, unknown>>,
@@ -1158,11 +1198,17 @@ function deriveConnectorForwardDeps(
     ['endpointOMWObjectName', 'orchestrationName'],
     doc.endpointOMWObjectName?.trim() ?? '',
   )
-  const externalOk =
-    EXTERNAL_CONNECTOR_TYPES.has(doc.connectorType ?? '') || doc.endpointPath.trim() === ''
+  const resolvedType = resolveConnectorType(blocks, doc.connectorType)
+  if (!connId || targetOrch === undefined || resolvedType === undefined) {
+    return undefined
+  }
+  const hasEndpoint =
+    doc.endpointPath.trim() !== '' ||
+    blocks.some((b) => ['endpoint', 'endpointPath', 'uri'].some((k) => hasNonEmptyDep(b[k])))
+  const externalOk = EXTERNAL_CONNECTOR_TYPES.has(resolvedType) || !hasEndpoint
   const modeOk =
-    doc.connectorType === 'orchestration' ? targetOrch !== '' : targetOrch === '' && externalOk
-  if (!connId || targetOrch === undefined || !modeOk) {
+    resolvedType === 'orchestration' ? targetOrch !== '' : targetOrch === '' && externalOk
+  if (!modeOk) {
     return undefined
   }
   const edges: UdoDependencyRef[] = []
