@@ -3,9 +3,9 @@
   "summary": {
     "packages": 10,
     "entryPoints": 79,
-    "total": 3037,
-    "runtime": 968,
-    "type": 2069
+    "total": 3093,
+    "runtime": 976,
+    "type": 2117
   },
   "packages": [
     "@tamesystems/durable-effects",
@@ -369,8 +369,8 @@
       "typesPath": "./dist/index.d.mts",
       "defaultPath": "./dist/index.mjs",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md",
-      "runtimeCount": 59,
-      "typeCount": 95
+      "runtimeCount": 63,
+      "typeCount": 119
     },
     {
       "packageName": "@tamesystems/jde-orchestrator",
@@ -798,8 +798,8 @@
       "typesPath": "./dist/orchestrator.d.mts",
       "defaultPath": "./dist/orchestrator.mjs",
       "report": "packages/jde/etc/jde.orchestrator.api.md",
-      "runtimeCount": 59,
-      "typeCount": 95
+      "runtimeCount": 63,
+      "typeCount": 119
     },
     {
       "packageName": "@tamesystems/jde",
@@ -11331,6 +11331,226 @@
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
     },
     {
+      "id": "@tamesystems/jde-orchestrator#CallerAliasEntry",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerAliasEntry",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerContractFailure",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerContractFailure",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerContractReport",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerContractReport",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerContractResult",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerContractResult",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerContractSet",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerContractSet",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerContractStatus",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerContractStatus",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerEffect",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerEffect",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerEndpointRef",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerEndpointRef",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerFixture",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerFixture",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerFixtureResult",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerFixtureResult",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerImpact",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerImpact",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerImpactReport",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerImpactReport",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerInventoryEntry",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerInventoryEntry",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerMappingResolution",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerMappingResolution",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerRegistryV1",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerRegistryV1",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerRegistryValidationError",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerRegistryValidationError",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerResponseContractV1",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerResponseContractV1",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerResponseFieldV1",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerResponseFieldV1",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerResponseValidator",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerResponseValidator",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#CallerSourceProvenance",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "CallerSourceProvenance",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
       "id": "@tamesystems/jde-orchestrator#CaptureGoldenTraceOptions",
       "packageName": "@tamesystems/jde-orchestrator",
       "packageDir": "packages/jde-orchestrator",
@@ -11518,6 +11738,17 @@
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
     },
     {
+      "id": "@tamesystems/jde-orchestrator#EnvDependencyNode",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "EnvDependencyNode",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
       "id": "@tamesystems/jde-orchestrator#EnvDependencyRead",
       "packageName": "@tamesystems/jde-orchestrator",
       "packageDir": "packages/jde-orchestrator",
@@ -11536,6 +11767,17 @@
       "specifier": "@tamesystems/jde-orchestrator",
       "name": "EnvDriftHazard",
       "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#EnvSupplementalDependency",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "EnvSupplementalDependency",
+      "kind": "type",
       "surface": "type",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
     },
@@ -11892,6 +12134,17 @@
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
     },
     {
+      "id": "@tamesystems/jde-orchestrator#OrchestrationCatalogTarget",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "OrchestrationCatalogTarget",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
       "id": "@tamesystems/jde-orchestrator#OrchestrationComponentDoc",
       "packageName": "@tamesystems/jde-orchestrator",
       "packageDir": "packages/jde-orchestrator",
@@ -12042,6 +12295,17 @@
       "specifier": "@tamesystems/jde-orchestrator",
       "name": "OrchestrationSystemValueSpec",
       "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#ParseCallerRegistryResult",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "ParseCallerRegistryResult",
+      "kind": "type",
       "surface": "type",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
     },
@@ -12629,6 +12893,17 @@
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
     },
     {
+      "id": "@tamesystems/jde-orchestrator#evaluateCallerImpact",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "evaluateCallerImpact",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
       "id": "@tamesystems/jde-orchestrator#extractEffectiveOrchestrationOutputs",
       "packageName": "@tamesystems/jde-orchestrator",
       "packageDir": "packages/jde-orchestrator",
@@ -12827,6 +13102,17 @@
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
     },
     {
+      "id": "@tamesystems/jde-orchestrator#parseCallerRegistry",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "parseCallerRegistry",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
       "id": "@tamesystems/jde-orchestrator#parseComponentDocument",
       "packageName": "@tamesystems/jde-orchestrator",
       "packageDir": "packages/jde-orchestrator",
@@ -12899,6 +13185,17 @@
       "subpath": ".",
       "specifier": "@tamesystems/jde-orchestrator",
       "name": "readWirePath",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#resolveCallerMappings",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "resolveCallerMappings",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
@@ -12987,6 +13284,17 @@
       "subpath": ".",
       "specifier": "@tamesystems/jde-orchestrator",
       "name": "validateAndSimulateContract",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde-orchestrator#validateCallerContracts",
+      "packageName": "@tamesystems/jde-orchestrator",
+      "packageDir": "packages/jde-orchestrator",
+      "subpath": ".",
+      "specifier": "@tamesystems/jde-orchestrator",
+      "name": "validateCallerContracts",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde-orchestrator/etc/jde-orchestrator.api.md"
@@ -27688,6 +27996,226 @@
       "report": "packages/jde/etc/jde.orchestrator.api.md"
     },
     {
+      "id": "@tamesystems/jde/orchestrator#CallerAliasEntry",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerAliasEntry",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerContractFailure",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerContractFailure",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerContractReport",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerContractReport",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerContractResult",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerContractResult",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerContractSet",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerContractSet",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerContractStatus",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerContractStatus",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerEffect",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerEffect",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerEndpointRef",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerEndpointRef",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerFixture",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerFixture",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerFixtureResult",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerFixtureResult",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerImpact",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerImpact",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerImpactReport",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerImpactReport",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerInventoryEntry",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerInventoryEntry",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerMappingResolution",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerMappingResolution",
+      "kind": "type",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerRegistryV1",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerRegistryV1",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerRegistryValidationError",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerRegistryValidationError",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerResponseContractV1",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerResponseContractV1",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerResponseFieldV1",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerResponseFieldV1",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerResponseValidator",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerResponseValidator",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#CallerSourceProvenance",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "CallerSourceProvenance",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
       "id": "@tamesystems/jde/orchestrator#CaptureGoldenTraceOptions",
       "packageName": "@tamesystems/jde",
       "packageDir": "packages/jde",
@@ -27875,6 +28403,17 @@
       "report": "packages/jde/etc/jde.orchestrator.api.md"
     },
     {
+      "id": "@tamesystems/jde/orchestrator#EnvDependencyNode",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "EnvDependencyNode",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
       "id": "@tamesystems/jde/orchestrator#EnvDependencyRead",
       "packageName": "@tamesystems/jde",
       "packageDir": "packages/jde",
@@ -27893,6 +28432,17 @@
       "specifier": "@tamesystems/jde/orchestrator",
       "name": "EnvDriftHazard",
       "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#EnvSupplementalDependency",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "EnvSupplementalDependency",
+      "kind": "type",
       "surface": "type",
       "report": "packages/jde/etc/jde.orchestrator.api.md"
     },
@@ -28249,6 +28799,17 @@
       "report": "packages/jde/etc/jde.orchestrator.api.md"
     },
     {
+      "id": "@tamesystems/jde/orchestrator#OrchestrationCatalogTarget",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "OrchestrationCatalogTarget",
+      "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
       "id": "@tamesystems/jde/orchestrator#OrchestrationComponentDoc",
       "packageName": "@tamesystems/jde",
       "packageDir": "packages/jde",
@@ -28399,6 +28960,17 @@
       "specifier": "@tamesystems/jde/orchestrator",
       "name": "OrchestrationSystemValueSpec",
       "kind": "interface",
+      "surface": "type",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#ParseCallerRegistryResult",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "ParseCallerRegistryResult",
+      "kind": "type",
       "surface": "type",
       "report": "packages/jde/etc/jde.orchestrator.api.md"
     },
@@ -28986,6 +29558,17 @@
       "report": "packages/jde/etc/jde.orchestrator.api.md"
     },
     {
+      "id": "@tamesystems/jde/orchestrator#evaluateCallerImpact",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "evaluateCallerImpact",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
       "id": "@tamesystems/jde/orchestrator#extractEffectiveOrchestrationOutputs",
       "packageName": "@tamesystems/jde",
       "packageDir": "packages/jde",
@@ -29184,6 +29767,17 @@
       "report": "packages/jde/etc/jde.orchestrator.api.md"
     },
     {
+      "id": "@tamesystems/jde/orchestrator#parseCallerRegistry",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "parseCallerRegistry",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
       "id": "@tamesystems/jde/orchestrator#parseComponentDocument",
       "packageName": "@tamesystems/jde",
       "packageDir": "packages/jde",
@@ -29256,6 +29850,17 @@
       "subpath": "./orchestrator",
       "specifier": "@tamesystems/jde/orchestrator",
       "name": "readWirePath",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#resolveCallerMappings",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "resolveCallerMappings",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde/etc/jde.orchestrator.api.md"
@@ -29344,6 +29949,17 @@
       "subpath": "./orchestrator",
       "specifier": "@tamesystems/jde/orchestrator",
       "name": "validateAndSimulateContract",
+      "kind": "function",
+      "surface": "runtime",
+      "report": "packages/jde/etc/jde.orchestrator.api.md"
+    },
+    {
+      "id": "@tamesystems/jde/orchestrator#validateCallerContracts",
+      "packageName": "@tamesystems/jde",
+      "packageDir": "packages/jde",
+      "subpath": "./orchestrator",
+      "specifier": "@tamesystems/jde/orchestrator",
+      "name": "validateCallerContracts",
       "kind": "function",
       "surface": "runtime",
       "report": "packages/jde/etc/jde.orchestrator.api.md"

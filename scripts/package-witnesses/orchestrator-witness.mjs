@@ -1101,6 +1101,143 @@ function envCompareWitness(definePackageWitness) {
   })
 }
 
+/** @returns {Record<string, unknown>} */
+function sampleCallerRegistry() {
+  const provenance = {
+    repo: 'witness-apps',
+    file: 'src/orders.ts',
+    line: 7,
+    commit: 'abcdef0',
+    capturedAt: '2026-12-23T00:00:00Z',
+    extractor: 'witness',
+  }
+  /**
+   * @param {string} id
+   * @param {string} path
+   */
+  const caller = (id, path) => ({
+    id,
+    app: id,
+    action: 'run',
+    endpoint: { path, serviceVersion: 'v3' },
+    effect: 'read',
+    provenance,
+  })
+  return {
+    schemaVersion: 1,
+    registryId: 'witness',
+    generatedAt: '2026-12-23T00:00:00Z',
+    callers: [
+      caller('app-a', '/jderest/v3/orchestrator/ORCH_WITNESS'),
+      caller('app-b', '/api/witness'),
+      caller('app-c', '/jderest/v3/orchestrator/ORCH_GONE'),
+    ],
+    aliases: [
+      { alias: '/api/witness', target: 'ORCH_WITNESS', aliasKind: 'reverse-proxy', provenance },
+    ],
+  }
+}
+
+/**
+ * @param {string} callerId
+ * @param {string} path
+ * @param {unknown} payload
+ */
+function sampleContractSet(callerId, path, payload) {
+  return {
+    callerId,
+    contracts: [{ id: 'success', fields: [{ path, required: true, type: 'string' }] }],
+    fixtureSets: [{ id: 'candidate', fixtures: [{ id: 'one', contractId: 'success', payload }] }],
+  }
+}
+
+/**
+ * @param {DefineWitness} definePackageWitness
+ * @returns {WitnessDef}
+ */
+function callerImpactWitness(definePackageWitness) {
+  const catalog = [{ omwObjectName: 'ORCH_WITNESS', name: 'ORCH_WITNESS' }]
+  return definePackageWitness({
+    id: 'jde-orchestrator-caller-impact',
+    symbols: [
+      '@tamesystems/jde-orchestrator#parseCallerRegistry',
+      '@tamesystems/jde-orchestrator#resolveCallerMappings',
+      '@tamesystems/jde-orchestrator#validateCallerContracts',
+      '@tamesystems/jde-orchestrator#evaluateCallerImpact',
+    ],
+    async positive(ctx) {
+      const mod = await ctx.importPackage('@tamesystems/jde-orchestrator')
+      const parsed = asRecord(getFn(mod, 'parseCallerRegistry')(sampleCallerRegistry()))
+      ctx.assert.equal(parsed['ok'], true)
+      const registry = parsed['registry']
+      const mappings = asArray(getFn(mod, 'resolveCallerMappings')(registry, catalog))
+      ctx.assert.deepEqual(
+        mappings.map((mapping) => asRecord(mapping)['kind']),
+        ['exact', 'alias', 'unresolved'],
+      )
+      const payload = { resultCode: 'OK', rows: [{ id: '1' }] }
+      const contractSets = [
+        sampleContractSet('app-a', 'resultCode', payload),
+        sampleContractSet('app-b', 'rows.*.id', payload),
+      ]
+      const reports = asArray(getFn(mod, 'validateCallerContracts')(contractSets))
+      ctx.assert.deepEqual(
+        reports.map((report) => asRecord(report)['status']),
+        ['pass', 'pass'],
+      )
+      const parse = getFn(mod, 'parseOrchestrationMetadata')
+      const before = parse(sampleOrchSnapshot(), sampleParseOptions())
+      const after = parse({ ...sampleOrchSnapshot(), outputs: [] }, sampleParseOptions())
+      const impact = asRecord(
+        getFn(mod, 'evaluateCallerImpact')({ before, after, registry, catalog, contractSets }),
+      )
+      ctx.assert.deepEqual(
+        asArray(impact['callers']).map((caller) => asRecord(caller)['status']),
+        ['affected', 'unaffected', 'unknown'],
+      )
+    },
+    async negativeControl(ctx) {
+      const mod = await ctx.importPackage('@tamesystems/jde-orchestrator')
+      const raw = sampleCallerRegistry()
+      const bad = asRecord(getFn(mod, 'parseCallerRegistry')({ ...raw, schemaVersion: 2 }))
+      ctx.assert.equal(bad['ok'], false)
+      const registry = asRecord(getFn(mod, 'parseCallerRegistry')(raw))['registry']
+      const unmapped = asArray(getFn(mod, 'resolveCallerMappings')(registry, []))
+      ctx.assert.ok(unmapped.every((mapping) => asRecord(mapping)['kind'] === 'unresolved'))
+      const broken = sampleContractSet('app-b', 'rows.*.id', { rows: [{ id: '1' }, {}] })
+      const [report] = asArray(getFn(mod, 'validateCallerContracts')([broken]))
+      const [failure] = asArray(asRecord(report)['failures'])
+      ctx.assert.equal(asRecord(failure)['path'], 'rows.1.id')
+      ctx.assert.throws(
+        () =>
+          getFn(mod, 'validateCallerContracts')([sampleContractSet('app-a', '__proto__.x', {})]),
+        TypeError,
+      )
+      const same = getFn(mod, 'parseOrchestrationMetadata')(
+        sampleOrchSnapshot(),
+        sampleParseOptions(),
+      )
+      const input = { before: same, after: same, registry, catalog, contractSets: [broken] }
+      const impact = asRecord(getFn(mod, 'evaluateCallerImpact')(input))
+      ctx.assert.deepEqual(
+        asArray(impact['callers']).map((caller) => asRecord(caller)['status']),
+        ['unaffected', 'breaking', 'unknown'],
+      )
+      ctx.assert.throws(
+        () =>
+          getFn(
+            mod,
+            'evaluateCallerImpact',
+          )({
+            ...input,
+            contractSets: [sampleContractSet('app-x', 'resultCode', {})],
+          }),
+        TypeError,
+      )
+    },
+  })
+}
+
 /**
  * @param {DefineWitness} definePackageWitness
  * @returns {WitnessDef}
@@ -1972,6 +2109,7 @@ export default ({ definePackageWitness }) => [
   componentCodecsWitness(definePackageWitness),
   contractSimAndGoldenTraceWitness(definePackageWitness),
   envCompareWitness(definePackageWitness),
+  callerImpactWitness(definePackageWitness),
   studioRoutesAndGuardsWitness(definePackageWitness),
   studioReadEntryWitness(definePackageWitness),
   studioParsersWitness(definePackageWitness),

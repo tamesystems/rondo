@@ -2,6 +2,14 @@
 // 100% offline, ES2022-only, zero runtime dependencies.
 
 /** @public */
+export { evaluateCallerImpact, validateCallerContracts } from './caller-contracts.ts'
+/** @public */
+export type * from './caller-contracts.ts'
+/** @public */
+export { parseCallerRegistry, resolveCallerMappings } from './caller-registry.ts'
+/** @public */
+export type * from './caller-registry.ts'
+/** @public */
 export {
   applyComponentPatches,
   diffComponentDocuments,

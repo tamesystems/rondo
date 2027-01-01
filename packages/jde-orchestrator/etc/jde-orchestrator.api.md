@@ -57,6 +57,244 @@ export function buildHeaderPatches(snapshot: Readonly<Record<string, unknown>>, 
 // @public
 export function buildSampleContractPayload(doc: OrchestrationDocument): Record<string, unknown>;
 
+// @public (undocumented)
+export interface CallerAliasEntry {
+    // (undocumented)
+    readonly alias: string;
+    // (undocumented)
+    readonly aliasKind: "name" | "reverse-proxy" | "versioned-route";
+    // (undocumented)
+    readonly provenance: CallerSourceProvenance;
+    // (undocumented)
+    readonly target: string;
+}
+
+// @public
+export interface CallerContractFailure {
+    // (undocumented)
+    readonly callerId: string;
+    // (undocumented)
+    readonly code: "missing" | "empty" | "type" | "const" | "enum" | "validator" | "unknown-contract";
+    // (undocumented)
+    readonly contractId: string;
+    // (undocumented)
+    readonly fixtureId: string;
+    // (undocumented)
+    readonly fixtureSetId: string;
+    // (undocumented)
+    readonly path: string;
+    // (undocumented)
+    readonly reason: string;
+}
+
+// @public (undocumented)
+export interface CallerContractReport {
+    // (undocumented)
+    readonly callerId: string;
+    // (undocumented)
+    readonly contracts: readonly CallerContractResult[];
+    // (undocumented)
+    readonly failures: readonly CallerContractFailure[];
+    // (undocumented)
+    readonly status: CallerContractStatus;
+}
+
+// @public (undocumented)
+export interface CallerContractResult {
+    // (undocumented)
+    readonly contractId: string;
+    // (undocumented)
+    readonly fixtures: readonly CallerFixtureResult[];
+    // (undocumented)
+    readonly notRunReason?: "no-fixtures" | "no-contract" | undefined;
+    // (undocumented)
+    readonly status: CallerContractStatus;
+}
+
+// @public
+export interface CallerContractSet {
+    // (undocumented)
+    readonly callerId: string;
+    // (undocumented)
+    readonly contracts: readonly CallerResponseContractV1[];
+    // (undocumented)
+    readonly fixtureSets: readonly Readonly<{
+        id: string;
+        fixtures: readonly CallerFixture[];
+    }>[];
+}
+
+// @public (undocumented)
+export type CallerContractStatus = "pass" | "fail" | "not-run";
+
+// @public (undocumented)
+export type CallerEffect = "read" | "mutation" | "unknown";
+
+// @public (undocumented)
+export type CallerEndpointRef = {
+    readonly path: string;
+    readonly serviceVersion: string;
+};
+
+// @public (undocumented)
+export type CallerFixture = Readonly<{
+    id: string;
+    contractId: string;
+    payload: unknown;
+}>;
+
+// @public (undocumented)
+export interface CallerFixtureResult {
+    // (undocumented)
+    readonly failures: readonly CallerContractFailure[];
+    // (undocumented)
+    readonly fixtureId: string;
+    // (undocumented)
+    readonly fixtureSetId: string;
+    // (undocumented)
+    readonly status: CallerContractStatus;
+}
+
+// @public
+export interface CallerImpact extends Omit<CallerContractReport, "status"> {
+    // (undocumented)
+    readonly diffs: readonly OrchestrationDiffEntry[];
+    // (undocumented)
+    readonly mapping: CallerMappingResolution;
+    // (undocumented)
+    readonly status: "breaking" | "affected" | "unaffected" | "unknown";
+    readonly unknownReason?: Extract<CallerMappingResolution, {
+        kind: "unresolved";
+    }>["reason"] | "ambiguous" | "orchestration-not-in-catalog" | "contracts-not-run";
+}
+
+// @public (undocumented)
+export interface CallerImpactReport {
+    // (undocumented)
+    readonly callers: readonly CallerImpact[];
+    // (undocumented)
+    readonly changes: readonly OrchestrationDiffEntry[];
+    // (undocumented)
+    readonly omwObjectName: string;
+    // (undocumented)
+    readonly registryId: string;
+}
+
+// @public (undocumented)
+export interface CallerInventoryEntry {
+    // (undocumented)
+    readonly action: string;
+    // (undocumented)
+    readonly app: string;
+    // (undocumented)
+    readonly contractIds?: readonly string[] | undefined;
+    // (undocumented)
+    readonly effect: CallerEffect;
+    // (undocumented)
+    readonly endpoint: CallerEndpointRef;
+    // (undocumented)
+    readonly id: string;
+    // (undocumented)
+    readonly provenance: CallerSourceProvenance;
+}
+
+// @public (undocumented)
+export type CallerMappingResolution = Readonly<{
+    caller: CallerInventoryEntry;
+    endpoint: string;
+}> & ({
+    readonly kind: "exact";
+    readonly orchestrationToken: string;
+    readonly matchedOn: "name" | "omwObjectName";
+    readonly target: OrchestrationCatalogTarget;
+} | Readonly<{
+    kind: "alias";
+    alias: CallerAliasEntry;
+    target: OrchestrationCatalogTarget;
+}> | {
+    readonly kind: "ambiguous";
+    readonly tier: "exact" | "alias";
+    readonly key: string;
+    readonly candidates: readonly [OrchestrationCatalogTarget, OrchestrationCatalogTarget, ...OrchestrationCatalogTarget[]];
+} | {
+    readonly kind: "unresolved";
+    readonly reason: "not-in-catalog" | "malformed-endpoint" | "unsupported-route" | "service-version-mismatch" | "alias-conflict";
+});
+
+// @public (undocumented)
+export interface CallerRegistryV1 {
+    // (undocumented)
+    readonly aliases: readonly CallerAliasEntry[];
+    // (undocumented)
+    readonly callers: readonly CallerInventoryEntry[];
+    // (undocumented)
+    readonly generatedAt: string;
+    // (undocumented)
+    readonly registryId: string;
+    // (undocumented)
+    readonly schemaVersion: 1;
+}
+
+// @public (undocumented)
+export interface CallerRegistryValidationError {
+    // (undocumented)
+    readonly code: string;
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly path: string;
+}
+
+// @public
+export interface CallerResponseContractV1 {
+    // (undocumented)
+    readonly "~standard"?: CallerResponseValidator | undefined;
+    // (undocumented)
+    readonly fields: readonly CallerResponseFieldV1[];
+    // (undocumented)
+    readonly id: string;
+}
+
+// @public
+export interface CallerResponseFieldV1 {
+    // (undocumented)
+    readonly const?: string | number | boolean | null | undefined;
+    // (undocumented)
+    readonly enum?: readonly (string | number | boolean | null)[] | undefined;
+    // (undocumented)
+    readonly path: string;
+    // (undocumented)
+    readonly required: boolean;
+    // (undocumented)
+    readonly type?: "string" | "number" | "boolean" | "object" | "array" | "null" | undefined;
+}
+
+// @public
+export interface CallerResponseValidator {
+    // (undocumented)
+    readonly validate: (value: unknown) => unknown;
+    // (undocumented)
+    readonly vendor: string;
+    // (undocumented)
+    readonly version: 1;
+}
+
+// @public (undocumented)
+export interface CallerSourceProvenance {
+    // (undocumented)
+    readonly capturedAt: string;
+    // (undocumented)
+    readonly commit: string;
+    // (undocumented)
+    readonly extractor: string;
+    // (undocumented)
+    readonly file: string;
+    // (undocumented)
+    readonly line: number;
+    // (undocumented)
+    readonly repo: string;
+}
+
 // @public
 export function captureGoldenTrace(doc: OrchestrationDocument, payload: Readonly<Record<string, unknown>>, options?: CaptureGoldenTraceOptions): GoldenExecutionTrace;
 
@@ -483,6 +721,15 @@ export interface EnvUnresolvedEvidence {
     // (undocumented)
     readonly udoType: string;
 }
+
+// @public
+export function evaluateCallerImpact(input: {
+    readonly before: OrchestrationDocument;
+    readonly after: OrchestrationDocument;
+    readonly registry: CallerRegistryV1;
+    readonly catalog: readonly OrchestrationCatalogTarget[];
+    readonly contractSets: readonly CallerContractSet[];
+}): CallerImpactReport;
 
 // @public
 export function extractEffectiveOrchestrationOutputs(doc: OrchestrationDocument): readonly OrchestrationOutputSpec[];
@@ -970,6 +1217,16 @@ export const ORCHESTRATION_INPUT_TYPES: readonly OrchestrationInputTypeOption[];
 // @public
 export const ORCHESTRATION_SYSTEM_VALUES: readonly OrchestrationSystemValueSpec[];
 
+// @public (undocumented)
+export interface OrchestrationCatalogTarget {
+    // (undocumented)
+    readonly name: string;
+    // (undocumented)
+    readonly omwObjectName: string;
+    // (undocumented)
+    readonly serviceVersions?: readonly string[] | undefined;
+}
+
 // @public
 export interface OrchestrationComponentDoc {
     // (undocumented)
@@ -1137,6 +1394,18 @@ export interface OrchestrationSystemValueSpec {
 }
 
 // @public
+export function parseCallerRegistry(raw: unknown): ParseCallerRegistryResult;
+
+// @public (undocumented)
+export type ParseCallerRegistryResult = {
+    readonly ok: true;
+    readonly registry: CallerRegistryV1;
+} | {
+    readonly ok: false;
+    readonly errors: readonly CallerRegistryValidationError[];
+};
+
+// @public
 export function parseComponentDocument(componentId: StudioComponentId, metaData: Readonly<Record<string, unknown>>, fallbackName?: string): ComponentCodecDocument;
 
 // @public
@@ -1210,6 +1479,9 @@ export interface ReportRequestDoc {
     // (undocumented)
     readonly sourceFingerprint: string;
 }
+
+// @public
+export function resolveCallerMappings(registry: CallerRegistryV1, catalog: readonly OrchestrationCatalogTarget[]): readonly CallerMappingResolution[];
 
 // @public
 export interface RuleConditionSpec {
@@ -1515,6 +1787,9 @@ export interface UnverifiedWireSpellingSpec {
 
 // @public
 export function validateAndSimulateContract(doc: OrchestrationDocument, rawPayload: Readonly<Record<string, unknown>>, ruleOverrides: Readonly<Record<string, boolean>>, stepKeyOf: (step: OrchestrationStepNode) => string | undefined): ContractDryRunResult;
+
+// @public
+export function validateCallerContracts(sets: readonly CallerContractSet[]): readonly CallerContractReport[];
 
 // @public
 export const viewComponentDocument: typeof parseComponentDocument;
