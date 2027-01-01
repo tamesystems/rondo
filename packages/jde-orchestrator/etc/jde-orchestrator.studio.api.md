@@ -530,6 +530,14 @@ export interface StudioNoteContext {
 }
 
 // @public
+export interface StudioObservedIdentity {
+    // (undocumented)
+    readonly environment: string;
+    // (undocumented)
+    readonly role?: string | undefined;
+}
+
+// @public
 export interface StudioReadClient {
     // (undocumented)
     discoverOrchestrations(): Promise<readonly DiscoveredOrchestration[]>;
@@ -589,6 +597,7 @@ export interface StudioReadClientOptions extends ParseAisEndpointOptions {
     readonly onSessionExpired?: ((error: AisSessionExpiredError) => void) | undefined;
     // (undocumented)
     readonly session: StudioReadSession;
+    readonly strictIdentity?: StudioReadStrictIdentityOptions | undefined;
     // (undocumented)
     readonly timeoutMs?: number | undefined;
 }
@@ -637,6 +646,14 @@ export interface StudioReadSession {
     readonly token: string;
     // (undocumented)
     readonly username: string;
+}
+
+// @public
+export interface StudioReadStrictIdentityOptions {
+    readonly environment: string;
+    readonly maxAgeMs?: number | undefined;
+    readonly observe: () => StudioObservedIdentity | Promise<StudioObservedIdentity>;
+    readonly role?: string | undefined;
 }
 
 // @public

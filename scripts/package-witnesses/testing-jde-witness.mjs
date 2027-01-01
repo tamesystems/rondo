@@ -1,5 +1,5 @@
 // Packed-tarball consumer witnesses for @tamesystems/jde-testing (23 root + 1 /msw + 2 /node)
-// and @tamesystems/jde (1 root JDE_SUBPATHS + all 37 umbrella subpaths with 1:1 identity parity).
+// and @tamesystems/jde (1 root JDE_SUBPATHS + all 38 umbrella subpaths with 1:1 identity parity).
 
 /**
  * @param {string} umbrellaSubpath
@@ -20,7 +20,7 @@ function resolveUnderlyingSpecifier(umbrellaSubpath) {
 }
 
 /**
- * Discovers all runtime symbols exported by `@tamesystems/jde` and its 37 packed subpaths.
+ * Discovers all runtime symbols exported by `@tamesystems/jde` and its 38 packed subpaths.
  * @param {((specifier: string) => Promise<Record<string, unknown>>) | undefined} importPackage
  * @returns {Promise<readonly string[]>}
  */
@@ -912,7 +912,7 @@ function jdeUmbrellaWitness(definePackageWitness, umbrellaSymbols) {
     async positive(ctx) {
       const umbrella = await ctx.importPackage('@tamesystems/jde')
       const subpaths = asArray(umbrella['JDE_SUBPATHS']).map(asString)
-      ctx.assert.equal(subpaths.length, 37)
+      ctx.assert.equal(subpaths.length, 38)
       ctx.assert.equal(new Set(subpaths).size, subpaths.length)
 
       /** @type {Map<string, Record<string, unknown>>} */

@@ -456,7 +456,7 @@ function auditPublishedSubpathTarget(
 
 /**
  * Verifies `@tamesystems/jde` umbrella subpath parity between `exports`, `publishConfig.exports`,
- * and actual TypeScript source entrypoints (all 38 entrypoints).
+ * and actual TypeScript source entrypoints (all 39 entrypoints).
  */
 export function auditUmbrellaSubpathParity(root: string): UmbrellaSubpathParityResult {
   const pkgDir = resolve(root, 'packages', 'jde')

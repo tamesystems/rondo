@@ -1,5 +1,5 @@
 // Packed-tarball consumer witnesses for @tamesystems/jde-orchestrator
-// (59 root + 31 /studio + 11 /analyze = 101 runtime symbols).
+// (root + /studio + /studio/read + /analyze + /testing runtime symbols).
 
 /**
  * @typedef {{
@@ -1249,6 +1249,117 @@ function studioRoutesAndGuardsWitness(definePackageWitness) {
   })
 }
 
+/** Every runtime export of the read-only Studio entrypoint. */
+const STUDIO_READ_NAMES = [
+  'AisAuthError',
+  'AisSessionExpiredError',
+  'buildJasLaunchUrl',
+  'classifyStudioReadError',
+  'classifyStudioRoute',
+  'createStudioReadClient',
+  'isAllowedStudioReadPath',
+  'parseOpenApiCatalog3',
+  'parseStudioDependencies',
+  'parseStudioDependenciesWithCoverage',
+  'parseStudioSchedulerData',
+  'parseStudioTreeList',
+  'parseStudioTreeListWithCoverage',
+  'probeStudioGatewayStatus',
+  'readStudioComponentTree',
+  'readStudioDependencies',
+  'STUDIO_AUTH_DEVICE',
+  'STUDIO_CANONICAL_ROUTES',
+  'STUDIO_GATEWAY_READ_ROUTE_PREFIXES',
+  'STUDIO_READ_ROUTE_PREFIXES',
+]
+
+/**
+ * @param {DefineWitness} definePackageWitness
+ * @returns {WitnessDef}
+ */
+function studioReadEntryWitness(definePackageWitness) {
+  const spec = '@tamesystems/jde-orchestrator/studio/read'
+  return definePackageWitness({
+    id: 'jde-orchestrator-studio-read-entry',
+    symbols: STUDIO_READ_NAMES.map((name) => `${spec}#${name}`),
+    async positive(ctx) {
+      const read = await ctx.importPackage(spec)
+      const studio = await ctx.importPackage('@tamesystems/jde-orchestrator/studio')
+      ctx.assert.deepEqual(Object.keys(read).sort(), [...STUDIO_READ_NAMES].sort())
+      for (const name of STUDIO_READ_NAMES) {
+        ctx.assert.equal(read[name], studio[name])
+      }
+      registerStudioReadRoutes(ctx.server, { name: 'ORCH_WITNESS', description: '', metaData: {} })
+      let observations = 0
+      const session = sampleStudioSession(ctx.server.baseUrl)
+      const options = { session, allowInsecureHttp: true }
+      const strictIdentity = {
+        environment: 'jdv920',
+        role: '*ALL',
+        async observe() {
+          observations += 1
+          return { environment: 'JDV920', role: '*all' }
+        },
+      }
+      const create = getFn(read, 'createStudioReadClient')
+      for (const client of [create(options), create({ ...options, strictIdentity })]) {
+        const version = await getAsyncFn(asRecord(client), 'getStudioVersion')()
+        ctx.assert.equal(asRecord(version)['version'], '9.2.8.0')
+      }
+      ctx.assert.equal(observations, 1)
+      ctx.assert.equal(ctx.server.requests().length, 2)
+      ctx.assert.equal(ctx.server.unexpectedRequests().length, 0)
+    },
+    async negativeControl(ctx) {
+      const read = await ctx.importPackage(spec)
+      const studio = await ctx.importPackage('@tamesystems/jde-orchestrator/studio')
+      for (const name of [
+        'createStudioWriteClient',
+        'createOfflineStudioWriteClient',
+        'isAllowedStudioWritePath',
+        'isAllowedStudioExecutePath',
+        'isWriteAllowedEnvironment',
+        'isLiveExecutionAllowedEnvironment',
+        'assertOutgoingMetaDataSafe',
+        'reconcileAmbiguousStudioWrite',
+        'STUDIO_WRITE_ROUTE_PREFIXES',
+        'STUDIO_GATEWAY_WRITE_ROUTE_PREFIXES',
+        'STUDIO_EXECUTE_ROUTE_PREFIXES',
+        'StudioConflictError',
+      ]) {
+        ctx.assert.ok(name in studio, name)
+        ctx.assert.equal(name in read, false, name)
+      }
+      const create = getFn(read, 'createStudioReadClient')
+      const session = sampleStudioSession(ctx.server.baseUrl)
+      const AuthErrorCtor = getCtor(read, 'AisAuthError')
+      /** @param {string} code @returns {(err: unknown) => boolean} */
+      const refusedWith = (code) => (err) =>
+        err instanceof AuthErrorCtor &&
+        asRecord(err)['code'] === code &&
+        asRecord(err)['dispatch'] === 'not-sent'
+      const client = create({
+        session,
+        allowInsecureHttp: true,
+        strictIdentity: {
+          environment: 'JDV920',
+          observe: async () => ({ environment: 'JPD920' }),
+        },
+      })
+      await ctx.assert.rejects(
+        () => getAsyncFn(asRecord(client), 'getStudioVersion')(),
+        refusedWith('protocol'),
+      )
+      ctx.assert.equal(ctx.server.requests().length, 0)
+      ctx.assert.throws(
+        () =>
+          create({ session, allowInsecureHttp: true, strictIdentity: { environment: 'JDV920' } }),
+        refusedWith('configuration'),
+      )
+    },
+  })
+}
+
 /**
  * @param {DefineWitness} definePackageWitness
  * @returns {WitnessDef}
@@ -1862,6 +1973,7 @@ export default ({ definePackageWitness }) => [
   contractSimAndGoldenTraceWitness(definePackageWitness),
   envCompareWitness(definePackageWitness),
   studioRoutesAndGuardsWitness(definePackageWitness),
+  studioReadEntryWitness(definePackageWitness),
   studioParsersWitness(definePackageWitness),
   studioAuthErrorClassesWitness(definePackageWitness),
   studioClientsAndReconcileWitness(definePackageWitness),

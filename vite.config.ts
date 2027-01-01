@@ -95,6 +95,10 @@ export default defineConfig({
         ROOT,
         'packages/jde-orchestrator/src/analyze.ts',
       ),
+      '@tamesystems/jde-orchestrator/studio/read': resolve(
+        ROOT,
+        'packages/jde-orchestrator/src/studio-read.ts',
+      ),
       '@tamesystems/jde-orchestrator/studio': resolve(
         ROOT,
         'packages/jde-orchestrator/src/studio.ts',
@@ -122,6 +126,10 @@ export default defineConfig({
       '@tamesystems/jde/orchestrator/analyze': resolve(
         ROOT,
         'packages/jde/src/orchestrator-analyze.ts',
+      ),
+      '@tamesystems/jde/orchestrator/studio/read': resolve(
+        ROOT,
+        'packages/jde/src/orchestrator-studio-read.ts',
       ),
       '@tamesystems/jde/orchestrator/studio': resolve(
         ROOT,

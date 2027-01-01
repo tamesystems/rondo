@@ -35,6 +35,7 @@ export default defineConfig({
       orchestrator: 'src/orchestrator.ts',
       'orchestrator-analyze': 'src/orchestrator-analyze.ts',
       'orchestrator-studio': 'src/orchestrator-studio.ts',
+      'orchestrator-studio-read': 'src/orchestrator-studio-read.ts',
       testing: 'src/testing.ts',
       'testing-msw': 'src/testing-msw.ts',
       'testing-node': 'src/testing-node.ts',

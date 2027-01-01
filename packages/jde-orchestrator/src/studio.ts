@@ -4,6 +4,7 @@ import {
   isOrchestrationTimeoutError,
   isOutcomeUnknownError,
   sendAisJsonRequest,
+  AisAuthError,
   AisSessionExpiredError,
   type AbortControllerLike,
   type AbortSignalLike,
@@ -214,6 +215,36 @@ export interface StudioReadSession {
 }
 
 /**
+ * Environment and role reported by `StudioReadStrictIdentityOptions.observe`.
+ *
+ * @public
+ */
+export interface StudioObservedIdentity {
+  readonly environment: string
+  readonly role?: string | undefined
+}
+
+/**
+ * Identity that must be confirmed before `createStudioReadClient` sends a request.
+ * Values are compared after trimming, without regard to ASCII case.
+ *
+ * @public
+ */
+export interface StudioReadStrictIdentityOptions {
+  /** Environment the session must be signed in to. */
+  readonly environment: string
+  /** Role the session must use. When omitted, the observed role is not checked. */
+  readonly role?: string | undefined
+  /**
+   * Reads the current identity from an authoritative source. Concurrent reads share one call.
+   * Reads wait until it settles, so give it its own timeout. Do not call the guarded client here.
+   */
+  readonly observe: () => StudioObservedIdentity | Promise<StudioObservedIdentity>
+  /** How long a confirmed identity can be reused, in milliseconds. Defaults to `0` (no reuse). */
+  readonly maxAgeMs?: number | undefined
+}
+
+/**
  * Configuration options for `createStudioReadClient`.
  *
  * @public
@@ -223,6 +254,8 @@ export interface StudioReadClientOptions extends ParseAisEndpointOptions {
   readonly timeoutMs?: number | undefined
   readonly fetch?: FetchLike | undefined
   readonly onSessionExpired?: ((error: AisSessionExpiredError) => void) | undefined
+  /** Refuses every read before dispatch unless the observed identity matches. */
+  readonly strictIdentity?: StudioReadStrictIdentityOptions | undefined
 }
 
 /**
@@ -1208,8 +1241,85 @@ function buildStudioReadHeaders(
   }
 }
 
+/** Trims and folds ASCII case only, so lookalike letters such as U+212A never match. */
+function identityKey(value: unknown): string {
+  return typeof value === 'string'
+    ? value.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+    : ''
+}
+
+function parseStrictIdentity(raw: unknown) {
+  const fail = (detail: string): never => {
+    throw new AisAuthError('configuration', `Studio strictIdentity ${detail}`, {
+      dispatch: 'not-sent',
+    })
+  }
+  if (!isPlainRecord(raw)) {
+    return fail('must be an object.')
+  }
+  const { observe, maxAgeMs = 0 } = raw
+  const environment = identityKey(raw['environment'])
+  const role = raw['role'] === undefined ? undefined : identityKey(raw['role'])
+  if (environment === '') {
+    return fail('needs an expected environment.')
+  }
+  if (role === '') {
+    return fail('role must be a non-blank string when provided.')
+  }
+  if (typeof observe !== 'function') {
+    return fail('needs an observe function.')
+  }
+  if (typeof maxAgeMs !== 'number' || !Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
+    return fail('maxAgeMs must be a finite number of at least 0.')
+  }
+  return { environment, role, maxAgeMs, observe: (): unknown => observe.call(raw) }
+}
+
+/** Returns a check that resolves only while the observed identity matches the expected one. */
+function createIdentityBarrier(strictIdentity: unknown): () => Promise<void> {
+  const expected = parseStrictIdentity(strictIdentity)
+  let confirmedAt: number | undefined
+  let inFlight: Promise<void> | undefined
+  const refuse = (message: string, cause?: unknown): never => {
+    throw new AisAuthError('protocol', message, { dispatch: 'not-sent', cause })
+  }
+  const confirm = async (): Promise<void> => {
+    const startedAt = Date.now()
+    confirmedAt = undefined
+    let observed: unknown
+    try {
+      observed = await expected.observe()
+    } catch (cause) {
+      refuse('Studio read not sent. The signed-in identity could not be confirmed.', cause)
+    }
+    const identity = isPlainRecord(observed) ? observed : {}
+    if (identityKey(identity['environment']) !== expected.environment) {
+      refuse('Studio read not sent. The signed-in environment is not the expected one.')
+    }
+    if (expected.role !== undefined && identityKey(identity['role']) !== expected.role) {
+      refuse('Studio read not sent. The signed-in role is not the expected one.')
+    }
+    confirmedAt = startedAt
+  }
+  return async () => {
+    const age = confirmedAt === undefined ? -1 : Date.now() - confirmedAt
+    if (age >= 0 && age < expected.maxAgeMs) {
+      return
+    }
+    inFlight ??= confirm().finally(() => {
+      inFlight = undefined
+    })
+    await inFlight
+  }
+}
+
+interface StudioReadTarget {
+  readonly origin: string
+  readonly confirmIdentity: (() => Promise<void>) | undefined
+}
+
 async function dispatchStudioReadJson(
-  origin: string,
+  { origin, confirmIdentity }: StudioReadTarget,
   options: StudioReadClientOptions,
   method: 'GET' | 'POST',
   path: string,
@@ -1217,6 +1327,9 @@ async function dispatchStudioReadJson(
 ): Promise<unknown> {
   if (!isAllowedStudioReadPath(path)) {
     throw new Error(`Studio read client refused non-allowlisted path: ${path}`)
+  }
+  if (confirmIdentity !== undefined) {
+    await confirmIdentity()
   }
   try {
     return await sendAisJsonRequest({
@@ -1831,6 +1944,10 @@ function createSingleUdoFetch(
 function unwrapStudioSingleError(caught: unknown): Error | undefined {
   let cursor: unknown = caught
   for (let depth = 0; depth < 4 && typeof cursor === 'object' && cursor !== null; depth += 1) {
+    // An identity refusal keeps its cause, which says nothing about whether the UDO exists.
+    if (isAisAuthError(cursor)) {
+      return undefined
+    }
     const rec = cursor as Readonly<Record<string, unknown>>
     if (rec['code'] === 'UDO_NOT_FOUND' || String(rec['code']).startsWith('ENV_READ_')) {
       const msg = typeof rec['message'] === 'string' ? rec['message'] : String(rec['code'])
@@ -1842,7 +1959,7 @@ function unwrapStudioSingleError(caught: unknown): Error | undefined {
 }
 
 async function fetchSingleUdoWithNotFound(
-  origin: string,
+  target: StudioReadTarget,
   options: StudioReadClientOptions,
   transport: FetchLike | undefined,
   udoType: StudioUdoType,
@@ -1853,7 +1970,7 @@ async function fetchSingleUdoWithNotFound(
   let raw: unknown
   try {
     raw = await dispatchStudioReadJson(
-      origin,
+      target,
       singleFetch !== undefined ? { ...options, fetch: singleFetch } : options,
       'POST',
       path,
@@ -1882,17 +1999,24 @@ async function fetchSingleUdoWithNotFound(
 
 /**
  * Creates a read-only, allowlisted EnterpriseOne Orchestrator Studio client backed by AIS REST.
- * Refuses any non-allowlisted or write path before network dispatch.
+ * Refuses any non-allowlisted or write path before network dispatch. With `strictIdentity`, also
+ * refuses reads until the observed environment and optional role match.
  *
  * @public
  */
 export function createStudioReadClient(options: StudioReadClientOptions): StudioReadClient {
   const origin = normalizeBaseOrigin(options.session.endpoint, options)
+  const { strictIdentity } = options
+  const target: StudioReadTarget = {
+    origin,
+    confirmIdentity:
+      strictIdentity === undefined ? undefined : createIdentityBarrier(strictIdentity),
+  }
   const requestReadJson = (
     method: 'GET' | 'POST',
     path: string,
     body?: unknown,
-  ): Promise<unknown> => dispatchStudioReadJson(origin, options, method, path, body)
+  ): Promise<unknown> => dispatchStudioReadJson(target, options, method, path, body)
   // AIS can replace an HTTP 403 with the server message, losing its status.
   const transport = options.fetch ?? (globalThis as { fetch?: FetchLike }).fetch
   const fetch: FetchLike | undefined =
@@ -1905,7 +2029,7 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
       return response
     })
   const requestList = (path: string) =>
-    dispatchStudioReadJson(origin, { ...options, fetch }, 'POST', path, {})
+    dispatchStudioReadJson(target, { ...options, fetch }, 'POST', path, {})
   let e1LaunchBasePromise: Promise<string | undefined> | undefined
 
   const client: Required<StudioReadClient> = {
@@ -1969,7 +2093,7 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
     },
 
     getSingleUdo: (udoType, omwObjectName) =>
-      fetchSingleUdoWithNotFound(origin, options, transport, udoType, omwObjectName),
+      fetchSingleUdoWithNotFound(target, options, transport, udoType, omwObjectName),
 
     getDependencies: async (type, id) =>
       completeItems(await client.getDependenciesWithCoverage(type, id)),

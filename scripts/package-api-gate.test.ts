@@ -415,7 +415,7 @@ describe('derivePackageApiInventory (committed ecosystem reports)', () => {
     const summary = packageApiSummary(inventory)
 
     expect(summary.packages).toBe(10)
-    expect(summary.entryPoints).toBe(77)
+    expect(summary.entryPoints).toBe(79)
     expect(summary.total).toBe(summary.runtime + summary.type)
     expect(summary.runtime).toBeGreaterThan(400)
     expect(summary.type).toBeGreaterThan(900)

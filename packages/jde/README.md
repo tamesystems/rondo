@@ -6,7 +6,7 @@ Cohesive, tree-shakeable JD Edwards EnterpriseOne SDK. Install once and import o
 pnpm add @tamesystems/jde
 ```
 
-See [`INDEX.md`](./INDEX.md) for all 38 subpaths, runtime targets, and optional peer dependencies.
+See [`INDEX.md`](./INDEX.md) for all 39 subpaths, runtime targets, and optional peer dependencies.
 
 ## Quickstarts
 

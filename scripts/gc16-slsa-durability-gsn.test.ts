@@ -203,10 +203,10 @@ describe('GC-16.1 SLSA / In-Toto pre-tag digest admission & SDK umbrella parity'
     expect(drifted.failures.some((f) => f.includes('Artifact digest drift'))).toBe(true)
   })
 
-  it('audits all 38 @tamesystems/jde umbrella subpaths for export/publishConfig/provenance parity', () => {
+  it('audits all 39 @tamesystems/jde umbrella subpaths for export/publishConfig/provenance parity', () => {
     const audit = auditUmbrellaSubpathParity(REPO_ROOT)
     expect(audit.ok).toBe(true)
-    expect(audit.subpathCount).toBe(38)
+    expect(audit.subpathCount).toBe(39)
     expect(audit.failures).toEqual([])
   })
 })

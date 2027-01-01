@@ -7,7 +7,7 @@ This matrix is mechanically derived from `docs/verifiability/claims.json`, `docs
 ## Receipt Summary
 
 - **Guarantee & promise entries tracked:** 29 (11 M-series, 9 E-series, 9 SDK promises)
-- **`@tamesystems/jde` umbrella entrypoints:** 38
+- **`@tamesystems/jde` umbrella entrypoints:** 39
 - **Captured JDE fixtures:** 41 total (33 live-recorded)
 
 ## GSN Tiered Claims
@@ -16,7 +16,7 @@ This matrix is mechanically derived from `docs/verifiability/claims.json`, `docs
 | --- | --- | --- | --- | --- | --- |
 | `CLM-CORE-GUARANTEES` | Guarantees M1-M11 & E1-E9 | `verified-hermetic` | All 11 product guarantees (M1-M11) and 9 editing guarantees (E1-E9) are backed by executable tests, Tier-0 mutation ratchets, and architecture fitness gates. | None | `docs/verifiability/guarantee-evidence.json`<br>`docs/verifiability/ratchet-baseline.json`<br>`scripts/architecture.test.ts` |
 | `CLM-TOOLS-FLOOR` | JD Edwards EnterpriseOne Tools Release | `verified-live` | Live recorded AIS and Orchestrator Studio fixtures verify EnterpriseOne Tools 9.2.26+; earlier Tools 9.2.7.2+ support remains conditional until live captures are recorded. | DECIDE-5 | `fixtures/jde/orchestrator--studio-version-live--ordinary--success.json`<br>`fixtures/jde/stacks--ais-defaultconfig-live--ordinary--success.json` |
-| `CLM-SDK-UMBRELLA-SUBPATHS` | @tamesystems/jde SDK Umbrella | `verified-hermetic` | @tamesystems/jde publishes 38 typed ESM entrypoints with publishConfig.provenance=true and strict skipLibCheck=false consumer type checks. | None | `packages/jde/package.json`<br>`scripts/release-admission.ts`<br>`scripts/package-api-gate.ts` |
+| `CLM-SDK-UMBRELLA-SUBPATHS` | @tamesystems/jde SDK Umbrella | `verified-hermetic` | @tamesystems/jde publishes 39 typed ESM entrypoints with publishConfig.provenance=true and strict skipLibCheck=false consumer type checks. | None | `packages/jde/package.json`<br>`scripts/release-admission.ts`<br>`scripts/package-api-gate.ts` |
 | `CLM-SQLITE-NODE-CRASH` | Node SQLite Durable Journal | `verified-hermetic` | @tamesystems/durable-effects/node-sqlite verifies WAL + FULL + BEGIN IMMEDIATE durability across real OS SIGKILL crashes and concurrent multi-handle queues on Node >=22.5.0. | None | `packages/durable-effects/src/node-sqlite.ts`<br>`packages/durable-effects/src/gc16-sqlite-crash-conformance.test.ts` |
 | `CLM-ANDROID-DURABILITY` | Android Handheld Offline Durability | `conditional-opt-in` | Android handheld expo-sqlite storage stays best-effort (read-only default unless MDM sets allowUnqualifiedWrites) until Stage 2-4 adb force-stop, dm-log-writes, and physical TC52/CT45 battery-pull trials pass. | DECIDE-1 | `packages/floor-native/DEVICE_MATRIX.md`<br>`scripts/durability-qualification-gate.ts` |
 | `CLM-HANDHELD-RFID-IOS` | Handheld RFID & iOS Native Bridges | `gap` | UHF RFID sleds and native iOS scanner/print-ack bridges are de-scoped in v1 pilot builds and fail closed when native bridges are absent. | DECIDE-7 | `packages/floor-native/DEVICE_MATRIX.md`<br>`packages/rondo-stacks/src/handheld-sync-dag.ts` |

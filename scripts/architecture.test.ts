@@ -6542,7 +6542,7 @@ describe('GC-15 Single-Source JDE Contracts, Schema-Driven Inspector & Core JDE 
 })
 
 describe('GC-16 SLSA Digest Admission, SQLite Crash Durability & GSN Support Matrix', () => {
-  it('GC-16.1: enforces parseGuaranteeEvidenceEntries in release.ts, skipLibCheck: false in package-api-gate, SheetJS notice, and 38 umbrella subpaths', async () => {
+  it('GC-16.1: enforces parseGuaranteeEvidenceEntries in release.ts, skipLibCheck: false in package-api-gate, SheetJS notice, and 39 umbrella subpaths', async () => {
     const releaseSrc = readFileSync('scripts/release.ts', 'utf8')
     expect(releaseSrc).toContain('parseGuaranteeEvidenceEntries')
     expect(releaseSrc).not.toContain('parsed.guarantees')
@@ -6557,7 +6557,7 @@ describe('GC-16 SLSA Digest Admission, SQLite Crash Durability & GSN Support Mat
     const { auditUmbrellaSubpathParity } = await import('./release-admission.ts')
     const parity = auditUmbrellaSubpathParity('.')
     expect(parity.ok).toBe(true)
-    expect(parity.subpathCount).toBe(38)
+    expect(parity.subpathCount).toBe(39)
   })
 
   it('GC-16.3: enforces zero drift between GSN claims.json receipts, SUPPORT_MATRIX.generated.md, and public copy', async () => {

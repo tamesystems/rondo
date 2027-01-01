@@ -5,6 +5,7 @@ export default defineConfig({
     entry: {
       index: 'src/index.ts',
       studio: 'src/studio.ts',
+      'studio-read': 'src/studio-read.ts',
       analyze: 'src/analyze.ts',
       testing: 'src/testing.ts',
     },

@@ -62,6 +62,7 @@
     "./orchestrator": "./src/orchestrator.ts",
     "./orchestrator/analyze": "./src/orchestrator-analyze.ts",
     "./orchestrator/studio": "./src/orchestrator-studio.ts",
+    "./orchestrator/studio/read": "./src/orchestrator-studio-read.ts",
     "./testing": "./src/testing.ts",
     "./testing/msw": "./src/testing-msw.ts",
     "./testing/node": "./src/testing-node.ts",
@@ -201,6 +202,10 @@
       "./orchestrator/studio": {
         "types": "./dist/orchestrator-studio.d.mts",
         "default": "./dist/orchestrator-studio.mjs"
+      },
+      "./orchestrator/studio/read": {
+        "types": "./dist/orchestrator-studio-read.d.mts",
+        "default": "./dist/orchestrator-studio-read.mjs"
       },
       "./testing": {
         "types": "./dist/testing.d.mts",

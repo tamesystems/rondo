@@ -30,6 +30,7 @@
     ".": "./src/index.ts",
     "./analyze": "./src/analyze.ts",
     "./studio": "./src/studio.ts",
+    "./studio/read": "./src/studio-read.ts",
     "./testing": "./src/testing.ts"
   },
   "publishConfig": {
@@ -45,6 +46,10 @@
       "./studio": {
         "types": "./dist/studio.d.mts",
         "default": "./dist/studio.mjs"
+      },
+      "./studio/read": {
+        "types": "./dist/studio-read.d.mts",
+        "default": "./dist/studio-read.mjs"
       },
       "./testing": {
         "types": "./dist/testing.d.mts",

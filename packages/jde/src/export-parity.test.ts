@@ -17,6 +17,7 @@ import * as jasRoot from '@tamesystems/jde-jas'
 import * as orchAnalyze from '@tamesystems/jde-orchestrator/analyze'
 import * as orchRoot from '@tamesystems/jde-orchestrator'
 import * as orchStudio from '@tamesystems/jde-orchestrator/studio'
+import * as orchStudioRead from '@tamesystems/jde-orchestrator/studio/read'
 import * as testingMsw from '@tamesystems/jde-testing/msw'
 import * as testingNode from '@tamesystems/jde-testing/node'
 import * as testingRoot from '@tamesystems/jde-testing'
@@ -38,6 +39,7 @@ import * as jdeFloorZpl from './floor-zpl.ts'
 import * as jdeFloor from './floor.ts'
 import * as jdeJas from './jas.ts'
 import * as jdeOrchAnalyze from './orchestrator-analyze.ts'
+import * as jdeOrchStudioRead from './orchestrator-studio-read.ts'
 import * as jdeOrchStudio from './orchestrator-studio.ts'
 import * as jdeOrch from './orchestrator.ts'
 import * as jdeTestingMsw from './testing-msw.ts'
@@ -66,6 +68,7 @@ describe('Wave GC-8.2 mechanical @tamesystems/jde export-by-export parity', () =
     ['orchestrator', orchRoot, jdeOrch],
     ['orchestrator/analyze', orchAnalyze, jdeOrchAnalyze],
     ['orchestrator/studio', orchStudio, jdeOrchStudio],
+    ['orchestrator/studio/read', orchStudioRead, jdeOrchStudioRead],
     ['testing', testingRoot, jdeTesting],
     ['testing/msw', testingMsw, jdeTestingMsw],
     ['testing/node', testingNode, jdeTestingNode],
@@ -83,4 +86,10 @@ describe('Wave GC-8.2 mechanical @tamesystems/jde export-by-export parity', () =
       }
     },
   )
+
+  it('exposes no write or execute symbol from orchestrator/studio/read', () => {
+    const names = Object.keys(jdeOrchStudioRead)
+    expect(names).toContain('createStudioReadClient')
+    expect(names.filter((name) => /write|execut|conflict|outgoing/i.test(name))).toEqual([])
+  })
 })

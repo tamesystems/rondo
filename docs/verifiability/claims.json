@@ -33,8 +33,8 @@
       "id": "CLM-SDK-UMBRELLA-SUBPATHS",
       "area": "@tamesystems/jde SDK Umbrella",
       "tier": "verified-hermetic",
-      "statement": "@tamesystems/jde publishes 38 typed ESM entrypoints with publishConfig.provenance=true and strict skipLibCheck=false consumer type checks.",
-      "expectedUmbrellaSubpathCount": 38,
+      "statement": "@tamesystems/jde publishes 39 typed ESM entrypoints with publishConfig.provenance=true and strict skipLibCheck=false consumer type checks.",
+      "expectedUmbrellaSubpathCount": 39,
       "evidenceRefs": [
         "packages/jde/package.json",
         "scripts/release-admission.ts",

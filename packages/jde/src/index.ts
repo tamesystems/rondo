@@ -38,6 +38,7 @@ export const JDE_SUBPATHS: readonly string[] = [
   '@tamesystems/jde/orchestrator',
   '@tamesystems/jde/orchestrator/analyze',
   '@tamesystems/jde/orchestrator/studio',
+  '@tamesystems/jde/orchestrator/studio/read',
   '@tamesystems/jde/testing',
   '@tamesystems/jde/testing/msw',
   '@tamesystems/jde/testing/node',
