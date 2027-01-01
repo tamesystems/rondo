@@ -842,10 +842,19 @@ if (file !== -1) {
 `,
       { mode: 0o755 },
     )
+    const fakeGh = join(bin, 'gh')
     const steps = workflowSteps(workflow()).filter((step) => step.run !== undefined)
     let stdout = ''
     for (const step of steps) {
-      const script = (step.run ?? '').replaceAll('.verifiability-cache/timings-history', '$HISTORY')
+      // On Windows, execFileSync('gh', ...) ignores POSIX shebang scripts and invokes system gh.exe.
+      const script = (step.run ?? '')
+        .replaceAll('.verifiability-cache/timings-history', '$HISTORY')
+        .replaceAll(
+          "execFileSync('gh', args",
+          process.platform === 'win32'
+            ? `execFileSync(process.execPath, [${JSON.stringify(fakeGh)}, ...args]`
+            : "execFileSync('gh', args",
+        )
       const run = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
         encoding: 'utf8',
         env: {
