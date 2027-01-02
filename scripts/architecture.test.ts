@@ -6595,3 +6595,101 @@ describe('GC-16 SLSA Digest Admission, SQLite Crash Durability & GSN Support Mat
     }
   })
 })
+
+describe('Expo SDK and React Native bundled dependency alignment', () => {
+  const parseMajorMinor = (spec: string): readonly [number, number] | undefined => {
+    const match = /(\d+)\.(\d+)/.exec(spec)
+    if (match === null) {
+      return undefined
+    }
+    return [Number(match[1]), Number(match[2])]
+  }
+
+  const readWorkspaceCatalog = (): Record<string, string> => {
+    const raw = readFileSync('pnpm-workspace.yaml', 'utf8')
+    const catalog: Record<string, string> = {}
+    let inCatalog = false
+    for (const line of raw.split('\n')) {
+      if (/^catalog:\s*$/.test(line)) {
+        inCatalog = true
+        continue
+      }
+      if (inCatalog && /^\S/.test(line)) {
+        break
+      }
+      if (!inCatalog) {
+        continue
+      }
+      const match = /^\s+['"]?([^'":\s]+)['"]?:\s*(.+)$/.exec(line)
+      if (match?.[1] !== undefined && match[2] !== undefined) {
+        catalog[match[1]] = match[2].trim().replaceAll(/^['"]|['"]$/g, '')
+      }
+    }
+    return catalog
+  }
+
+  it('keeps apps/player-android native dependencies aligned with Expo bundledNativeModules.json', () => {
+    const bundled = JSON.parse(
+      readFileSync('apps/player-android/node_modules/expo/bundledNativeModules.json', 'utf8'),
+    ) as Record<string, string>
+    const manifest = JSON.parse(readFileSync('apps/player-android/package.json', 'utf8')) as {
+      readonly dependencies?: Record<string, string>
+      readonly devDependencies?: Record<string, string>
+    }
+    const deps = Object.keys({
+      ...manifest.dependencies,
+      ...manifest.devDependencies,
+    })
+    const mismatches: string[] = []
+    for (const name of deps) {
+      const expectedSpec = bundled[name]
+      if (expectedSpec === undefined) {
+        continue
+      }
+      const installedPkg = JSON.parse(
+        readFileSync(`apps/player-android/node_modules/${name}/package.json`, 'utf8'),
+      ) as { readonly version: string }
+      const expected = parseMajorMinor(expectedSpec)
+      const actual = parseMajorMinor(installedPkg.version)
+      if (
+        expected === undefined ||
+        actual === undefined ||
+        actual[0] !== expected[0] ||
+        actual[1] !== expected[1]
+      ) {
+        mismatches.push(
+          `${name}: installed ${installedPkg.version} drifts from Expo bundledNativeModules.json (${expectedSpec})`,
+        )
+      }
+    }
+    expect(mismatches).toEqual([])
+  })
+
+  it('keeps rondo-packager standalone Android template dependencies aligned with the workspace catalog', async () => {
+    const catalog = readWorkspaceCatalog()
+    const { buildAndroidProjectFiles } =
+      await import('../packages/rondo-packager/src/android-project.ts')
+    const files = buildAndroidProjectFiles({
+      spec: { version: 1, meta: { id: 'guard-check', title: 'Guard Check' } },
+      version: '1.0.0',
+      androidPackage: 'org.e1pages.guard_check',
+      normalizedAisUrl: 'https://jde.example.com/jderest',
+      scannerPreset: 'keyboard-wedge',
+    })
+    const pkgJson = files['package.json']
+    expect(pkgJson).toBeDefined()
+    const generated = JSON.parse(pkgJson ?? '{}') as {
+      readonly dependencies?: Record<string, string>
+    }
+    const mismatches: string[] = []
+    for (const [name, version] of Object.entries(generated.dependencies ?? {})) {
+      const catalogVersion = catalog[name]
+      if (catalogVersion !== undefined && version !== catalogVersion) {
+        mismatches.push(
+          `${name}: android-project.ts emits ${version}, workspace catalog has ${catalogVersion}`,
+        )
+      }
+    }
+    expect(mismatches).toEqual([])
+  })
+})

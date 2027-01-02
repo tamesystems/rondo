@@ -317,7 +317,7 @@ export function buildAndroidProjectFiles(
           'expo-sqlite': '~58.0.20',
           'expo-web-browser': '~58.1.0',
           react: '19.3.1',
-          'react-native': '0.89.1',
+          'react-native': '0.88.2',
           'react-native-safe-area-context': '~5.11.1',
         },
         devDependencies: {
